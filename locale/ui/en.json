@@ -494,6 +494,7 @@
   "error.INTERNAL": "The server hit an internal error. Try again.",
   "error.DEFERRED_FULL": "The scheduled-deletion queue is full. Cancel some entries and try again.",
   "error.DEFERRED_BUSY": "Another process is updating or applying the deferred queue. Try again in a moment.",
+  "error.BUSY": "Another DSH process is deleting, restoring or emptying the trash. Try again in a moment.",
   "error.DEFERRED_TARGETS_CHANGED": "The reviewed deletion set changed since it was queued. Review it anew and schedule it again.",
   "error.DEFERRED_ENTRY_UNKNOWN": "That scheduled deletion no longer exists. Refresh and try again.",
   "sessions.usage.toggle": "Usage",

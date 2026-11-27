@@ -660,6 +660,7 @@ window.__ModuleLoader__.load({
       'error.INTERNAL': '服务器内部错误，请重试。',
       'error.DEFERRED_FULL': '待删除安排已满，请先取消一些后再试。',
       'error.DEFERRED_BUSY': '另一个进程正在更新或执行待删除队列，请稍后重试。',
+      'error.BUSY': '另一个 DSH 进程正在删除、恢复或清空回收站，请稍后重试。',
       'error.DEFERRED_TARGETS_CHANGED': '待删除的复核结果已变化（会出现当时未复核的项目），请重新复核后再安排。',
       'error.DEFERRED_ENTRY_UNKNOWN': '该待删除安排已不存在，请刷新后重试。',
       // 0.6.0: session usage (SPEC §10 "Usage (0.6.0)").
@@ -1193,6 +1194,7 @@ window.__ModuleLoader__.load({
       'error.INTERNAL': 'The server hit an internal error. Try again.',
       'error.DEFERRED_FULL': 'The scheduled-deletion queue is full. Cancel some entries and try again.',
       'error.DEFERRED_BUSY': 'Another process is updating or applying the deferred queue. Try again in a moment.',
+      'error.BUSY': 'Another DSH process is deleting, restoring or emptying the trash. Try again in a moment.',
       'error.DEFERRED_TARGETS_CHANGED': 'The reviewed deletion set changed since it was queued. Review it anew and schedule it again.',
       'error.DEFERRED_ENTRY_UNKNOWN': 'That scheduled deletion no longer exists. Refresh and try again.',
       // 0.6.0: session usage (SPEC §10 "Usage (0.6.0)").

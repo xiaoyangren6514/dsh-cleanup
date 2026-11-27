@@ -6206,3 +6206,27 @@ describe('execute: projection-cache drop and api-session/removed (SPEC §4.4/§5
 })
 
 // #endregion
+
+describe('cross-process mutation lock in the engine (0.6.5)', () => {
+  test('delete/restore/purge answer BUSY while another live process holds the lock; reads still work', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
+    const engine = world.engine()
+    await fsp.mkdir(world.stateDir, { recursive: true })
+    const lockPath = path.join(world.stateDir, 'mutation.lock')
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: Date.now() }))
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, false)
+    assert.equal(executed.error.code, 'BUSY')
+    assert.equal(executed.error.details.holderPid, process.ppid)
+    const purged = await engine.trashPurge({ all: true })
+    assert.equal(purged.error.code, 'BUSY')
+    const restored = await engine.trashRestore({ entryId: 'x' })
+    assert.equal(restored.error.code, 'BUSY')
+    assert.equal((await engine.inventory()).ok, true, 'reads never take the lock')
+    await fsp.unlink(lockPath)
+    const retried = await engine.execute({ planId: planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })).planId })
+    assert.equal(retried.ok, true)
+    await assert.rejects(fsp.stat(lockPath), { code: 'ENOENT' }, 'released in finally')
+  })
+})
