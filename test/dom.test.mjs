@@ -1,0 +1,223 @@
+/**
+ * DOM-level tests: render the real client surfaces with React 18 into a jsdom document, driven by a
+ * fake plugin ctx and a routed `fetch` (the transport client.js uses for `/api/cleanup.*`).
+ * jsdom/react/react-dom are devDependencies only; when they are not installed (offline checkout)
+ * every test here is skipped with a reason instead of failing.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+let deps = null
+try {
+  const { JSDOM } = await import('jsdom')
+  // react-dom samples `canUseDOM` (and input-event support) when it is first imported, so a DOM must
+  // already be global then; each test still boots its own fresh window below.
+  const bootstrap = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/' })
+  for (const key of ['window', 'document', 'navigator']) {
+    if (!(key in globalThis) || key !== 'navigator') Object.defineProperty(globalThis, key, { value: key === 'window' ? bootstrap.window : bootstrap.window[key], configurable: true, writable: true })
+  }
+  const [React, ReactDOMClient, testUtils] = await Promise.all([
+    import('react'),
+    import('react-dom/client'),
+    import('react-dom/test-utils'),
+  ])
+  delete globalThis.window
+  delete globalThis.document
+  deps = { JSDOM, React: React.default ?? React, createRoot: ReactDOMClient.createRoot, act: (React.act ?? testUtils.act) }
+} catch (error) {
+  deps = null
+}
+const skip = deps === null ? 'jsdom/react/react-dom devDependencies are not installed' : false
+
+const INVENTORY = {
+  ok: true,
+  generatedAt: 1,
+  dshHome: '/home/.dsh',
+  trash: { root: '/home/.dsh/trash', entries: 0, bytes: 0 },
+  workspaces: [],
+  sessions: [
+    { id: 'session-a', workspaceId: null, cwd: '/tmp/proj-a', createdAt: 100, eventCount: 3, sizeBytes: 2048, origin: null, parentSessionId: null, live: false, running: false, archived: false, pinned: false, deletable: true, blockerCodes: [] },
+    { id: 'session-b', workspaceId: null, cwd: '/tmp/proj-b', createdAt: 50, eventCount: 1, sizeBytes: 512, origin: null, parentSessionId: null, live: false, running: false, archived: true, pinned: false, deletable: true, blockerCodes: [] },
+  ],
+  truncated: false,
+  sessionListCap: 2000,
+}
+
+/** Boot a jsdom window, load client.js through a captured module loader with the real React. */
+async function boot() {
+  const dom = new deps.JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/', pretendToBeVisual: true })
+  const w = dom.window
+  const saved = {}
+  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'localStorage', 'IS_REACT_ACT_ENVIRONMENT', 'fetch', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+    saved[key] = Object.getOwnPropertyDescriptor(globalThis, key)
+  }
+  const define = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true })
+  define('window', w)
+  define('document', w.document)
+  define('navigator', w.navigator)
+  for (const key of ['HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent', 'localStorage', 'requestAnimationFrame', 'cancelAnimationFrame']) define(key, w[key])
+  define('IS_REACT_ACT_ENVIRONMENT', true)
+  const calls = []
+  let planResponse = () => ({ ok: true, plan: { id: 'p1', mode: 'trash', targets: [], items: [], blockers: [], warnings: [], totals: { workspaces: 0, sessions: 0, files: 0, dirs: 0, bytes: 0 }, expiresAt: Date.now() + 60000 } })
+  const fetchImpl = async (url, init) => {
+    const path = String(url)
+    const body = init && init.body ? JSON.parse(init.body) : {}
+    calls.push({ path, body })
+    const respond = (payload) => ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) })
+    if (path.endsWith('cleanup.inventory')) return respond(INVENTORY)
+    if (path.endsWith('cleanup.trash.list')) return respond({ ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
+    if (path.endsWith('cleanup.plan')) return respond(planResponse(body))
+    if (path.endsWith('cleanup.measure')) return respond({ ok: true, workspaces: {}, sessions: {} })
+    if (path.endsWith('cleanup.settings.get')) return respond({ ok: true, settings: {}, defaults: {}, persisted: true, warnings: [] })
+    if (path.endsWith('cleanup.deferred.list')) return respond({ ok: true, entries: [], retained: [] })
+    return respond({ ok: true })
+  }
+  define('fetch', fetchImpl)
+  w.fetch = fetchImpl
+
+  let loaded = null
+  w.__ModuleLoader__ = { load(entry) { loaded = entry } }
+  await import(new URL('../client.js?dom=' + Math.random(), import.meta.url))
+  assert.ok(loaded, 'client.js registers with the module loader')
+  const plugin = loaded.factory((id) => {
+    if (id === 'react') return deps.React
+    throw new Error('client.js must only require react, got ' + id)
+  })
+
+  const registrations = []
+  const menus = []
+  const effects = []
+  const localeState = { dicts: null }
+  const ctx = {
+    slots: {
+      inject(_slot, factory) { factory(); return () => { } },
+      register(options, component) { registrations.push({ options, component }); return () => { } },
+    },
+    locale: {
+      register(_ns, dicts) { localeState.dicts = dicts; return () => { } },
+      bind() {
+        return (key, params) => {
+          const dict = (localeState.dicts && localeState.dicts.en) || {}
+          let text = Object.prototype.hasOwnProperty.call(dict, key) ? dict[key] : key
+          if (params) for (const [name, value] of Object.entries(params)) text = text.split('{' + name + '}').join(String(value))
+          return text
+        }
+      },
+    },
+    contextMenus: { register(c) { menus.push(c); return () => { } }, notify() { } },
+    effect(factory) { const cleanup = factory(); effects.push(cleanup); return () => cleanup?.() },
+    get() { return undefined },
+  }
+  plugin.apply(ctx)
+
+  const container = w.document.createElement('div')
+  w.document.body.appendChild(container)
+  const root = deps.createRoot(container)
+  const act = deps.act
+  const flush = async (n = 5) => { for (let i = 0; i < n; i += 1) await act(async () => { await new Promise((r) => setTimeout(r, 0)) }) }
+  const render = async (slotName) => {
+    const entry = registrations.find((r) => r.options.name === slotName)
+    assert.ok(entry, 'slot registered: ' + slotName)
+    const props = entry.options.inject ? entry.options.inject() : {}
+    await act(async () => { root.render(deps.React.createElement(entry.component, props)) })
+    await flush()
+    return entry
+  }
+  const cleanup = async () => {
+    await act(async () => { root.unmount() })
+    for (const dispose of effects.splice(0)) { try { if (typeof dispose === 'function') dispose() } catch { } }
+    w.close()
+    for (const [key, descriptor] of Object.entries(saved)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor)
+      else delete globalThis[key]
+    }
+  }
+  return { w, container, calls, menus, render, flush, act, cleanup, setPlanResponse(fn) { planResponse = fn } }
+}
+
+test('dom: storage page renders a labelled tablist and switches tabs', { skip }, async () => {
+  const env = await boot()
+  try {
+    await env.render('settings.section')
+    assert.ok(env.calls.some((c) => c.path.endsWith('cleanup.inventory')), 'page loads the inventory')
+    const tabs = [...env.container.querySelectorAll('[role="tab"]')]
+    assert.ok(tabs.length >= 3, 'at least three tabs, found ' + tabs.length)
+    assert.ok(env.container.querySelector('[role="tablist"]'), 'tabs sit in a tablist')
+    const selected = tabs.filter((tab) => tab.getAttribute('aria-selected') === 'true')
+    assert.equal(selected.length, 1, 'exactly one tab is selected')
+    const other = tabs.find((tab) => tab.getAttribute('aria-selected') !== 'true')
+    await env.act(async () => { other.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true })) })
+    await env.flush()
+    const now = [...env.container.querySelectorAll('[role="tab"]')]
+    assert.equal(now[tabs.indexOf(other)].getAttribute('aria-selected'), 'true', 'clicked tab becomes selected')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: sessions search filters rows', { skip }, async () => {
+  const env = await boot()
+  try {
+    await env.render('settings.section')
+    const tabs = [...env.container.querySelectorAll('[role="tab"]')]
+    const sessionsTab = tabs.find((tab) => /session/i.test(tab.textContent)) ?? tabs[1]
+    await env.act(async () => { sessionsTab.dispatchEvent(new env.w.MouseEvent('click', { bubbles: true })) })
+    await env.flush()
+    const text = () => env.container.textContent
+    assert.match(text(), /proj-a|session-a/, 'first session is listed')
+    const search = env.container.querySelector('input.dsh-cleanup-search-input')
+    assert.ok(search, 'sessions tab has a search box')
+    assert.ok(search.closest('label') || search.getAttribute('aria-label'), 'search box is labelled')
+    const setter = Object.getOwnPropertyDescriptor(env.w.HTMLInputElement.prototype, 'value').set
+    await env.act(async () => {
+      setter.call(search, 'proj-b')
+      search.dispatchEvent(new env.w.Event('input', { bubbles: true }))
+    })
+    await env.flush()
+    assert.doesNotMatch(text(), /proj-a/, 'non-matching session is filtered out')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: review dialog opens from the menu, confirm disabled while blocked, Escape restores focus', { skip }, async () => {
+  const env = await boot()
+  try {
+    env.setPlanResponse(() => ({
+      ok: true,
+      plan: {
+        planId: 'plan-blocked', createdAt: 1, expiresAt: 4102444800000, mode: 'trash', allowPermanentDeletion: true,
+        targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+        items: [{ kind: 'session', id: 'session-a', workspaceId: null, title: null, path: '/tmp/x', bytes: 10, files: 1, parentSessionId: null, isDescendant: false }],
+        blockers: [{ code: 'SESSION_LIVE', message: 'live', target: { kind: 'session', id: 'session-a' } }],
+        warnings: [],
+        totals: { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('shell.overlay')
+    const opener = env.w.document.createElement('button')
+    env.w.document.body.appendChild(opener)
+    opener.focus()
+    const menu = env.menus.find((m) => m.id === 'delete-session')
+    const [action] = menu.resolve({ sessionId: 'session-a', displayTitle: 'A' })
+    await env.act(async () => { action.run() })
+    await env.flush(10)
+    const dialog = env.w.document.querySelector('[role="dialog"], [role="alertdialog"]')
+    assert.ok(dialog, 'review dialog is rendered')
+    assert.equal(dialog.getAttribute('aria-modal'), 'true', 'dialog is modal')
+    assert.ok(dialog.getAttribute('aria-labelledby') || dialog.getAttribute('aria-label'), 'dialog is labelled')
+    assert.ok(env.calls.some((c) => c.path.endsWith('cleanup.plan')), 'opening the dialog requests a plan')
+    const buttons = [...dialog.querySelectorAll('button')]
+    const disabled = buttons.filter((b) => b.disabled)
+    assert.ok(disabled.length >= 1, 'a blocked plan leaves the confirm button disabled')
+    await env.act(async () => {
+      dialog.dispatchEvent(new env.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    })
+    await env.flush(10)
+    assert.equal(env.w.document.querySelector('[role="dialog"], [role="alertdialog"]'), null, 'Escape closes the dialog')
+    assert.equal(env.w.document.activeElement, opener, 'focus returns to the opener')
+  } finally {
+    await env.cleanup()
+  }
+})
