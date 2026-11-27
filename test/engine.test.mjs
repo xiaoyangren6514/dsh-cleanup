@@ -2476,30 +2476,25 @@ describe('hardening regressions (0.4.0)', () => {
     assert.deepEqual(await trashEntries(world), [])
   })
 
-  test('a trashRoot inside a workspace blocks permanent deletion of that workspace and keeps the trash', async () => {
-    // Deleting a workspace that CONTAINS the trash root would destroy every recoverable entry.
+  test('a trashRoot inside a workspace is refused before use and permanent deletion of that workspace stays blocked', async () => {
+    // 0.6.5 (backlog 2.5): a trash root overlapping a registered workspace is rejected at use, so no
+    // recoverable entry can ever land inside a workspace; the containment blocker remains as defence in depth.
     const world = await makeWorld({ workspaces: [{ id: 'outer', files: { 'keep.txt': 'x' } }, { id: 'other', files: { 'o.txt': 'y' } }] })
     const trashRoot = path.join(world.dirOf('outer'), '.trash')
     const engine = world.engine({ config: { trashRoot } })
     const otherPlan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'other' }], mode: 'trash', includeSessions: false }))
-    assert.equal((await engine.execute({ planId: otherPlan.planId })).ok, true)
-    const entriesBefore = await fsp.readdir(trashRoot)
-    assert.equal(entriesBefore.length, 1, 'a recoverable entry now lives inside the outer workspace')
+    const executed = await engine.execute({ planId: otherPlan.planId })
+    const codes = executed.ok
+      ? executed.result.items.map((item) => item.error?.code)
+      : [executed.error.code]
+    assert.ok(codes.includes('TRASH_UNAVAILABLE'), `expected TRASH_UNAVAILABLE, got ${JSON.stringify(executed)}`)
+    await assertExists(path.join(world.dirOf('other'), 'o.txt'), 'nothing moved')
+    await assert.rejects(fsp.stat(trashRoot), { code: 'ENOENT' })
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'outer' }], mode: 'permanent', includeSessions: false }))
     assert.deepEqual(plan.blockers.map((entry) => entry.code), ['PATH_PROTECTED'])
     assert.match(plan.blockers[0].message, /contains the cleanup trash/)
-    // SPEC §4.3: a blocked permanent plan still carries the typed name (deferred-route gate).
-    assert.deepEqual(plan.confirmation, {
-      kind: 'typed-name',
-      expected: path.basename(world.dirOf('outer')),
-      label: 'outer',
-    })
-    // Defence in depth: even with the typed name, the blocked plan must mutate nothing.
     assertFail(await engine.execute({ planId: plan.planId, confirmationText: plan.confirmation.expected }), 'STATE_CHANGED')
     await assertExists(world.dirOf('outer'), 'workspace holding the trash')
-    assert.deepEqual(await fsp.readdir(trashRoot), entriesBefore)
-    const [entry] = (await engine.trashList()).entries
-    await assertExists(path.join(trashRoot, entry.id, 'payload', 'o.txt'), 'trashed payload survives')
   })
 
   test('a session that becomes live after admission fails alone with SESSION_LIVE and keeps its log', async () => {
@@ -6228,5 +6223,45 @@ describe('cross-process mutation lock in the engine (0.6.5)', () => {
     const retried = await engine.execute({ planId: planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })).planId })
     assert.equal(retried.ok, true)
     await assert.rejects(fsp.stat(lockPath), { code: 'ENOENT' }, 'released in finally')
+  })
+})
+
+describe('state root validation (0.6.5, backlog 2.5)', () => {
+  test('settings.set rejects trashRoot at a root, the home dir, containing DSH home, or overlapping a workspace', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'w1', files: { 'a.txt': 'x' } }] })
+    const engine = world.engine()
+    const home = process.env.DSH_HOME
+    const bad = [
+      path.parse(world.dirOf('w1')).root,
+      os.homedir(),
+      ...(typeof home === 'string' && home !== '' ? [home, path.dirname(home)] : []),
+      world.dirOf('w1'),
+      path.join(world.dirOf('w1'), 'trash'),
+      path.dirname(world.dirOf('w1')),
+    ]
+    for (const trashRoot of bad) {
+      const response = await engine.settingsSet({ patch: { trashRoot } })
+      assert.equal(response.ok, false, `refused: ${trashRoot}`)
+      assert.equal(response.error.code, 'BAD_REQUEST')
+      assert.equal(response.error.details.field, 'trashRoot')
+      assert.equal(response.error.details.reason, 'STATE_ROOT_REJECTED')
+    }
+    const good = path.join(world.root, 'elsewhere-trash')
+    assert.equal((await engine.settingsSet({ patch: { trashRoot: good } })).ok, true)
+  })
+
+  test('validateStateRoot compares both spellings through a symlink', async () => {
+    const { validateStateRoot } = await import('../lib/paths.js')
+    const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-sr-'))
+    const real = path.join(base, 'real-ws')
+    await fsp.mkdir(real)
+    const link = path.join(base, 'link-ws')
+    await fsp.symlink(real, link)
+    const viaLink = validateStateRoot(path.join(link, 'trash'), { home: path.join(base, 'home'), workspaces: [real] })
+    assert.equal(viaLink.ok, false)
+    const homeInside = validateStateRoot(base, { home: path.join(base, 'home'), workspaces: [] })
+    assert.equal(homeInside.ok, false, 'containing DSH home is refused')
+    const inHome = validateStateRoot(path.join(base, 'home', 'trash', 'x'), { home: path.join(base, 'home'), workspaces: [] })
+    assert.equal(inHome.ok, true, 'inside DSH home is the default and allowed')
   })
 })
