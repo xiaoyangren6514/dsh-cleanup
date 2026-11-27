@@ -267,6 +267,8 @@ window.__ModuleLoader__.load({
       'audit.health.rotation': '审计日志轮转失败（日志会继续增长）：{error}',
       'audit.items': '共 {count} 项 · {failed} 项失败',
       'audit.entries': '回收站条目 {count} 项',
+      'audit.items_partial': '显示 {shown} / 共 {total} 项 · {failed} 项失败',
+      'audit.entries_partial': '回收站条目 显示 {shown} / 共 {total} 项',
       'audit.empty': '还没有删除记录。',
       'audit.lastStartup': '上次启动处理（{time}）：已应用 {applied} · 跳过 {skipped} · 失败 {failed}',
       'audit.source.startup': '启动时',
@@ -801,6 +803,8 @@ window.__ModuleLoader__.load({
       'audit.health.rotation': 'The audit log could not rotate (it keeps growing): {error}',
       'audit.items': '{count} items · {failed} failed',
       'audit.entries': '{count} trash entries',
+      'audit.items_partial': '{shown} of {total} items · {failed} failed',
+      'audit.entries_partial': '{shown} of {total} trash entries',
       'audit.empty': 'No deletions recorded yet.',
       'audit.lastStartup': 'Last start ({time}): applied {applied} · skipped {skipped} · failed {failed}',
       'audit.source.startup': 'At startup',
@@ -2090,6 +2094,10 @@ window.__ModuleLoader__.load({
         bytes: typeof value.bytes === 'number' && isFinite(value.bytes) && value.bytes > 0 ? value.bytes : 0,
         items: items,
         entries: entries,
+        // 0.6.5: real totals when the Host capped the detail lists (absent otherwise).
+        itemsTotal: typeof value.itemsTotal === 'number' && isFinite(value.itemsTotal) && value.itemsTotal > items.length ? Math.floor(value.itemsTotal) : null,
+        itemsFailedTotal: typeof value.itemsFailedTotal === 'number' && isFinite(value.itemsFailedTotal) && value.itemsFailedTotal >= 0 ? Math.floor(value.itemsFailedTotal) : null,
+        entriesTotal: typeof value.entriesTotal === 'number' && isFinite(value.entriesTotal) && value.entriesTotal > entries.length ? Math.floor(value.entriesTotal) : null,
       }
     }
 
@@ -6658,16 +6666,19 @@ window.__ModuleLoader__.load({
               if (record.items[i].status === 'failed') itemFailures += 1
             }
             metaChildren.push(h(Sep, { key: 'sep-items' }))
-            metaChildren.push(h('span', { key: 'items' }, t('audit.items', {
-              count: formatNumber(record.items.length),
-              failed: formatNumber(itemFailures),
-            })))
+            // 0.6.5: a capped item list shows "N of M" instead of claiming only N items ran.
+            const itemsTotal = typeof record.itemsTotal === 'number' && record.itemsTotal > record.items.length ? record.itemsTotal : null
+            if (itemsTotal !== null && typeof record.itemsFailedTotal === 'number') itemFailures = record.itemsFailedTotal
+            metaChildren.push(h('span', { key: 'items' }, itemsTotal === null
+              ? t('audit.items', { count: formatNumber(record.items.length), failed: formatNumber(itemFailures) })
+              : t('audit.items_partial', { shown: formatNumber(record.items.length), total: formatNumber(itemsTotal), failed: formatNumber(itemFailures) })))
           }
           if (Array.isArray(record.entries) && record.entries.length > 0) {
             metaChildren.push(h(Sep, { key: 'sep-entries' }))
-            metaChildren.push(h('span', { key: 'entries' }, t('audit.entries', {
-              count: formatNumber(record.entries.length),
-            })))
+            const entriesTotal = typeof record.entriesTotal === 'number' && record.entriesTotal > record.entries.length ? record.entriesTotal : null
+            metaChildren.push(h('span', { key: 'entries' }, entriesTotal === null
+              ? t('audit.entries', { count: formatNumber(record.entries.length) })
+              : t('audit.entries_partial', { shown: formatNumber(record.entries.length), total: formatNumber(entriesTotal) })))
           }
           return h('li', { className: 'dsh-cleanup-item', key: 'audit-' + index },
             h('div', { className: 'dsh-cleanup-item-main' },
@@ -9081,7 +9092,8 @@ window.__ModuleLoader__.load({
         const targets = Array.isArray(state.targets) ? state.targets.length : 0
         const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
         const unread = clear.truncated === true && typeof clear.total === 'number' && clear.total > 0
-          ? Math.max(0, clear.total - clear.done.count - clear.skipped - excludedCount)
+          // 0.6.5: an executed-but-failed item was processed, so it is not "remaining" work.
+          ? Math.max(0, clear.total - clear.done.count - (typeof clear.done.failed === 'number' ? clear.done.failed : 0) - clear.skipped - excludedCount)
           : 0
         return Math.max(queued + targets, unread)
       }

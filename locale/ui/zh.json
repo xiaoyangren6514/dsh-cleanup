@@ -101,6 +101,8 @@
   "audit.health.rotation": "审计日志轮转失败（日志会继续增长）：{error}",
   "audit.items": "共 {count} 项 · {failed} 项失败",
   "audit.entries": "回收站条目 {count} 项",
+  "audit.items_partial": "显示 {shown} / 共 {total} 项 · {failed} 项失败",
+  "audit.entries_partial": "回收站条目 显示 {shown} / 共 {total} 项",
   "audit.empty": "还没有删除记录。",
   "audit.lastStartup": "上次启动处理（{time}）：已应用 {applied} · 跳过 {skipped} · 失败 {failed}",
   "audit.source.startup": "启动时",

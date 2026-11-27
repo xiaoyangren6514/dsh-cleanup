@@ -3783,6 +3783,9 @@ describe('deferred partial execution (0.6.3)', () => {
       const result = outcome.results[0]
       assert.equal(result.status, 'trashed')
       assert.match(String(result.persistenceError), /could not be updated/)
+      // 0.6.5: the unreleased claim is reported instead of implying an immediate retry.
+      assert.equal(result.claimReleased, false)
+      assert.match(String(result.persistenceError), /claim could not be released/)
       await assertGone(world.dirOfSession('s1'), 'the deletion itself succeeded')
     } finally {
       await fsp.chmod(world.stateDir, 0o700)
@@ -6377,5 +6380,22 @@ describe('scan cost: inventory snapshot, liveness and trash caps (0.6.5, backlog
     await engine.inventory({ cache: true })
     await engine.inventory({ cache: true })
     assert.equal(listings, 5, 'expired snapshot is re-read once')
+  })
+})
+
+describe('0.6.3 batch-2 leftovers (0.6.5)', () => {
+  test('audit records keep real totals when items/entries exceed the cap', async () => {
+    const { normalizeAuditRecord } = await import('../lib/audit.js').then((m) => ({ normalizeAuditRecord: m.normalizeAuditRecord ?? m.normalizeRecord }))
+    assert.equal(typeof normalizeAuditRecord, 'function', 'audit module exposes its record normalizer')
+    const items = Array.from({ length: 120 }, (_, i) => ({ kind: 'session', id: `s${i}`, status: i % 3 === 0 ? 'failed' : 'trashed' }))
+    const entries = Array.from({ length: 70 }, (_, i) => ({ id: `e${i}` }))
+    const record = normalizeAuditRecord({ source: 'immediate', action: 'delete', items, entries }, 1)
+    assert.equal(record.items.length, 64)
+    assert.equal(record.itemsTotal, 120)
+    assert.equal(record.itemsFailedTotal, 40)
+    assert.equal(record.entries.length, 50)
+    assert.equal(record.entriesTotal, 70)
+    const small = normalizeAuditRecord({ source: 'immediate', action: 'delete', items: items.slice(0, 3) }, 1)
+    assert.equal('itemsTotal' in small, false, 'an uncapped list carries no marker')
   })
 })

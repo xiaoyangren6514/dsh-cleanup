@@ -101,6 +101,8 @@
   "audit.health.rotation": "The audit log could not rotate (it keeps growing): {error}",
   "audit.items": "{count} items · {failed} failed",
   "audit.entries": "{count} trash entries",
+  "audit.items_partial": "{shown} of {total} items · {failed} failed",
+  "audit.entries_partial": "{shown} of {total} trash entries",
   "audit.empty": "No deletions recorded yet.",
   "audit.lastStartup": "Last start ({time}): applied {applied} · skipped {skipped} · failed {failed}",
   "audit.source.startup": "At startup",

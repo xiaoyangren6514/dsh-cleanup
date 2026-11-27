@@ -4490,3 +4490,14 @@ test('0.6.3 measure: progress counts answered ids, not merely requested ones', a
   assert.equal(Object.keys(state.measured.sessions).length, 1)
   store.dispose()
 })
+
+test('0.6.5: a stopped clear does not count executed-but-failed items as remaining', () => {
+  assert.match(source, /clear\.total - clear\.done\.count - \(typeof clear\.done\.failed === 'number' \? clear\.done\.failed : 0\) - clear\.skipped - excludedCount/)
+})
+
+test('0.6.5: capped audit lists render "N of M" and BUSY has a retry message', () => {
+  assert.match(source, /t\('audit\.items_partial'/)
+  assert.match(source, /t\('audit\.entries_partial'/)
+  assert.match(source, /itemsTotal: typeof value\.itemsTotal === 'number'/)
+  assert.match(source, /'error\.BUSY':/)
+})
