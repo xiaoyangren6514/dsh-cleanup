@@ -477,3 +477,29 @@ describe('process working directory ancestors (release hardening)', () => {
     }
   })
 })
+
+describe('platform DSH home (0.6.5, backlog 2.6)', () => {
+  test('a platform-provided home wins over DSH_HOME and ~/.dsh, and falls back when absent or invalid', async () => {
+    const { dshHome, setDshHomeProvider, resolveTrashRoot, nativeRealpath } = await import('../lib/paths.js')
+    const { resolveHostHome } = await import('../index.js')
+    const configured = path.join(os.tmpdir(), 'dsh-configured-home-xyz')
+    const fallback = dshHome()
+    assert.notEqual(configured, fallback, 'configured home differs from the default')
+    try {
+      setDshHomeProvider(() => resolveHostHome({ dshHomePath: () => configured }))
+      assert.equal(dshHome(), configured)
+      assert.equal(resolveTrashRoot(), path.join(configured, 'trash', 'dsh-cleanup'))
+      setDshHomeProvider(() => resolveHostHome({ profileContext: { home: configured } }))
+      assert.equal(dshHome(), configured, 'profileContext.home is honoured')
+      setDshHomeProvider(() => resolveHostHome({ dshHomePath: () => 'relative/home' }))
+      assert.equal(dshHome(), fallback, 'a non-absolute platform value falls back')
+      setDshHomeProvider(() => { throw new Error('boom') })
+      assert.equal(dshHome(), fallback, 'a throwing provider falls back')
+    } finally {
+      setDshHomeProvider(null)
+    }
+    assert.equal(dshHome(), fallback)
+    assert.equal(nativeRealpath(path.join(os.tmpdir(), 'definitely-missing-abc')), null)
+    assert.equal(typeof nativeRealpath(os.tmpdir()), 'string')
+  })
+})

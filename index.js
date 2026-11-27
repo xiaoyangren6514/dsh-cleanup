@@ -15,7 +15,7 @@
 import { createEngine } from './lib/engine.js'
 import path from 'node:path'
 import { deferredFilePath } from './lib/deferred.js'
-import { dshHome } from './lib/paths.js'
+import { dshHome, setDshHomeProvider } from './lib/paths.js'
 import { mergeSettings, readSettingsOverridesSync } from './lib/settings.js'
 
 export const name = 'dsh-cleanup'
@@ -67,9 +67,34 @@ const TOOL_MAX_LIMIT = 100
  * @param {object} [config] - plugin config table from SPEC §3.
  * @returns {() => Promise<void>} the plugin effect disposer.
  */
+/**
+ * The DSH home the Host actually runs on, or undefined to fall back to `DSH_HOME`/`~/.dsh`.
+ * @param {object} ctx - plugin context.
+ * @returns {string | undefined}
+ */
+export function resolveHostHome(ctx) {
+  try {
+    if (typeof ctx?.dshHomePath === 'function') {
+      const value = ctx.dshHomePath()
+      if (typeof value === 'string' && path.isAbsolute(value)) return value
+    }
+  } catch {
+    /* try the next source */
+  }
+  try {
+    const value = ctx?.profileContext?.home
+    if (typeof value === 'string' && path.isAbsolute(value)) return value
+  } catch {
+    /* fall back */
+  }
+  return undefined
+}
+
 export function apply(ctx, config) {
   // User overrides live in a plugin-owned file under the profile home (SPEC §3 precedence), so the
   // Settings page can apply changes without rewriting the user's cordis.patch.yml or restarting.
+  // Platform home first (backlog 2.6): the Host exposes `dshHomePath()` and `profileContext.home`.
+  setDshHomeProvider(() => resolveHostHome(ctx))
   const rowConfig = config ?? {}
   const queueFile = typeof rowConfig.deferredFile === 'string' && path.isAbsolute(rowConfig.deferredFile)
     ? rowConfig.deferredFile
