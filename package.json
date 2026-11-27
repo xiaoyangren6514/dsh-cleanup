@@ -21,6 +21,7 @@
   "files": [
     "index.js",
     "client.js",
+    "src/client/*.js",
     "lib/*.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -36,6 +37,7 @@
     "docs/DETAIL.en.md"
   ],
   "scripts": {
+    "build": "node scripts/build-client.mjs",
     "test": "node scripts/run-tests.mjs",
     "check": "node scripts/check-contract.mjs",
     "sync-locale": "node scripts/sync-locale-mirrors.mjs"

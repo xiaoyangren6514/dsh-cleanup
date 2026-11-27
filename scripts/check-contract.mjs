@@ -378,6 +378,16 @@ async function main() {
     if (!new RegExp('\\b' + capability + '\\s*:').test(engineSource)) fail(`engine: inventory.capabilities.${capability} is missing from the Host source`)
   }
 
+  // ---- 7. version policy + generated client ---------------------------------------------------
+  const changelog = await read('CHANGELOG.md')
+  const heading = /^## \[(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\]/m.exec(changelog)
+  if (heading === null) fail('CHANGELOG.md: no "## [x.y.z]" release heading found')
+  else if (heading[1] !== pkg.version) fail(`version: package.json ${pkg.version} does not match latest CHANGELOG heading ${heading[1]}`)
+  else notes.push(`version: package.json and latest CHANGELOG heading agree (${pkg.version})`)
+  const { buildClientSource } = await import('./build-client.mjs')
+  if (buildClientSource() !== (await read('client.js'))) fail('client.js is stale vs src/client/*; run `npm run build`')
+  else notes.push('client.js matches the concatenated src/client fragments')
+
   // ---- report ---------------------------------------------------------------------------------
   for (const note of notes) process.stdout.write(`• ${note}\n`)
   if (failures.length > 0) {
