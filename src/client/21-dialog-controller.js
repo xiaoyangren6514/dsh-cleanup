@@ -1,0 +1,1839 @@
+    /**
+     * Review-dialog controller (SPEC §9): one immutable store plus the plan/delete/defer
+     * transitions, focus restore, timer and fetch aborts. `apply` owns only its lifetime.
+     * @param {{ ctx: object, mutations: object, notifyMutation: Function, scheduleRestoreRefresh?: Function }} deps -
+     *   wiring. `scheduleRestoreRefresh` books one follow-up session refresh after an undo restore, whose
+     *   row a single-flight refresh already in flight would otherwise miss (SPEC §9).
+     * @returns {object} `store` and the dialog actions.
+     */
+    function createDialogController(deps) {
+      const ctx = deps.ctx
+      const t = deps.t
+      const mutations = deps.mutations
+      const notifyMutation = deps.notifyMutation
+      const notifyContextMenu = deps.notifyContextMenu
+      const dialogStore = createStore(initialDialogState())
+      let dialogAbort = null
+      let dialogToken = 0
+      /** Pending re-plan timer for coalesced selection edits (0.6.3 D). */
+      let planDebounceTimer = null
+      let doneTimer = null
+      /**
+       * True when the settled result is eligible to dismiss itself (fully successful, nothing left
+       * behind). Kept as a flag so the hover/focus pause can re-arm the same decision later.
+       */
+      let doneAutoClose = false
+      /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
+      let undoAbort = null
+      let undoToken = 0
+      let returnFocus = null
+      // 0.6.0 "Open in file manager": the Host resolves the directory from the id itself, so the
+      // client only ever sends `{ kind, id }`. The request owns its own abort handle; failures are
+      // reported through the context-menu toast because a review result must never be replaced by
+      // an open error.
+      let openAbort = null
+      function abortOpenFetch() {
+        if (openAbort !== null) {
+          try { openAbort.abort() } catch (error) { /* ignore */ }
+          openAbort = null
+        }
+      }
+
+      function clearDoneTimer() {
+        if (doneTimer !== null) {
+          clearTimeout(doneTimer)
+          doneTimer = null
+        }
+      }
+
+      /**
+       * (Re)arm the done/results dwell timer. A clean result may dismiss itself after
+       * `DONE_VISIBLE_MS`; a result with failures, skipped/excluded rows or a queued deletion never
+       * does (SPEC §9), and a preserved summary (`keepSummary`) must outlive the dwell.
+       */
+      function scheduleDoneTimer() {
+        clearDoneTimer()
+        if (doneAutoClose !== true) return
+        if (dialogStore.getSnapshot().keepSummary === true) return
+        doneTimer = setTimeout(function () {
+          doneTimer = null
+          if (dialogStore.getSnapshot().phase === 'done') closeDialog()
+        }, DONE_VISIBLE_MS)
+      }
+
+      /** Hover/focus inside the result pauses the auto-dismiss so a summary can be read. */
+      function pauseDoneDismiss() {
+        clearDoneTimer()
+      }
+
+      /** Leaving the result re-arms the dwell, unless the result is no longer auto-dismissable. */
+      function resumeDoneDismiss() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done') return
+        if (state.undoResult !== null || state.undoBusy === true) return
+        if (doneTimer !== null) return
+        scheduleDoneTimer()
+      }
+
+      function abortUndoFetch() {
+        undoToken += 1
+        if (undoAbort !== null) {
+          try { undoAbort.abort() } catch (error) { /* ignore */ }
+          undoAbort = null
+        }
+      }
+
+      function abortDialogFetch() {
+        dialogToken += 1
+        if (dialogAbort !== null) {
+          try { dialogAbort.abort() } catch (error) { /* ignore */ }
+          dialogAbort = null
+        }
+      }
+
+      function beginDialogFetch() {
+        abortDialogFetch()
+        const controller = new AbortController()
+        dialogAbort = controller
+        return { controller: controller, token: dialogToken }
+      }
+
+      function settleDialogFetch(handle) {
+        if (handle.token !== dialogToken) return false
+        if (dialogAbort === handle.controller) dialogAbort = null
+        return true
+      }
+
+      /** Drop a queued (not yet sent) re-plan; every teardown/open path calls this. */
+      function clearPlanDebounce() {
+        if (planDebounceTimer !== null) {
+          clearTimeout(planDebounceTimer)
+          planDebounceTimer = null
+        }
+      }
+
+      /**
+       * Coalesce rapid review-selection edits into one plan request (SPEC §9, 0.6.3 D).
+       *
+       * The checkbox/selection UI updates immediately; the in-flight plan is cancelled at once (its
+       * response is dropped by the token) and a fresh plan is sent once the edits stop for
+       * `PLAN_DEBOUNCE_MS`. While the review no longer matches its plan the destructive controls
+       * stay disabled, but the selection controls remain interactive.
+       */
+      function scheduleReviewPlan() {
+        clearPlanDebounce()
+        abortDialogFetch()
+        if (dialogStore.getSnapshot().phase === 'review') dialogStore.setState({ refreshing: true, typedReset: false })
+        planDebounceTimer = setTimeout(function () {
+          planDebounceTimer = null
+          startPlan()
+        }, PLAN_DEBOUNCE_MS)
+      }
+
+
+      /** The checked subset of the reviewed targets. An empty selection means "nothing to plan". */
+      function plannedTargets(state) {
+        const selected = {}
+        for (let i = 0; i < state.selection.length; i += 1) selected[state.selection[i]] = true
+        return state.targets.filter(function (target) { return selected[targetKey(target)] === true })
+      }
+
+      /** Every known tree-node id of this review (SPEC §9 family tree). */
+      function knownNodeIds(state) {
+        const nodes = state && state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        return Object.keys(nodes)
+      }
+
+      /** Is one known node selected? The `includeDescendants` switch means "all nodes selected". */
+      function nodeIsSelected(state, nodeId) {
+        if (state.includeDescendants === true) return true
+        if (!Array.isArray(state.nodeSelection)) return false
+        return state.nodeSelection.indexOf(nodeId) !== -1
+      }
+
+      /** Ids of the checked reviewed Session rows; a tree node is only plannable under one. */
+      function checkedRootSessionIds(state) {
+        const roots = Object.create(null)
+        const planned = plannedTargets(state)
+        for (let i = 0; i < planned.length; i += 1) {
+          const target = planned[i]
+          if (target && target.kind === 'session' && typeof target.id === 'string') roots[target.id] = true
+        }
+        return roots
+      }
+
+      /** Is the reviewed Session row that owns this tree node still checked? */
+      function nodeRootChecked(state, nodeId) {
+        const nodes = state && state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        const node = nodes[nodeId]
+        if (!node || typeof node.rootId !== 'string') return false
+        return checkedRootSessionIds(state)[node.rootId] === true
+      }
+
+      /**
+       * Explicit node ids for a plan body (SPEC §9): when the descendant switch is off, the checked
+       * nodes under a checked root row are named targets, so the Host plans exactly the selected
+       * logs. A node whose root row was un-checked is never named.
+       */
+      function explicitNodeTargets(state) {
+        if (state.includeDescendants === true) return []
+        const nodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        const roots = checkedRootSessionIds(state)
+        const ids = Array.isArray(state.nodeSelection) ? state.nodeSelection : []
+        const targets = []
+        const seen = Object.create(null)
+        for (let i = 0; i < ids.length; i += 1) {
+          const id = ids[i]
+          if (typeof id !== 'string' || id === '' || seen[id] === true) continue
+          const node = nodes[id]
+          if (node === undefined) continue
+          if (typeof node.rootId !== 'string' || roots[node.rootId] !== true) continue
+          seen[id] = true
+          targets.push({ kind: 'session', id: id })
+        }
+        return targets
+      }
+
+      /**
+       * Explicit node targets whose parent chain reaches one of the given (checked) root targets.
+       * Used by the plan body and by the workspace-clear batch trim (SPEC §9).
+       */
+      function explicitNodeTargetsForRoots(state, roots) {
+        if (state.includeDescendants === true) return []
+        const nodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        if (Object.keys(nodes).length === 0) return []
+        const rootSet = Object.create(null)
+        const rootList = Array.isArray(roots) ? roots : []
+        for (let i = 0; i < rootList.length; i += 1) {
+          const target = rootList[i]
+          if (!target || target.kind !== 'session' || typeof target.id !== 'string') continue
+          if (state.selection.indexOf(targetKey(target)) !== -1) rootSet[target.id] = true
+        }
+        const excluded = state.clear && state.clear.excluded && typeof state.clear.excluded === 'object'
+          ? state.clear.excluded
+          : null
+        const targets = []
+        const ids = Array.isArray(state.nodeSelection) ? state.nodeSelection : []
+        for (let i = 0; i < ids.length; i += 1) {
+          const nodeId = ids[i]
+          if (typeof nodeId !== 'string' || nodes[nodeId] === undefined) continue
+          if (excluded !== null && excluded['session:' + nodeId] === true) continue
+          let cursor = nodes[nodeId]
+          let reachable = false
+          const seen = Object.create(null)
+          while (cursor && typeof cursor === 'object') {
+            const parentId = typeof cursor.parentSessionId === 'string' ? cursor.parentSessionId : ''
+            if (parentId === '') break
+            if (rootSet[parentId] === true) { reachable = true; break }
+            if (seen[parentId] === true) break
+            seen[parentId] = true
+            cursor = nodes[parentId]
+          }
+          if (reachable) targets.push({ kind: 'session', id: nodeId })
+        }
+        return targets
+      }
+
+      /**
+       * Merge the plan's Session items into the dialog's known-node set (SPEC §9): a node keeps
+       * the nearest reviewed Session as its `rootId`, so the tree can still render a node after the
+       * user un-checks it and the Host stops planning it.
+       */
+      function mergeKnownNodes(previous, plan, targets) {
+        const next = {}
+        if (previous && typeof previous === 'object') {
+          const previousIds = Object.keys(previous)
+          for (let i = 0; i < previousIds.length; i += 1) next[previousIds[i]] = previous[previousIds[i]]
+        }
+        if (!plan || !Array.isArray(plan.items)) return next
+        const reviewed = Object.create(null)
+        for (let i = 0; i < targets.length; i += 1) {
+          if (targets[i] && targets[i].kind === 'session' && typeof targets[i].id === 'string') reviewed[targets[i].id] = true
+        }
+        const items = plan.items.filter(function (item) { return item && item.kind === 'session' && typeof item.id === 'string' })
+        const itemById = Object.create(null)
+        for (let i = 0; i < items.length; i += 1) itemById[items[i].id] = items[i]
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]
+          if (reviewed[item.id] === true) continue
+          let rootId = null
+          let cursor = item
+          const seen = Object.create(null)
+          while (cursor) {
+            const parentId = typeof cursor.parentSessionId === 'string' ? cursor.parentSessionId : ''
+            if (parentId === '') break
+            if (reviewed[parentId] === true) { rootId = parentId; break }
+            const priorParent = next[parentId]
+            if (priorParent && typeof priorParent.rootId === 'string') { rootId = priorParent.rootId; break }
+            const parentItem = itemById[parentId]
+            if (!parentItem || seen[parentId] === true) break
+            seen[parentId] = true
+            cursor = parentItem
+          }
+          const prior = next[item.id]
+          if (rootId === null && prior && typeof prior.rootId === 'string') rootId = prior.rootId
+          if (rootId === null) continue
+          next[item.id] = {
+            id: item.id,
+            rootId: rootId,
+            parentSessionId: typeof item.parentSessionId === 'string' && item.parentSessionId !== ''
+              ? item.parentSessionId
+              : (prior && typeof prior.parentSessionId === 'string' ? prior.parentSessionId : ''),
+            isDescendant: item.isDescendant === true || (prior && prior.isDescendant === true),
+            title: typeof item.title === 'string' && item.title !== '' ? item.title : (prior ? prior.title : null),
+            bytes: typeof item.bytes === 'number' && isFinite(item.bytes) ? item.bytes : (prior ? prior.bytes : 0),
+            files: typeof item.files === 'number' && isFinite(item.files) ? item.files : (prior ? prior.files : 0),
+            dirs: typeof item.dirs === 'number' && isFinite(item.dirs) ? item.dirs : (prior ? prior.dirs : 0),
+            truncated: item.truncated === true || (prior && prior.truncated === true),
+            path: typeof item.path === 'string' ? item.path : (prior && prior.path ? prior.path : ''),
+          }
+        }
+        return next
+      }
+
+      /**
+       * True when the plan brings back a reviewed row or a known tree node the user un-checked.
+       * The Host expands every checked Session into its subagent closure, and a workspace target
+       * sweeps the Sessions inside its folder, so either can smuggle an explicitly removed target
+       * back in. The checkbox is authoritative: the first fallback drops descendant expansion, and
+       * a plan that still leaks is refused instead of deleting an un-checked target (SPEC §9).
+       */
+      function planLeaksUncheckedTargets(plan, state) {
+        const checked = {}
+        for (let i = 0; i < state.selection.length; i += 1) checked[state.selection[i]] = true
+        const nodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        const items = plan && Array.isArray(plan.items) ? plan.items : []
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]
+          if (!item || item.kind !== 'session' || typeof item.id !== 'string') continue
+          const key = 'session:' + item.id
+          if (checked[key] === true) continue
+          // A named node is only allowed when the tree selection says it is checked AND the
+          // reviewed Session row that owns it is still checked (SPEC §9).
+          if (nodes[item.id] !== undefined) {
+            if (nodeIsSelected(state, item.id) === true && nodeRootChecked(state, item.id) === true) continue
+            return true
+          }
+          for (let j = 0; j < state.targets.length; j += 1) {
+            if (targetKey(state.targets[j]) === key) return true
+          }
+        }
+        return false
+      }
+
+      /** Count workspace targets in the checked subset. */
+      function plannedWorkspaceTargets(planned) {
+        let count = 0
+        for (let i = 0; i < planned.length; i += 1) {
+          if (planned[i] && planned[i].kind === 'workspace') count += 1
+        }
+        return count
+      }
+
+      /**
+       * Fit a workspace-clear batch under the Host's 64-target cap (SPEC §9): keep the longest
+       * prefix of checked rows whose rows + explicit node targets fit, and report the dropped
+       * tail so the caller can keep it queued for the next batch.
+       * @returns {{ rows: object[], nodeTargets: object[], dropped: object[] } | null} null when
+       *   even one root cannot fit.
+       */
+      function fitClearBatchTargets(state, rows, includeDescendants) {
+        const list = Array.isArray(rows) ? rows : []
+        let keep = Math.min(list.length, MAX_PLAN_TARGETS)
+        while (keep >= 1) {
+          const prefix = list.slice(0, keep)
+          const nodeTargets = includeDescendants === true ? [] : explicitNodeTargetsForRoots(state, prefix)
+          if (prefix.length + nodeTargets.length <= MAX_PLAN_TARGETS) {
+            return { rows: prefix, nodeTargets: nodeTargets, dropped: list.slice(keep) }
+          }
+          keep -= 1
+        }
+        if (list.length === 0) return { rows: [], nodeTargets: [], dropped: [] }
+        return null
+      }
+
+      /** Push a trimmed clear batch's dropped rows to the front of the remaining queue (deduped). */
+      function queueDroppedClearTargets(clear, dropped) {
+        if (clear === null || clear === undefined) return clear
+        const excluded = clear.excluded && typeof clear.excluded === 'object' ? clear.excluded : {}
+        const existing = Array.isArray(clear.queued) ? clear.queued : []
+        const seen = Object.create(null)
+        const queued = []
+        const tail = Array.isArray(dropped) ? dropped : []
+        for (let i = 0; i < tail.length; i += 1) {
+          const target = tail[i]
+          if (!target || typeof target.id !== 'string' || target.id === '') continue
+          const key = targetKey(target)
+          // Never re-add a row the user excluded, and never duplicate a queued row.
+          if (excluded[key] === true || seen[key] === true) continue
+          seen[key] = true
+          const queuedTarget = { kind: 'session', id: target.id }
+          if (typeof target.cwd === 'string' && target.cwd !== '') queuedTarget.cwd = target.cwd
+          queued.push(queuedTarget)
+        }
+        for (let i = 0; i < existing.length; i += 1) {
+          const target = existing[i]
+          if (!target) continue
+          const key = targetKey(target)
+          if (seen[key] === true) continue
+          seen[key] = true
+          queued.push(target)
+        }
+        return Object.assign({}, clear, { queued: queued })
+      }
+
+      /** Fail locally before the wire: the Host would refuse a plan naming more than 64 targets. */
+      function failPlanTooManyTargets() {
+        dialogStore.setState({
+          phase: 'failed',
+          refreshing: false,
+          failureStage: 'plan',
+          error: { code: 'TOO_MANY_TARGETS' },
+        })
+      }
+
+      /**
+       * Self-rescue for a review that failed with `TOO_MANY_TARGETS` (SPEC §9): keep the first
+       * `MAX_PLAN_TARGETS` planned rows/nodes (the same order the plan body would name them) and
+       * re-plan. The reviewed rows all stay on screen, so the user can still un-check more.
+       */
+      function trimToPlanLimit() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'failed') return
+        // A clear trims its own batches; rewriting the selection here would desync its queue.
+        if (state.clear !== null) return
+        if (!state.error || state.error.code !== 'TOO_MANY_TARGETS') return
+        const rows = plannedTargets(state)
+        const nodes = explicitNodeTargets(state)
+        const keptRows = []
+        const keptNodes = []
+        let budget = MAX_PLAN_TARGETS
+        for (let i = 0; i < rows.length && budget > 0; i += 1) {
+          keptRows.push(rows[i])
+          budget -= 1
+        }
+        for (let i = 0; i < nodes.length && budget > 0; i += 1) {
+          keptNodes.push(nodes[i])
+          budget -= 1
+        }
+        dialogStore.setState({
+          selection: keptRows.map(targetKey),
+          nodeSelection: keptNodes.map(function (node) { return node.id }),
+          plan: null,
+          error: null,
+          failureStage: null,
+          refreshing: false,
+        })
+        startPlan()
+      }
+
+      function startPlan() {
+        clearPlanDebounce()
+        let state = dialogStore.getSnapshot()
+        if (state.phase === 'idle' || state.targets.length === 0) return
+        const planned = plannedTargets(state)
+        if (planned.length === 0) {
+          // Every row is un-checked: drop the stale plan so the review renders the empty selection
+          // (with its "select at least one" hint) instead of numbers for targets the user removed.
+          dialogStore.setState({
+            plan: null,
+            refreshing: false,
+            error: null,
+            failureStage: null,
+            // Keep the typed name: the expected name is not known until the next plan returns, and a
+            // re-check of the same targets must not make the user retype it.
+            typedReset: false,
+          })
+          return
+        }
+        if (state.mode === 'permanent' && plannedWorkspaceTargets(planned) > 1) {
+          // The Host refuses a permanent plan over several directories. The selection can grow after
+          // the user narrowed it, so re-validate the real planned set here and fall back to trash
+          // with an explanation instead of sending a plan that can only fail (SPEC §9).
+          dialogStore.setState({ mode: 'trash', typed: '', modeNotice: true })
+          startPlan()
+          return
+        }
+        // SPEC §9: with the descendant switch off the checked nodes are named explicitly, so the
+        // Host plans exactly the selected logs; with it on the family is planned through
+        // `includeDescendants: true` and only the reviewed rows are targets. Both forms must fit
+        // the Host's 64-target plan cap (`MAX_PLAN_TARGETS`, SPEC §4.3); a workspace clear trims
+        // its batch instead of failing, keeping the overflow queued for the next round.
+        let planRows = planned
+        let explicit = explicitNodeTargets(state)
+        if (state.clear !== null) {
+          const fit = fitClearBatchTargets(state, planned, state.includeDescendants === true)
+          if (fit === null) {
+            failPlanTooManyTargets()
+            return
+          }
+          if (fit.dropped.length > 0) {
+            dialogStore.setState({
+              targets: fit.rows,
+              selection: fit.rows.map(targetKey),
+              clear: queueDroppedClearTargets(state.clear, fit.dropped),
+              plan: null,
+              refreshing: false,
+            })
+            state = dialogStore.getSnapshot()
+          }
+          planRows = fit.rows
+          explicit = fit.nodeTargets
+        }
+        if (planRows.length + explicit.length > MAX_PLAN_TARGETS) {
+          failPlanTooManyTargets()
+          return
+        }
+        const hasPlan = state.plan !== null && state.plan !== undefined
+        // Re-checking a row after emptying the selection must not drop back to the planning skeleton:
+        // the reviewed rows stay on screen while the new plan loads (SPEC §9).
+        const keepReview = hasPlan || state.phase === 'review'
+        const handle = beginDialogFetch()
+        dialogStore.setState({
+          phase: keepReview ? 'review' : 'planning',
+          refreshing: keepReview,
+          error: null,
+          failureStage: null,
+        })
+        const planTargets = planRows.map(function (target) { return { kind: target.kind, id: target.id } })
+        for (let i = 0; i < explicit.length; i += 1) planTargets.push(explicit[i])
+        const body = {
+          targets: planTargets,
+          mode: state.mode,
+          includeSessions: state.includeSessions === true,
+          includeDescendants: state.includeDescendants === true,
+        }
+        request(ROUTE.plan, body, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return
+          if (envelope.transport) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: { transport: envelope.transport } })
+            return
+          }
+          if (envelope.ok !== true) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: toApiError(envelope) })
+            return
+          }
+          const plan = envelope.plan
+          if (!isPlan(plan)) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: { transport: 'badResponse' } })
+            return
+          }
+          if (planLeaksUncheckedTargets(plan, state)) {
+            if (state.includeDescendants === true) {
+              // Drop descendant expansion and plan again: the un-checked row must stay on disk.
+              dialogStore.setState({ includeDescendants: false, descendantsAutoOff: true })
+              startPlan()
+              return
+            }
+            // Even without descendants the Host's plan still contains a target the user removed
+            // (for example a folder sweep). Refuse to delete it: fail closed instead of ignoring the
+            // checkbox (SPEC §9).
+            dialogStore.setState({
+              phase: 'failed',
+              refreshing: false,
+              failureStage: 'plan',
+              error: { code: 'UNCHECKED_TARGET_LEAK' },
+            })
+            return
+          }
+          // 0.6.3 D: the typed folder name survives a re-plan while the expected name is the same;
+          // when the plan now asks for a different one (or none), clearing it is explained.
+          const current = dialogStore.getSnapshot()
+          const previousConfirmation = current.plan && isTypedConfirmation(current.plan.confirmation)
+            ? String(current.plan.confirmation.expected)
+            : null
+          const nextConfirmation = isTypedConfirmation(plan.confirmation)
+            ? String(plan.confirmation.expected)
+            : null
+          const keepTyped = previousConfirmation !== null
+            && nextConfirmation !== null
+            && previousConfirmation === nextConfirmation
+          const currentTyped = typeof current.typed === 'string' ? current.typed : ''
+          dialogStore.setState({
+            phase: 'review',
+            refreshing: false,
+            failureStage: null,
+            error: null,
+            plan: plan,
+            mode: plan.mode === 'permanent' ? 'permanent' : 'trash',
+            typed: keepTyped ? currentTyped : '',
+            typedReset: keepTyped !== true && currentTyped !== '',
+            knownNodes: mergeKnownNodes(state.knownNodes, plan, state.targets),
+          })
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: { transport: 'network' } })
+        })
+      }
+
+      function openDialog(rawTargets, options) {
+        const targets = normalizeTargets(rawTargets)
+        if (targets.length === 0) return
+        // A workspace clear owns the dialog until it settles, and no review may replace one whose
+        // delete/queue request is on the wire: closing it would abort the request and drop its result
+        // (SPEC §9).
+        const current = dialogStore.getSnapshot()
+        if (current.clear !== null && current.phase !== 'idle') return
+        if (current.phase === 'deleting' || current.phase === 'deferring') return
+        const surface = options && options.surface === 'settings' ? 'settings' : 'overlay'
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const activeIsBody = typeof document !== 'undefined' && active === document.body
+        returnFocus = active && !activeIsBody && typeof active.focus === 'function' ? active : null
+        clearDoneTimer()
+        clearPlanDebounce()
+        abortDialogFetch()
+        abortUndoFetch()
+        dialogStore.setState(Object.assign(initialDialogState(), {
+          phase: 'planning',
+          targets: targets,
+          surface: surface,
+          selection: targets.map(targetKey),
+          capabilities: {
+            openPath: !!(deps.capabilities && deps.capabilities.openPath === true),
+          },
+        }))
+        startPlan()
+      }
+
+      // ------------------------------------------------ workspace session clear
+
+      /** Fresh bookkeeping for one "清空工作区会话…" run (SPEC §7 item 5). */
+      function initialClearState(workspace) {
+        return {
+          workspaceId: workspace.id,
+          title: typeof workspace.title === 'string' ? workspace.title : '',
+          /** Session logs matched by the pre-flight; the Host `total` counts before `limit`. */
+          total: 0,
+          deletable: 0,
+          skipped: 0,
+          /** `kind:id` keys already counted in `skipped`; a refilled page may repeat them. */
+          skippedKeys: {},
+          /** `UNKNOWN_SESSION` queue rebuilds already attempted for this clear. */
+          resyncs: 0,
+          /** `kind:id` keys the user un-checked; they must never reappear in a later batch. */
+          excluded: {},
+          /** Targets waiting for their own batch; the batch in flight lives in `targets`. */
+          queued: [],
+          /** The last candidates page was cut by the Host limit, so drain it and refill. */
+          truncated: false,
+          rounds: 0,
+          batches: 0,
+          done: { count: 0, bytes: 0, failed: 0 },
+          stop: null,
+          /** The user asked to stop after the batch on the wire (0.6.3 E). */
+          stopRequested: false,
+        }
+      }
+
+      /**
+       * One candidates page → deletable Session targets. `deletable: false` rows (live or running
+       * in this app run) are counted instead of queued: a plan holding them could never execute.
+       */
+      function clearTargetsFrom(rows, excluded) {
+        const targets = []
+        const skippedTargets = []
+        let skipped = 0
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]
+          if (!row || typeof row.id !== 'string' || row.id === '') continue
+          const target = { kind: 'session', id: row.id }
+          if (typeof row.cwd === 'string' && row.cwd !== '') target.cwd = row.cwd
+          if (row.deletable !== true) {
+            skipped += 1
+            skippedTargets.push(target)
+            continue
+          }
+          // A row the user un-checked earlier must never be swept up by a later page.
+          if (excluded && excluded[targetKey(target)] === true) continue
+          targets.push(target)
+        }
+        return { targets: targets, skipped: skipped, skippedTargets: skippedTargets }
+      }
+
+      /**
+       * Fold one candidates page's in-use rows into the clear's running count without double
+       * counting: the same live Session reappears on every refilled page until the app restarts
+       * (SPEC §9).
+       * @param {object} clear - current clear bookkeeping.
+       * @param {object[]} skippedTargets - rows this page reported as not deletable.
+       * @returns {{ skipped: number, skippedKeys: Record<string, boolean>, added: number }}
+       */
+      function absorbSkipped(clear, skippedTargets) {
+        const keys = Object.assign({}, clear && clear.skippedKeys && typeof clear.skippedKeys === 'object' ? clear.skippedKeys : {})
+        let added = 0
+        for (let i = 0; i < skippedTargets.length; i += 1) {
+          const key = targetKey(skippedTargets[i])
+          if (keys[key] === true) continue
+          keys[key] = true
+          added += 1
+        }
+        const previous = typeof clear?.skipped === 'number' ? clear.skipped : 0
+        return { skipped: previous + added, skippedKeys: keys, added: added }
+      }
+
+      /**
+       * True when every skipped row waits only on this app run (an open or running Session). Those
+       * rows cannot be deleted now but can be queued for the next start, so the clear offers that
+       * route instead of a dead end.
+       */
+      function skippedRowsWaitForRestart(rows) {
+        let seen = 0
+        for (let i = 0; i < rows.length; i += 1) {
+          const row = rows[i]
+          if (!row || row.deletable === true) continue
+          seen += 1
+          const codes = Array.isArray(row.blockerCodes) ? row.blockerCodes : []
+          if (codes.length === 0) return false
+          for (let j = 0; j < codes.length; j += 1) {
+            if (DEFERRABLE_BLOCKER_CODES[codes[j]] !== true) return false
+          }
+        }
+        return seen > 0
+      }
+
+      function clearCandidatesBody(clear) {
+        return {
+          // Only Session logs: the folder and its registration are untouched.
+          filters: { workspaceId: clear.workspaceId, requireDeletable: false },
+          sort: 'oldest',
+          limit: CLEAR_CANDIDATE_LIMIT,
+        }
+      }
+
+      /**
+       * Context-menu entry "清空工作区会话…": pre-flight the workspace, then open the ordinary
+       * review on its first batch. The dialog always opens (an empty or failed pre-flight is shown
+       * inside it); the resolved `{ ok, empty?, total? }` only lets the caller answer a malformed
+       * menu target with a toast.
+       */
+      function openWorkspaceClear(workspace) {
+        const workspaceId = workspace && typeof workspace.id === 'string' ? workspace.id : ''
+        if (workspaceId === '') return Promise.resolve({ ok: false, reason: 'badTarget' })
+        // A clear already in progress owns the dialog (its folded totals and queue would be lost if a
+        // second context-menu action reset the store mid-walk).
+        const running = dialogStore.getSnapshot()
+        if (running.clear !== null && running.phase !== 'idle') return Promise.resolve({ ok: false, reason: 'busy' })
+        const active = typeof document !== 'undefined' ? document.activeElement : null
+        const activeIsBody = typeof document !== 'undefined' && active === document.body
+        returnFocus = active && !activeIsBody && typeof active.focus === 'function' ? active : null
+        clearDoneTimer()
+        clearPlanDebounce()
+        abortDialogFetch()
+        abortUndoFetch()
+        const clear = initialClearState({ id: workspaceId, title: workspace.title })
+        dialogStore.setState(Object.assign(initialDialogState(), {
+          phase: 'planning',
+          surface: 'overlay',
+          clear: clear,
+        }))
+        return runClearPreflight()
+      }
+
+      /**
+       * Resolve the workspace's Session logs into the first batch. Nothing here closes the dialog:
+       * a workspace that cannot be cleared, or a failed pre-flight, keeps the window and its review
+       * so the reason is readable and retryable (SPEC §9).
+       */
+      function runClearPreflight() {
+        const state = dialogStore.getSnapshot()
+        const clear = state.clear
+        if (clear === null) return Promise.resolve({ ok: false, reason: 'badState' })
+        const handle = beginDialogFetch()
+        return request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return { ok: false, reason: 'superseded' }
+          if (envelope.transport) {
+            failDelete('plan', { transport: envelope.transport })
+            return { ok: false, reason: envelope.transport }
+          }
+          if (envelope.ok !== true) {
+            failDelete('plan', toApiError(envelope))
+            return { ok: false, reason: 'api', error: toApiError(envelope) }
+          }
+          if (!Array.isArray(envelope.candidates)) {
+            failDelete('plan', { transport: 'badResponse' })
+            return { ok: false, reason: 'badResponse' }
+          }
+          const picked = clearTargetsFrom(envelope.candidates, clear.excluded)
+          const total = typeof envelope.total === 'number' && envelope.total >= 0 ? envelope.total : envelope.candidates.length
+          const absorbed = absorbSkipped(clear, picked.skippedTargets)
+          if (picked.targets.length === 0) {
+            if (picked.skippedTargets.length > 0 && skippedRowsWaitForRestart(envelope.candidates)) {
+              // Every log waits only on this app run: show them with their blockers and offer the
+              // "runs after this app exits" route instead of a dead end.
+              const batch = picked.skippedTargets.slice(0, CLEAR_BATCH_TARGETS)
+              dialogStore.setState({
+                clear: Object.assign({}, dialogStore.getSnapshot().clear, {
+                  total: total,
+                  deletable: 0,
+                  skipped: absorbed.skipped,
+                  skippedKeys: absorbed.skippedKeys,
+                  queued: picked.skippedTargets.slice(CLEAR_BATCH_TARGETS),
+                  truncated: false,
+                }),
+                targets: batch,
+                selection: batch.map(targetKey),
+              })
+              startPlan()
+              return { ok: true, empty: false, total: total, deferredRoute: true }
+            }
+            // Nothing can be cleared now (no logs, or blockers a restart would not clear): say so
+            // in the dialog instead of a toast that vanishes with the reason still unknown.
+            dialogStore.setState({
+              phase: 'done',
+              refreshing: false,
+              failureStage: null,
+              error: null,
+              result: null,
+              clear: Object.assign({}, dialogStore.getSnapshot().clear, {
+                total: total,
+                deletable: 0,
+                skipped: absorbed.skipped,
+                skippedKeys: absorbed.skippedKeys,
+                stop: { code: 'empty', remaining: total },
+              }),
+            })
+            return { ok: true, empty: true, total: total, skipped: absorbed.skipped }
+          }
+          const current = dialogStore.getSnapshot()
+          dialogStore.setState({
+            clear: Object.assign({}, current.clear, {
+              total: total,
+              deletable: picked.targets.length,
+              skipped: absorbed.skipped,
+              skippedKeys: absorbed.skippedKeys,
+              queued: picked.targets.slice(CLEAR_BATCH_TARGETS),
+              truncated: envelope.truncated === true,
+            }),
+            targets: picked.targets.slice(0, CLEAR_BATCH_TARGETS),
+            selection: picked.targets.slice(0, CLEAR_BATCH_TARGETS).map(targetKey),
+          })
+          startPlan()
+          return { ok: true, empty: false, total: total }
+        }).catch(function (error) {
+          if (isAbortError(error)) return { ok: false, reason: 'superseded' }
+          if (!settleDialogFetch(handle)) return { ok: false, reason: 'superseded' }
+          failDelete('plan', { transport: 'network' })
+          return { ok: false, reason: 'network' }
+        })
+      }
+
+      /** Retry the pre-flight of a clear that failed before any batch existed. */
+      function reopenClearPreflight(clear) {
+        dialogStore.setState(Object.assign(initialDialogState(), {
+          phase: 'planning',
+          surface: 'overlay',
+          clear: initialClearState({ id: clear.workspaceId, title: clear.title }),
+        }))
+        void runClearPreflight()
+      }
+
+      /** Stable host element that outlives the settings panel the dialog was opened from. */
+      function stableFocusFallback() {
+        if (typeof document === 'undefined') return null
+        const selectors = [
+          '[data-dsh-settings-trigger]',
+          '[data-testid="settings-trigger"]',
+          '[data-settings-trigger]',
+          '[role="main"]',
+          '[data-dsh-app-frame]',
+          '#root',
+        ]
+        for (let i = 0; i < selectors.length; i += 1) {
+          let candidate = null
+          try { candidate = document.querySelector(selectors[i]) } catch (error) { candidate = null }
+          if (!candidate || candidate === document.body) continue
+          return candidate
+        }
+        return null
+      }
+
+      function focusWithoutScroll(element) {
+        if (!element || typeof element.focus !== 'function') return false
+        if (element.isConnected === false) return false
+        try { element.focus({ preventScroll: true }) } catch (error) {
+          try { element.focus() } catch (ignored) { return false }
+        }
+        return typeof document !== 'undefined' && document.activeElement === element
+      }
+
+      /**
+       * Focus-restore fallback: the element that opened the dialog often lives in
+       * the settings section, which the host unmounts before the dialog appears.
+       * Focus must not silently fall to <body> in that case, so fall back to a
+       * stable host control (sidebar settings trigger or app frame), made
+       * programmatically focusable for that one call and restored right after.
+       */
+      function focusStableFallback() {
+        const fallback = stableFocusFallback()
+        if (!fallback) return false
+        if (focusWithoutScroll(fallback)) return true
+        const alreadyProgrammatic = fallback.getAttribute('tabindex') === '-1'
+        if (!alreadyProgrammatic) fallback.setAttribute('tabindex', '-1')
+        const focused = focusWithoutScroll(fallback)
+        if (focused && !alreadyProgrammatic) {
+          fallback.addEventListener('blur', function () {
+            if (fallback.getAttribute('tabindex') === '-1') fallback.removeAttribute('tabindex')
+          }, { once: true })
+        }
+        return focused
+      }
+
+      function restoreFocus() {
+        const target = returnFocus
+        returnFocus = null
+        if (target && focusWithoutScroll(target)) return
+        focusStableFallback()
+      }
+
+      function closeDialog() {
+        clearDoneTimer()
+        clearPlanDebounce()
+        doneAutoClose = false
+        abortDialogFetch()
+        abortOpenFetch()
+        abortUndoFetch()
+        dialogStore.setState(initialDialogState())
+        restoreFocus()
+      }
+
+      function dismissDialog() {
+        const phase = dialogStore.getSnapshot().phase
+        if (phase === 'idle' || phase === 'deleting' || phase === 'deferring') return
+        closeDialog()
+      }
+
+      function disposeDialog() {
+        clearDoneTimer()
+        clearPlanDebounce()
+        doneAutoClose = false
+        abortDialogFetch()
+        abortOpenFetch()
+        abortUndoFetch()
+        dialogStore.setState(initialDialogState())
+        returnFocus = null
+      }
+
+      /**
+       * 0.6.0 "Open in file manager" (SPEC §4.11/§10): ask the Host to open the folder it resolves
+       * from the id. The client never sends a path. A failure is reported through the context-menu
+       * toast, because replacing the review with an open error would drop the user's place.
+       */
+      function openTarget(kind, id, title) {
+        if (!deps.capabilities || deps.capabilities.openPath !== true) return Promise.resolve()
+        if (kind !== 'workspace' && kind !== 'session' && kind !== 'trash' && kind !== 'cache') return Promise.resolve()
+        const payload = { kind: kind }
+        if (kind !== 'cache') {
+          if (typeof id !== 'string' || id === '') return Promise.resolve()
+          payload.id = id
+        }
+        abortOpenFetch()
+        const controller = new AbortController()
+        openAbort = controller
+        return request(ROUTE.open, payload, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
+          if (openAbort === controller) openAbort = null
+          if (envelope && envelope.transport === undefined && envelope.ok === true) return
+          const error = toApiError(envelope)
+          const label = typeof title === 'string' && title !== '' ? title : ''
+          notifyContextMenu(label !== ''
+            ? t('open.errorTitle') + ' · ' + apiErrorText(t, error)
+            : apiErrorText(t, error))
+        }).catch(function (error) {
+          if (openAbort === controller) openAbort = null
+          if (isAbortError(error)) return
+          notifyContextMenu(t('open.errorTitle') + ' · ' + apiErrorText(t, { transport: 'network' }))
+        })
+      }
+
+      function retryDialog() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'failed') return
+        // A workspace clear keeps its folded totals: retrying resumes the walk instead of dropping
+        // back to a single-batch review (or closing the window and losing the summary).
+        if (state.clear !== null) {
+          if (state.clear.truncated === true && state.clear.rounds < CLEAR_MAX_ROUNDS) {
+            dialogStore.setState({
+              phase: 'deleting',
+              failureStage: null,
+              error: null,
+              refreshing: false,
+              clear: Object.assign({}, state.clear, { resyncs: 0 }),
+            })
+            refillClearQueue()
+            return
+          }
+          if (state.targets.length > 0) {
+            // An explicit retry gets a fresh `UNKNOWN_SESSION` budget: the user asked to try again,
+            // so the walk may rebuild the queue a couple more times instead of dead-ending on the
+            // previous attempt's exhausted counter.
+            dialogStore.setState({
+              phase: 'deleting',
+              failureStage: null,
+              error: null,
+              refreshing: false,
+              deletingStartedAt: Date.now(),
+              clear: Object.assign({}, state.clear, { resyncs: 0 }),
+            })
+            runClearBatch()
+            return
+          }
+          // Nothing is in flight: the failure happened before any batch, so re-run the pre-flight.
+          reopenClearPreflight(state.clear)
+          return
+        }
+        if (state.targets.length === 0) {
+          closeDialog()
+          return
+        }
+        if (state.failureStage === 'defer') {
+          // The plan is still the one the user reviewed; retrying the queue write
+          // must not consume time re-planning.
+          dialogStore.setState({ phase: 'review', failureStage: null, error: null, refreshing: false })
+          deferPlan()
+          return
+        }
+        startPlan()
+      }
+
+      function setDialogMode(mode) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review' || state.refreshing === true) return
+        if (mode !== 'trash' && mode !== 'permanent') return
+        if (mode === state.mode) return
+        if (mode === 'permanent') {
+          if (state.plan && state.plan.allowPermanentDeletion === false) return
+          // The refusal is about the targets that are actually planned, not every reviewed row.
+          const planned = plannedTargets(state)
+          let workspaceTargets = 0
+          for (let i = 0; i < planned.length; i += 1) {
+            if (planned[i].kind === 'workspace') workspaceTargets += 1
+          }
+          if (workspaceTargets > 1) return
+        }
+        dialogStore.setState({ mode: mode, modeNotice: false })
+        startPlan()
+      }
+
+      function setIncludeSessions(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review' || state.refreshing === true) return
+        if (state.includeSessions === (value === true)) return
+        dialogStore.setState({ includeSessions: value === true })
+        startPlan()
+      }
+
+      /**
+       * Keep `clear.excluded` in step with the visible batch's checkboxes: an un-checked row must
+       * not be swept up again when the walk refills from the next candidates page.
+       */
+      function clearExclusionPatch(clear, targets, selection) {
+        if (clear === null) return null
+        const included = {}
+        for (let i = 0; i < selection.length; i += 1) included[selection[i]] = true
+        const excluded = Object.assign({}, clear.excluded)
+        for (let i = 0; i < targets.length; i += 1) {
+          const key = targetKey(targets[i])
+          if (included[key] === true) delete excluded[key]
+          else excluded[key] = true
+        }
+        // The queued tail is filtered when the next batch is formed (advanceClear), not here: an
+        // un-check followed by a re-check must keep the target eligible for a later batch.
+        return Object.assign({}, clear, { excluded: excluded })
+      }
+
+      /**
+       * A tree node un-checked inside a workspace clear must be recorded like an un-checked row,
+       * so a refilled candidates page can never bring it back (SPEC §9).
+       */
+      function clearNodeExclusionPatch(clear, nodes, checkedNodeSet) {
+        if (clear === null) return null
+        const excluded = Object.assign({}, clear.excluded)
+        const ids = Object.keys(nodes)
+        for (let i = 0; i < ids.length; i += 1) {
+          const key = 'session:' + ids[i]
+          if (checkedNodeSet[ids[i]] === true) delete excluded[key]
+          else excluded[key] = true
+        }
+        // As above: keep the queue intact so a re-check can make the target eligible again; the
+        // batch builder skips currently excluded targets.
+        return Object.assign({}, clear, { excluded: excluded })
+      }
+
+      /**
+       * Store patch for a new selection: exclusions are recorded immediately, while the typed
+       * confirmation is left alone — whether it survives is decided when the re-plan lands
+       * (0.6.3 D: same `confirmation.expected` keeps it, a different one clears it with a notice).
+       */
+      function selectionPatch(state, selection) {
+        return {
+          selection: selection,
+          clear: clearExclusionPatch(state.clear, state.targets, selection),
+        }
+      }
+
+      /**
+       * Review checkbox. Only checked targets are planned, so un-checking a row re-plans without
+       * it — also inside a workspace clear, where the un-checked row is additionally excluded from
+       * the remaining batches.
+       */
+      function setDialogSelection(key, checked) {
+        const state = dialogStore.getSnapshot()
+        // Selection stays editable while a re-plan is in flight; the edits are coalesced below.
+        if (state.phase !== 'review') return
+        if (typeof key !== 'string' || key === '') return
+        const selected = {}
+        for (let i = 0; i < state.selection.length; i += 1) selected[state.selection[i]] = true
+        const wasChecked = selected[key] === true
+        if ((checked === true) === wasChecked) return
+        if (checked === true) selected[key] = true
+        else delete selected[key]
+        const patch = selectionPatch(state, Object.keys(selected))
+        // Row/tree coherence (SPEC §9): an un-checked Session row must not leave its known
+        // subagent nodes checked, or an explicit re-plan could still name them.
+        if (checked !== true && key.indexOf('session:') === 0) {
+          const rootId = key.slice('session:'.length)
+          const nodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+          const nodeChecked = checkedNodeSet(state)
+          const nodeIds = Object.keys(nodes)
+          for (let i = 0; i < nodeIds.length; i += 1) {
+            const node = nodes[nodeIds[i]]
+            if (node && node.rootId === rootId) delete nodeChecked[nodeIds[i]]
+          }
+          const nextNodes = []
+          for (let i = 0; i < nodeIds.length; i += 1) {
+            if (nodeChecked[nodeIds[i]] === true) nextNodes.push(nodeIds[i])
+          }
+          patch.nodeSelection = nextNodes
+          if (state.clear !== null) patch.clear = clearNodeExclusionPatch(patch.clear || state.clear, nodes, nodeChecked)
+        }
+        dialogStore.setState(patch)
+        scheduleReviewPlan()
+      }
+
+      /** Current node-checked set, materialized (`includeDescendants: true` means every node). */
+      function checkedNodeSet(state) {
+        const checked = Object.create(null)
+        const ids = knownNodeIds(state)
+        for (let i = 0; i < ids.length; i += 1) {
+          if (nodeIsSelected(state, ids[i]) === true) checked[ids[i]] = true
+        }
+        return checked
+      }
+
+      /**
+       * One family-tree checkbox (SPEC §9). Checking a node checks its subtree, un-checking it
+       * un-checks its subtree; either action turns the `同时删除子代理会话` switch off (with the
+       * existing auto-off explanation) and plans an explicit target set. The switch and the tree
+       * stay two views of one set, so the same node set is also what the plan body names.
+       */
+      function setDialogNodeSelection(nodeId, checked) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        if (typeof nodeId !== 'string' || nodeId === '') return
+        const nodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+        if (nodes[nodeId] === undefined) return
+        const selected = checkedNodeSet(state)
+        const subtree = nodeSubtreeIds(nodes, nodeId)
+        let changed = false
+        for (let i = 0; i < subtree.length; i += 1) {
+          const id = subtree[i]
+          const shouldCheck = checked === true
+          const wasChecked = selected[id] === true
+          if (wasChecked === shouldCheck) continue
+          changed = true
+          if (shouldCheck) selected[id] = true
+          else delete selected[id]
+        }
+        if (changed === false) return
+        const nextSelection = []
+        const ids = Object.keys(nodes)
+        for (let i = 0; i < ids.length; i += 1) {
+          if (selected[ids[i]] === true) nextSelection.push(ids[i])
+        }
+        const patch = selectionPatch(state, state.selection)
+        patch.nodeSelection = nextSelection
+        patch.includeDescendants = false
+        // The auto-off explanation only applies when THIS toggle turned the switch off; a node
+        // edit while it was already off (or inside a workspace clear) must not raise it (§9).
+        patch.descendantsAutoOff = state.includeDescendants === true || state.descendantsAutoOff === true
+        if (state.clear !== null) patch.clear = clearNodeExclusionPatch(patch.clear || state.clear, nodes, selected)
+        dialogStore.setState(patch)
+        scheduleReviewPlan()
+      }
+
+      /** Expand/collapse one reviewed row's ride-along list; presentation only, never re-plans. */
+      function toggleDialogGroup(key) {
+        if (typeof key !== 'string' || key === '') return
+        dialogStore.setState(function (current) {
+          const expanded = Object.assign({}, current.expandedGroups)
+          if (expanded[key] === true) delete expanded[key]
+          else expanded[key] = true
+          return Object.assign({}, current, { expandedGroups: expanded })
+        })
+      }
+
+      /** Invert every reviewed row and tree node ("反选"), which may leave nothing checked. */
+      function invertDialogTargetSelection() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        const selected = {}
+        for (let i = 0; i < state.selection.length; i += 1) selected[state.selection[i]] = true
+        const next = []
+        for (let i = 0; i < state.targets.length; i += 1) {
+          const key = targetKey(state.targets[i])
+          if (selected[key] !== true) next.push(key)
+        }
+        const patch = selectionPatch(state, next)
+        const nodeIds = knownNodeIds(state)
+        if (nodeIds.length > 0) {
+          const checkedNodes = checkedNodeSet(state)
+          const nextNodes = []
+          for (let i = 0; i < nodeIds.length; i += 1) {
+            if (checkedNodes[nodeIds[i]] !== true) nextNodes.push(nodeIds[i])
+          }
+          patch.nodeSelection = nextNodes
+          patch.includeDescendants = false
+          if (state.clear !== null) {
+            const checkedSet = Object.create(null)
+            for (let i = 0; i < nextNodes.length; i += 1) checkedSet[nextNodes[i]] = true
+            patch.clear = clearNodeExclusionPatch(patch.clear || state.clear, state.knownNodes, checkedSet)
+          }
+        }
+        dialogStore.setState(patch)
+        scheduleReviewPlan()
+      }
+
+      /** Include or exclude subagent descendants (SPEC §4.3 `includeDescendants`). */
+      function setIncludeDescendants(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review' || state.refreshing === true) return
+        if (state.clear !== null) return
+        if (state.includeDescendants === (value === true)) return
+        // Switch on ⇒ every node is selected again. Switch off ⇒ no node is selected: the family
+        // stays on disk unless the user checks single nodes in the tree afterwards (SPEC §9).
+        dialogStore.setState({
+          includeDescendants: value === true,
+          nodeSelection: [],
+          descendantsAutoOff: false,
+        })
+        startPlan()
+      }
+
+      /** Re-check every reviewed row and every tree node after the user narrowed the selection. */
+      function selectAllDialogTargets() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        const nodeIds = knownNodeIds(state)
+        const allRows = state.selection.length === state.targets.length
+        const allNodes = checkedNodeSet(state)
+        let everyNode = true
+        for (let i = 0; i < nodeIds.length; i += 1) {
+          if (allNodes[nodeIds[i]] !== true) { everyNode = false; break }
+        }
+        if (allRows && (nodeIds.length === 0 || everyNode)) return
+        const patch = selectionPatch(state, state.targets.map(targetKey))
+        if (nodeIds.length > 0 && state.includeDescendants !== true) {
+          patch.nodeSelection = nodeIds
+          const checkedSet = Object.create(null)
+          for (let i = 0; i < nodeIds.length; i += 1) checkedSet[nodeIds[i]] = true
+          if (state.clear !== null) patch.clear = clearNodeExclusionPatch(patch.clear || state.clear, state.knownNodes, checkedSet)
+        }
+        dialogStore.setState(patch)
+        scheduleReviewPlan()
+      }
+
+      function setTypedText(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        dialogStore.setState({ typed: typeof value === 'string' ? value : '', typedReset: false })
+      }
+
+      /**
+       * Queue the reviewed deletion for the next DSH start (task-9). Only offered
+       * for plans whose only blockers are cleared by a restart, so the queued
+       * entry is expected to succeed then. Sends the reviewed mode/options and, for
+       * a permanent workspace-dir plan, the typed confirmation text.
+       */
+      function deferPlan() {
+        const state = dialogStore.getSnapshot()
+        const plan = state.plan
+        if (state.phase !== 'review' || state.refreshing === true || !plan) return
+        if (!Array.isArray(plan.targets) || plan.targets.length === 0) {
+          dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'defer', error: { transport: 'badResponse' } })
+          return
+        }
+        if (!planDeferrability(plan).canDefer) return
+        const confirmation = isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
+        if (confirmation !== null && state.typed.trim() !== String(confirmation.expected)) return
+        const handle = beginDialogFetch()
+        const body = deferRequestBody(state, plan)
+        dialogStore.setState({ phase: 'deferring', error: null, failureStage: null, deferred: null })
+        request(ROUTE.defer, body, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return
+          if (envelope.transport) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'defer', error: { transport: envelope.transport } })
+            return
+          }
+          if (envelope.ok !== true) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'defer', error: toApiError(envelope) })
+            return
+          }
+          if (!isDeferResult(envelope.deferred)) {
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'defer', error: { transport: 'badResponse' } })
+            return
+          }
+          const deferred = envelope.deferred
+          const entryIds = []
+          for (let i = 0; i < deferred.entryIds.length; i += 1) {
+            if (typeof deferred.entryIds[i] === 'string' && deferred.entryIds[i] !== '') entryIds.push(deferred.entryIds[i])
+          }
+          const count = deferred.count > 0 ? Math.floor(deferred.count) : 0
+          dialogStore.setState({
+            phase: 'deferred',
+            refreshing: false,
+            failureStage: null,
+            error: null,
+            deferred: { count: count, entryIds: entryIds, replaced: deferred.replaced === true, mode: body.mode },
+          })
+          // Any mounted settings page should reload its deferred notice.
+          mutations.bump()
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'defer', error: { transport: 'network' } })
+        })
+      }
+
+      function confirmDelete() {
+        const state = dialogStore.getSnapshot()
+        const plan = state.plan
+        if (state.phase !== 'review' || state.refreshing === true || !plan) return
+        if (Array.isArray(plan.blockers) && plan.blockers.length > 0) return
+        const confirmation = isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
+        const typed = state.typed.trim()
+        if (confirmation !== null && typed !== String(confirmation.expected)) return
+        const handle = beginDialogFetch()
+        dialogStore.setState({ phase: 'deleting', error: null, failureStage: null, deletingStartedAt: Date.now() })
+        executePlan(plan, confirmation !== null ? typed : '', handle.controller.signal).then(function (outcome) {
+          if (!settleDialogFetch(handle)) return
+          if (!outcome.ok) {
+            failDelete('delete', outcome.error)
+            return
+          }
+          // A workspace clear keeps going batch by batch instead of settling on the first result.
+          if (dialogStore.getSnapshot().clear !== null) {
+            advanceClear(outcome.result)
+            return
+          }
+          finishDelete(outcome.result)
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          failDelete('delete', { transport: 'network' })
+        })
+      }
+
+      // --------------------------------------------------- delete result / batches
+
+      function resultCounts(result) {
+        const totals = result && result.totals && typeof result.totals === 'object' ? result.totals : {}
+        return {
+          count: (typeof totals.trashed === 'number' ? totals.trashed : 0) + (typeof totals.deleted === 'number' ? totals.deleted : 0),
+          bytes: typeof totals.bytes === 'number' ? totals.bytes : 0,
+          failed: typeof totals.failed === 'number' ? totals.failed : 0,
+        }
+      }
+
+      /**
+       * One plan → admission → execute round. Resolves instead of writing a phase, so the batch
+       * walker can decide whether to continue, stop or report a failure.
+       */
+      function executePlan(plan, typedText, signal) {
+        const body = { planId: plan.planId }
+        if (typeof typedText === 'string' && typedText !== '') body.confirmationText = typedText
+        return request(ROUTE.delete, body, signal, LONG_REQUEST_TIMEOUT_MS).then(function (envelope) {
+          if (envelope.transport) return { ok: false, error: { transport: envelope.transport } }
+          if (envelope.ok !== true) return { ok: false, error: toApiError(envelope) }
+          if (!isDeleteResult(envelope.result)) return { ok: false, error: { transport: 'badResponse' } }
+          return { ok: true, result: envelope.result }
+        })
+      }
+
+      /** Settle a one-shot deletion: show the result and let a clean one dismiss itself. */
+      function finishDelete(result) {
+        const counts = resultCounts(result)
+        dialogStore.setState({
+          phase: 'done',
+          refreshing: false,
+          failureStage: null,
+          error: null,
+          result: result,
+          undoBusy: false,
+          undoResult: null,
+        })
+        notifyMutation()
+        // Only a fully successful result may dismiss itself; a result with failed items stays on
+        // screen (and in the live region) until the user explicitly closes it. A review preserved
+        // across a settings-sheet unmount stays until the user closes it too (SPEC §9). The timer
+        // itself is paused while the user hovers/focuses the summary (SPEC §9 "done").
+        doneAutoClose = counts.failed === 0 && dialogStore.getSnapshot().keepSummary !== true
+        scheduleDoneTimer()
+      }
+
+      function failDelete(stage, error) {
+        dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: stage, error: error })
+      }
+
+      /**
+       * Undo a trashed deletion straight from the result (SPEC §4.5/§9, 0.6.3).
+       *
+       * Every trashed item carries a trash `entryId`, so the restored items can be addressed
+       * without reading the trash list. The restores run one at a time (a partial failure must not
+       * hide the ones that worked); the outcome replaces the delete summary, and a later close or
+       * dispose supersedes the walk so a stale result cannot overwrite a newer review.
+       * @returns {Promise<void>} resolves when the walk settles.
+       */
+      function undoLastDelete() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done') return Promise.resolve()
+        if (state.undoBusy === true || state.undoResult !== null) return Promise.resolve()
+        const entryIds = trashedEntryIds(state.result)
+        if (entryIds.length === 0) return Promise.resolve()
+        abortUndoFetch()
+        const token = undoToken
+        const controller = new AbortController()
+        undoAbort = controller
+        // A summary being undone must not vanish under the user: the dwell timer stops for good.
+        clearDoneTimer()
+        dialogStore.setState({ undoBusy: true })
+        let restored = 0
+        let failed = 0
+        let chain = Promise.resolve()
+        for (let i = 0; i < entryIds.length; i += 1) {
+          const entryId = entryIds[i]
+          chain = chain.then(function () {
+            if (token !== undoToken || controller.signal.aborted) return undefined
+            return request(ROUTE.trashRestore, { entryId: entryId }, controller.signal, REQUEST_TIMEOUT_MS)
+              .then(function (envelope) {
+                if (envelope && envelope.transport === undefined && envelope.ok === true) restored += 1
+                else failed += 1
+              })
+              .catch(function (error) {
+                if (isAbortError(error)) return undefined
+                failed += 1
+                return undefined
+              })
+          })
+        }
+        return chain.then(function () {
+          if (undoAbort === controller) undoAbort = null
+          if (token !== undoToken) return
+          dialogStore.setState({ undoBusy: false, undoResult: { ok: restored, failed: failed } })
+          // The trash list and the session catalog changed; a mounted settings page reloads both, and
+          // one follow-up refresh makes a restored sidebar row visible even if the refresh above was
+          // already in flight (the same single-flight rule the trash-tab restore follows).
+          const refreshPending = notifyMutation()
+          if (restored > 0 && typeof deps.scheduleRestoreRefresh === 'function') deps.scheduleRestoreRefresh(refreshPending)
+        })
+      }
+
+      /** `kind:id` keys a delete result reports as removed from disk. */
+      function completedTargetKeys(result) {
+        const keys = Object.create(null)
+        const items = result && Array.isArray(result.items) ? result.items : []
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]
+          if (!item || typeof item.id !== 'string') continue
+          if (item.status !== 'trashed' && item.status !== 'deleted') continue
+          keys[String(item.kind) + ':' + item.id] = true
+        }
+        return keys
+      }
+
+      /**
+       * Ask a running workspace clear to stop once the batch on the wire finishes (0.6.3 E).
+       *
+       * Only a flag is set: the current batch still completes (its result must be counted and the
+       * Host has already started mutating), and `advanceClear` settles with `stopped` instead of
+       * planning the next batch. Nothing else in the dialog is disabled by the request.
+       */
+      function requestClearStop() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'deleting' || state.clear === null) return
+        if (state.clear.stopRequested === true) return
+        dialogStore.setState({ clear: Object.assign({}, state.clear, { stopRequested: true }) })
+      }
+
+      /**
+       * Advance a workspace clear after one executed batch: fold its counts, then start the next
+       * batch, refill from the Host when the page is drained, or settle. No batch is reviewed on
+       * its own — the review the user confirmed covers the whole clear.
+       */
+      function advanceClear(result) {
+        const state = dialogStore.getSnapshot()
+        const clear = state.clear
+        if (clear === null) return
+        const counts = resultCounts(result)
+        // A batch plan expands subagent descendants, so a batch can delete a log that is queued for
+        // a later batch. Prune those ids before the next plan: planning a vanished target fails the
+        // whole batch with UNKNOWN_SESSION (SPEC §9).
+        const completed = completedTargetKeys(result)
+        const queued = clear.queued.filter(function (target) {
+          const key = targetKey(target)
+          // A target the user un-checked must not be re-added by the next batch either: the queue may
+          // still hold it from the first candidates page (SPEC §9 unchecked/excluded rows).
+          if (clear.excluded && typeof clear.excluded === 'object' && clear.excluded[key] === true) return false
+          return completed[key] !== true
+        })
+        const next = Object.assign({}, clear, {
+          queued: queued,
+          resyncs: 0,
+          done: {
+            count: clear.done.count + counts.count,
+            bytes: clear.done.bytes + counts.bytes,
+            failed: clear.done.failed + counts.failed,
+          },
+          batches: clear.batches + 1,
+        })
+        notifyMutation()
+        // 0.6.3 E: a stop request takes effect between batches, never mid-batch. The remainder is
+        // the queue plus the unread part of a truncated pre-flight total (queued is 0 when only
+        // unread pages are left, so it would understate the work that remains).
+        if (next.stopRequested === true) {
+          const remaining = clearStopRemaining({ ...state, clear: next, targets: [] })
+          dialogStore.setState({ targets: [], plan: null, refreshing: false, clear: next })
+          // A stop that arrives with nothing left is not a stopped walk: everything was cleared, so
+          // settle as drained instead of telling the user 0 items remain "uncleared".
+          settleClear(remaining > 0 ? 'stopped' : null, remaining)
+          return
+        }
+        if (next.queued.length > 0) {
+          const nextBatch = next.queued.slice(0, CLEAR_BATCH_TARGETS)
+          dialogStore.setState({
+            targets: nextBatch,
+            selection: nextBatch.map(targetKey),
+            plan: null,
+            refreshing: false,
+            clear: Object.assign({}, next, { queued: next.queued.slice(CLEAR_BATCH_TARGETS) }),
+          })
+          runClearBatch()
+          return
+        }
+        if (next.truncated === true && next.rounds < CLEAR_MAX_ROUNDS) {
+          dialogStore.setState({ targets: [], plan: null, refreshing: false, clear: Object.assign({}, next, { queued: [] }) })
+          refillClearQueue()
+          return
+        }
+        dialogStore.setState({ targets: [], plan: null, clear: next })
+        settleClear(next.truncated === true ? 'limit' : null)
+      }
+
+      /** End a clear: `stopCode` null means the workspace is drained. */
+      function settleClear(stopCode, stopRemaining) {
+        const state = dialogStore.getSnapshot()
+        const clear = state.clear
+        if (clear === null) return
+        // What is left when the walk stops early: an explicit count when the caller knows it,
+        // otherwise the queue plus the batch that was not executed.
+        const remaining = stopCode === null
+          ? 0
+          : (typeof stopRemaining === 'number' && stopRemaining >= 0
+            ? stopRemaining
+            : clear.queued.length + (Array.isArray(state.targets) ? state.targets.length : 0))
+        dialogStore.setState({
+          phase: 'done',
+          refreshing: false,
+          failureStage: null,
+          error: null,
+          result: null,
+          undoBusy: false,
+          undoResult: null,
+          clear: Object.assign({}, clear, { stop: stopCode === null ? null : { code: stopCode, remaining: remaining } }),
+        })
+        const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
+        // Only a fully drained clear may dismiss itself. "Skipped", "excluded" or a stopped walk all
+        // mean the workspace is not empty, so the summary must stay until the user closes it (SPEC §9).
+        doneAutoClose = stopCode === null && clear.done.failed === 0 && clear.skipped === 0 && excludedCount === 0
+        scheduleDoneTimer()
+      }
+
+      /**
+       * How many logs a stopped clear still has to delete, as a lower bound. The queue plus the batch
+       * that was not executed is always known; a truncated pre-flight adds an estimate for pages not
+       * read yet (the Host total minus what this walk already counted).
+       * @param {object} state - page/dialog snapshot.
+       * @returns {number}
+       */
+      function clearStopRemaining(state) {
+        const clear = state && state.clear ? state.clear : null
+        if (clear === null) return 0
+        const queued = Array.isArray(clear.queued) ? clear.queued.length : 0
+        const targets = Array.isArray(state.targets) ? state.targets.length : 0
+        const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
+        const unread = clear.truncated === true && typeof clear.total === 'number' && clear.total > 0
+          // 0.6.5: an executed-but-failed item was processed, so it is not "remaining" work.
+          ? Math.max(0, clear.total - clear.done.count - (typeof clear.done.failed === 'number' ? clear.done.failed : 0) - clear.skipped - excludedCount)
+          : 0
+        return Math.max(queued + targets, unread)
+      }
+
+      /**
+       * Settle a stopped clear if the user asked for it while a plan/refill/resync request was in
+       * flight (0.6.3 E). Called before every continuation step: a stop request must stop the walk,
+       * not wait until after the next batch or a page refresh.
+       * @returns {boolean} whether the clear was stopped (and settled).
+       */
+      function settleClearIfStopRequested() {
+        const state = dialogStore.getSnapshot()
+        if (state.clear === null || state.clear.stopRequested !== true) return false
+        const remaining = clearStopRemaining(state)
+        dialogStore.setState({ targets: [], plan: null, refreshing: false, clear: state.clear })
+        settleClear(remaining > 0 ? 'stopped' : null, remaining)
+        return true
+      }
+
+      /** True when a clear batch plan brings back a target the user un-checked earlier. */
+      function planLeaksExcludedTargets(plan, clear) {
+        if (!clear || typeof clear !== 'object') return false
+        const excluded = clear.excluded && typeof clear.excluded === 'object' ? clear.excluded : null
+        if (excluded === null) return false
+        const items = plan && Array.isArray(plan.items) ? plan.items : []
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i]
+          if (!item || item.kind !== 'session' || typeof item.id !== 'string') continue
+          if (excluded['session:' + item.id] === true) return true
+        }
+        return false
+      }
+
+      /**
+       * Plan and execute the current batch without returning to the review state. The batch first
+       * asks for descendant expansion (a clear deletes every log); when that brings back a target the
+       * user un-checked in this batch, it re-plans without descendants once, and refuses if the target
+       * still leaks — a checkbox the user cleared must never be deleted by a later batch (SPEC §9).
+       */
+      function runClearBatch() {
+        requestClearBatchPlan(true)
+      }
+
+      /** @param {boolean} includeDescendants - ask the Host for the subagent closure. */
+      function requestClearBatchPlan(includeDescendants) {
+        if (settleClearIfStopRequested()) return
+        let state = dialogStore.getSnapshot()
+        if (state.clear === null || state.targets.length === 0) return
+        // A batch normally asks for the descendant closure; when an un-checked node forced the
+        // expansion off, the checked nodes of this batch are named explicitly so a refilled page
+        // cannot re-add the excluded ones (SPEC §9).
+        // The Host caps a plan at 64 targets: an explicit batch that would overflow is trimmed
+        // here (longest fitting prefix) and the overflow is pushed back onto the clear queue.
+        const fit = fitClearBatchTargets(state, state.targets, includeDescendants)
+        if (fit === null) {
+          failPlanTooManyTargets()
+          return
+        }
+        if (fit.dropped.length > 0) {
+          dialogStore.setState({
+            targets: fit.rows,
+            selection: fit.rows.map(targetKey),
+            clear: queueDroppedClearTargets(state.clear, fit.dropped),
+          })
+          state = dialogStore.getSnapshot()
+        }
+        const handle = beginDialogFetch()
+        const planTargets = fit.rows.map(function (target) { return { kind: target.kind, id: target.id } })
+        for (let i = 0; i < fit.nodeTargets.length; i += 1) planTargets.push(fit.nodeTargets[i])
+        const body = {
+          targets: planTargets,
+          mode: state.mode,
+          includeSessions: false,
+          includeDescendants: includeDescendants === true,
+        }
+        request(ROUTE.plan, body, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return
+          if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
+          if (envelope.ok !== true) {
+            const error = toApiError(envelope)
+            // A reviewed target can disappear outside this app run (another Host process, a second
+            // window). The Host refuses the whole plan for it, so rebuild the queue from fresh
+            // candidates instead of aborting the walk (SPEC §9).
+            if (error.code === 'UNKNOWN_SESSION' && state.clear !== null && state.clear.resyncs < CLEAR_RESYNC_MAX) {
+              resyncClearQueue()
+              return
+            }
+            failDelete('plan', error)
+            return
+          }
+          const plan = envelope.plan
+          if (!isPlan(plan)) { failDelete('plan', { transport: 'badResponse' }); return }
+          if (planLeaksExcludedTargets(plan, dialogStore.getSnapshot().clear)) {
+            if (includeDescendants) {
+              requestClearBatchPlan(false)
+              return
+            }
+            // Even without descendants the plan still contains an un-checked row: fail closed.
+            failDelete('plan', { code: 'UNCHECKED_TARGET_LEAK' })
+            return
+          }
+          if (Array.isArray(plan.blockers) && plan.blockers.length > 0) {
+            // A target became undeletable between batches: keep the plan for context and stop.
+            dialogStore.setState({ plan: plan, refreshing: false, knownNodes: mergeKnownNodes(state.knownNodes, plan, state.targets) })
+            settleClear('blocked')
+            return
+          }
+          // The plan request may have been in flight when the user asked to stop: the batch has not
+          // started mutating yet, so stop here instead of executing one more batch.
+          if (settleClearIfStopRequested()) return
+          const typed = isTypedConfirmation(plan.confirmation) ? String(plan.confirmation.expected) : ''
+          dialogStore.setState({
+            plan: plan,
+            mode: plan.mode === 'permanent' ? 'permanent' : 'trash',
+            refreshing: false,
+            knownNodes: mergeKnownNodes(state.knownNodes, plan, state.targets),
+          })
+          const execHandle = beginDialogFetch()
+          executePlan(plan, typed, execHandle.controller.signal).then(function (outcome) {
+            if (!settleDialogFetch(execHandle)) return
+            if (!outcome.ok) { failDelete('delete', outcome.error); return }
+            advanceClear(outcome.result)
+          }).catch(function (error) {
+            if (isAbortError(error)) return
+            if (!settleDialogFetch(execHandle)) return
+            failDelete('delete', { transport: 'network' })
+          })
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          failDelete('plan', { transport: 'network' })
+        })
+      }
+
+      /**
+       * Recover a clear whose batch plan named a target that no longer exists: re-read the
+       * workspace, keep the exclusions and folded totals, and continue with a fresh queue. Bounded
+       * by CLEAR_RESYNC_MAX so a repeatedly failing Host cannot loop forever (SPEC §9).
+       */
+      function resyncClearQueue() {
+        if (settleClearIfStopRequested()) return
+        const state = dialogStore.getSnapshot()
+        const clear = state.clear
+        if (clear === null) return
+        dialogStore.setState({ clear: Object.assign({}, clear, { resyncs: clear.resyncs + 1 }) })
+        const handle = beginDialogFetch()
+        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return
+          if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
+          if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }
+          if (!Array.isArray(envelope.candidates)) { failDelete('plan', { transport: 'badResponse' }); return }
+          if (settleClearIfStopRequested()) return
+          const current = dialogStore.getSnapshot().clear
+          if (current === null) return
+          const picked = clearTargetsFrom(envelope.candidates, current.excluded)
+          const absorbed = absorbSkipped(current, picked.skippedTargets)
+          const pageTotal = typeof envelope.total === 'number' && envelope.total >= 0 ? envelope.total : envelope.candidates.length
+          if (picked.targets.length === 0) {
+            dialogStore.setState({
+              targets: [],
+              plan: null,
+              refreshing: false,
+              clear: Object.assign({}, current, { skipped: absorbed.skipped, skippedKeys: absorbed.skippedKeys, queued: [] }),
+            })
+            settleClear(pageTotal > 0 && absorbed.added > 0 ? 'blocked' : null, pageTotal)
+            return
+          }
+          const nextBatch = picked.targets.slice(0, CLEAR_BATCH_TARGETS)
+          dialogStore.setState({
+            targets: nextBatch,
+            selection: nextBatch.map(targetKey),
+            plan: null,
+            refreshing: false,
+            clear: Object.assign({}, current, {
+              skipped: absorbed.skipped,
+              skippedKeys: absorbed.skippedKeys,
+              queued: picked.targets.slice(CLEAR_BATCH_TARGETS),
+              truncated: envelope.truncated === true,
+            }),
+          })
+          runClearBatch()
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          failDelete('plan', { transport: 'network' })
+        })
+      }
+
+      /** Load the next candidates page after the queue drained mid-workspace. */
+      function refillClearQueue() {
+        if (settleClearIfStopRequested()) return
+        const clear = dialogStore.getSnapshot().clear
+        if (clear === null) return
+        const handle = beginDialogFetch()
+        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!settleDialogFetch(handle)) return
+          if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
+          if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }
+          if (!Array.isArray(envelope.candidates)) { failDelete('plan', { transport: 'badResponse' }); return }
+          if (settleClearIfStopRequested()) return
+          // Re-read the snapshot after the request: the user may have requested a stop meanwhile, and
+          // writing the pre-request `clear` back would erase that flag and keep deleting.
+          const current = dialogStore.getSnapshot().clear
+          if (current === null) return
+          const picked = clearTargetsFrom(envelope.candidates, current.excluded)
+          const absorbed = absorbSkipped(current, picked.skippedTargets)
+          // A page that yields nothing deletable may still hold matches. Only rows not already counted
+          // as skipped mean the walk is actually blocked; a page that merely repeats known in-use
+          // Sessions is drained, and reporting it as blocked would double count them (SPEC §9).
+          const pageTotal = typeof envelope.total === 'number' ? envelope.total : envelope.candidates.length
+          if (picked.targets.length === 0) {
+            dialogStore.setState({ clear: Object.assign({}, current, { skipped: absorbed.skipped, skippedKeys: absorbed.skippedKeys }) })
+            settleClear(absorbed.added > 0 && pageTotal > 0 ? 'blocked' : null, pageTotal)
+            return
+          }
+          const nextBatch = picked.targets.slice(0, CLEAR_BATCH_TARGETS)
+          dialogStore.setState({
+            targets: nextBatch,
+            selection: nextBatch.map(targetKey),
+            plan: null,
+            clear: Object.assign({}, current, {
+              queued: picked.targets.slice(CLEAR_BATCH_TARGETS),
+              truncated: envelope.truncated === true,
+              skipped: absorbed.skipped,
+              skippedKeys: absorbed.skippedKeys,
+              rounds: current.rounds + 1,
+            }),
+          })
+          runClearBatch()
+        }).catch(function (error) {
+          if (isAbortError(error)) return
+          if (!settleDialogFetch(handle)) return
+          failDelete('plan', { transport: 'network' })
+        })
+      }
+
+      return {
+        store: dialogStore,
+        openDialog: openDialog,
+        openWorkspaceClear: openWorkspaceClear,
+        closeDialog: closeDialog,
+        dismissDialog: dismissDialog,
+        disposeDialog: disposeDialog,
+        retryDialog: retryDialog,
+        deferPlan: deferPlan,
+        confirmDelete: confirmDelete,
+        setDialogMode: setDialogMode,
+        setDialogSelection: setDialogSelection,
+        setDialogNodeSelection: setDialogNodeSelection,
+        toggleDialogGroup: toggleDialogGroup,
+        invertDialogTargetSelection: invertDialogTargetSelection,
+        setIncludeDescendants: setIncludeDescendants,
+        selectAllDialogTargets: selectAllDialogTargets,
+        setIncludeSessions: setIncludeSessions,
+        setTypedText: setTypedText,
+        openTarget: openTarget,
+        trimToPlanLimit: trimToPlanLimit,
+        undoLastDelete: undoLastDelete,
+        pauseDoneDismiss: pauseDoneDismiss,
+        resumeDoneDismiss: resumeDoneDismiss,
+        requestClearStop: requestClearStop,
+      }
+    }
+

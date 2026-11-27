@@ -1,0 +1,722 @@
+    function renderReviewBody(context) {
+      const t = context.t
+      const state = context.state
+      const catalog = context.catalog
+      const plan = state.plan && typeof state.plan === 'object' ? state.plan : null
+      // 0.6.3 D: a re-plan no longer freezes the whole review. `selectionLocked` is the destructive
+      // in-flight lock (deleting/deferring); `semanticsLocked` additionally covers a re-plan, because
+      // changing mode/include switches while the plan is being recomputed would race the request.
+      const selectionLocked = state.phase === 'deleting' || state.phase === 'deferring'
+      const semanticsLocked = selectionLocked || state.refreshing === true
+      const items = (plan && Array.isArray(plan.items) ? plan.items : []).filter(function (item) { return item && typeof item === 'object' })
+      const warnings = plan && Array.isArray(plan.warnings) ? plan.warnings : []
+      const blockers = plan && Array.isArray(plan.blockers) ? plan.blockers : []
+      const deferrability = planDeferrability(plan)
+      const totals = plan && plan.totals && typeof plan.totals === 'object' ? plan.totals : {}
+      const confirmation = plan && isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
+      // The planned targets are the checked subset; `state.targets` still lists every reviewed row so
+      // un-checking a row (even the last one) can be undone (SPEC §9).
+      const planned = plan === null
+        ? []
+        : (Array.isArray(plan.targets) && plan.targets.length > 0 ? plan.targets : state.targets)
+      let workspaceTargetCount = 0
+      for (let i = 0; i < planned.length; i += 1) {
+        if (planned[i].kind === 'workspace') workspaceTargetCount += 1
+      }
+      const hasWorkspaceTarget = workspaceTargetCount > 0
+      const hasSessionTarget = planned.some(function (target) { return target.kind === 'session' })
+      const selection = Object.create(null)
+      for (let i = 0; i < state.selection.length; i += 1) selection[state.selection[i]] = true
+      const grouped = groupPlanItems(items, state.targets)
+      // 0.6.0 family tree: every Session item that is not a reviewed row is a known node,
+      // ordered depth-first per reviewed target. The switch and the tree are two views of one
+      // set: switch on ⇒ every node selected; switch off ⇒ only the explicitly checked nodes
+      // are planned (SPEC §9).
+      const knownNodes = state.knownNodes && typeof state.knownNodes === 'object' ? state.knownNodes : {}
+      const nodeSelection = Object.create(null)
+      const rawNodeSelection = Array.isArray(state.nodeSelection) ? state.nodeSelection : []
+      for (let i = 0; i < rawNodeSelection.length; i += 1) nodeSelection[rawNodeSelection[i]] = true
+      const allNodesSelected = state.includeDescendants === true
+      function nodeIsChecked(nodeId) {
+        if (allNodesSelected) return true
+        return nodeSelection[nodeId] === true
+      }
+      function nodeSelectionState(nodeId) {
+        const family = nodeSubtreeIds(knownNodes, nodeId)
+        let checkedCount = 0
+        for (let i = 0; i < family.length; i += 1) {
+          if (nodeIsChecked(family[i]) === true) checkedCount += 1
+        }
+        if (checkedCount === family.length && family.length > 0) return { checked: true, mixed: false }
+        if (checkedCount === 0) return { checked: false, mixed: false }
+        return { checked: false, mixed: true }
+      }
+      // Every reviewed row is checkable — a single target too, because un-checking it is how the user
+      // backs out before confirming. A workspace clear narrows its current batch the same way and
+      // remembers the exclusions for the batches that follow.
+      const selectable = state.targets.length > 0
+      let checkedRows = 0
+      for (let i = 0; i < state.targets.length; i += 1) {
+        if (selection[targetKey(state.targets[i])] === true) checkedRows += 1
+      }
+      let checkedNodes = 0
+      const knownNodeIds = Object.keys(knownNodes)
+      for (let i = 0; i < knownNodeIds.length; i += 1) {
+        if (nodeIsChecked(knownNodeIds[i]) === true) checkedNodes += 1
+      }
+      // SPEC §4.3/§9: one typed folder name must never authorize several folders.
+      // The Host refuses such a plan outright; the UI disables the option first.
+      const permanentMultipleDirectories = workspaceTargetCount > 1
+      const permanentAllowed = plan === null || plan.allowPermanentDeletion !== false
+      const permanentBlocked = permanentMultipleDirectories || !permanentAllowed
+      const permanentNote = permanentMultipleDirectories
+        ? t('dialog.mode.permMulti')
+        : (!permanentAllowed ? t('dialog.mode.permDisabled') : null)
+      const typed = state.typed
+      const mismatch = confirmation !== null && typed.length > 0 && typed.trim() !== String(confirmation.expected)
+
+      const children = []
+
+      children.push(h('div', { className: 'dsh-cleanup-section', key: 'targets' },
+        h('div', { className: 'dsh-cleanup-section-title' },
+          h('span', null, t('dialog.section.targets')),
+          selectable && state.targets.length > 0
+            ? h('span', { className: 'dsh-cleanup-select-actions' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-inline-action',
+                disabled: selectionLocked || (checkedRows === state.targets.length && checkedNodes === knownNodeIds.length),
+                onClick: context.onSelectAll,
+              }, t('dialog.select.all')),
+              h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-inline-action',
+                disabled: selectionLocked,
+                onClick: context.onInvert,
+              }, t('dialog.select.invert')),
+            )
+            : null,
+        ),
+        selectable && (state.targets.length > 1 || knownNodeIds.length > 0)
+          ? h('div', { className: 'dsh-cleanup-muted' }, plural(t, 'dialog.select.count', checkedRows, { total: formatNumber(state.targets.length) }))
+          : null,
+        selectable && checkedRows === 0
+          ? h('div', { className: 'dsh-cleanup-select-required', role: 'alert' }, t('dialog.select.required'))
+          : null,
+        h('div', { className: 'dsh-cleanup-target-list' }, grouped.groups.map(function (group) {
+          const groupKey = targetKey(group.target)
+          const isWorkspace = group.target.kind === 'workspace'
+          // A workspace folder sweep has no tree: its Sessions are swept by the folder predicate,
+          // so their control stays the `includeSessions` switch plus the row checkbox. A Session
+          // target expands its known subagent logs as the family tree (SPEC §9).
+          const treeRows = isWorkspace ? [] : flattenNodeTree(knownNodes, group.target.id)
+          const rootChecked = selectable ? selection[groupKey] === true : true
+          // `已选 n/m 条日志` only counts checked roots (SPEC §9): a node under an un-checked row
+          // is never deletable, so counting it would misstate the plan.
+          let familyChecked = 0
+          const familyTotal = treeRows.length + (group.main === null ? 0 : 1)
+          if (rootChecked) {
+            if (group.main !== null) familyChecked += 1
+            for (let i = 0; i < treeRows.length; i += 1) {
+              if (nodeIsChecked(treeRows[i].item.id) === true) familyChecked += 1
+            }
+          }
+          const rideAlong = isWorkspace
+            ? (state.includeSessions === true ? group.swept : [])
+            : []
+          return h('div', { className: 'dsh-cleanup-target-block', key: 'block:' + groupKey },
+            renderTargetRow({
+              t: t,
+              catalog: catalog,
+              group: group,
+              selectable: selectable,
+              checked: selectable ? selection[groupKey] === true : true,
+              // A row can be checked while the plan in flight still lacks its item: show a pending
+              // state instead of the "not selected" copy that would contradict the checkbox.
+              pending: state.refreshing === true && selection[groupKey] === true && group.main === null,
+              disabled: selectionLocked,
+              onToggle: context.onToggleSelection,
+            }),
+            renderTargetChildren({
+              t: t,
+              catalog: catalog,
+              items: rideAlong,
+              treeRows: treeRows.length > 0 ? treeRows : null,
+              treeSummary: { checked: familyChecked, total: familyTotal },
+              listId: 'dsh-cleanup-target-kids-' + domIdSafe(groupKey),
+              summaryKey: isWorkspace ? 'dialog.groups.swept' : 'dialog.groups.descendants',
+              expanded: context.expandedGroups[groupKey] === true,
+              disabled: selectionLocked,
+              selectionDisabled: selectionLocked,
+              rootChecked: rootChecked,
+              nodeChecked: function (nodeId) { return nodeSelectionState(nodeId).checked },
+              nodeMixed: function (nodeId) { return nodeSelectionState(nodeId).mixed },
+              onToggleNode: context.onToggleNodeSelection,
+              onToggleExpanded: function () { context.onToggleGroup(groupKey) },
+            }),
+          )
+        })),
+        grouped.leftovers.length > 0
+          ? h('div', { className: 'dsh-cleanup-list' }, grouped.leftovers.map(function (item) { return renderPlanItem(t, item, catalog) }))
+          : null,
+        hasSessionTarget && state.clear === null
+          ? h('label', { className: 'dsh-cleanup-checkrow', key: 'include-descendants' },
+            h('input', {
+              type: 'checkbox',
+              className: 'dsh-cleanup-check',
+              checked: state.includeDescendants === true,
+              disabled: semanticsLocked,
+              onChange: function (event) { context.onIncludeDescendants(event.target.checked) },
+            }),
+            h('span', null, t('dialog.includeDescendants')),
+          )
+          : null,
+        state.descendantsAutoOff === true && state.clear === null
+          ? h('div', { className: 'dsh-cleanup-muted', key: 'descendants-auto-off' }, t('dialog.descendants.autoOff'))
+          : null,
+        state.refreshing === true
+          ? h('div', { className: 'dsh-cleanup-muted', key: 'totals-refreshing' }, t('dialog.totalsRefreshing'))
+          : (plan === null
+            ? null
+            : h('div', { className: 'dsh-cleanup-totals' }, t('dialog.totals', {
+              size: formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
+              files: plural(t, 'count.file', totals.files),
+              dirs: plural(t, 'count.dir', totals.dirs),
+            }))),
+        plan !== null && typeof plan.expiresAt === 'number'
+          ? h('div', { className: 'dsh-cleanup-muted' }, t('dialog.expires', { time: formatTime(plan.expiresAt) || t('common.none') }))
+          : null,
+      ))
+
+      if (warnings.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'warnings' },
+          h('div', { className: 'dsh-cleanup-section-title' }, t('dialog.section.warnings')),
+          h('ul', { className: 'dsh-cleanup-notices' }, warnings.map(function (warning, index) {
+            return h('li', { key: 'warning-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-warn' },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+              h('span', null, warningText(t, warning)),
+            )
+          })),
+        ))
+      }
+
+      if (blockers.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'blockers' },
+          h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error' }, t('dialog.section.blockers')),
+          h('ul', { className: 'dsh-cleanup-notices' }, blockers.map(function (blocker, index) {
+            const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
+            // task-9: for a queueable plan, describe the cause instead of the old
+            // "restart and retry" dead end. The generic `error.SESSION_*` copies stay
+            // as the fallback for every other context (e.g. a failed delete).
+            const text = deferrability.canDefer && code === 'SESSION_LIVE'
+              ? t('dialog.blocker.sessionHeld.liveItem')
+              : (deferrability.canDefer && code === 'SESSION_RUNNING'
+                ? t('dialog.blocker.sessionHeld.runningItem')
+                : (deferrability.canDefer && code === 'WORKSPACE_HAS_LIVE_SESSIONS'
+                  ? t('dialog.blocker.sessionHeld.workspaceItem')
+                  : localizedCode(t, 'error', code, blocker && blocker.message)))
+            return h('li', { key: 'blocker-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-error', role: 'alert' },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+              h('span', null, text),
+            )
+          })),
+          deferrability.canDefer
+            ? h('div', { className: 'dsh-cleanup-defer-hint', key: 'session-held' },
+              h('div', { className: 'dsh-cleanup-defer-hint-title' }, t('dialog.blocker.sessionHeld.title')),
+              h('div', { className: 'dsh-cleanup-muted' }, t('dialog.blocker.sessionHeld.body', {
+                schedule: t('dialog.defer.actionShort'),
+                cancel: t('action.cancel'),
+              })),
+            )
+            : (deferrability.sessionHeld > 0
+              ? h('div', { className: 'dsh-cleanup-muted', key: 'defer-unavailable' }, t('dialog.defer.unavailable'))
+              : null),
+          // F7: the generic "fix the issues and retry" hint contradicts the offered
+          // deferred route, so it is only rendered when deferring is not available.
+          deferrability.canDefer ? null : h('div', { className: 'dsh-cleanup-muted' }, t('dialog.blocker.hint')),
+        ))
+      }
+
+      children.push(h('div', { className: 'dsh-cleanup-section', key: 'mode' },
+        h('div', { className: 'dsh-cleanup-section-title', id: context.modeLabelId }, t('dialog.mode.label')),
+        h('div', { className: 'dsh-cleanup-modes', role: 'radiogroup', 'aria-labelledby': context.modeLabelId },
+          renderModeOption(t, {
+            mode: 'trash',
+            label: t('dialog.mode.trash'),
+            active: state.mode === 'trash',
+            blocked: false,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+          renderModeOption(t, {
+            mode: 'permanent',
+            label: t('dialog.mode.perm'),
+            active: state.mode === 'permanent',
+            blocked: permanentBlocked,
+            note: permanentNote,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+        ),
+        h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
+        // 0.6.0: permanent mode is destructive on a different level than the trash; state the
+        // irreversibility next to the selector, not only in the hint (trash stays the default).
+        state.mode === 'permanent'
+          ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+            h('span', null, t('dialog.mode.permIrreversible')),
+          )
+          : null,
+        state.modeNotice === true
+          ? h('div', { className: 'dsh-cleanup-notice', key: 'mode-notice' },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
+            h('span', null, t('dialog.mode.permAutoTrash')),
+          )
+          : null,
+        // The typed confirmation can disappear with the new plan (permanent -> trash); explain the
+        // lost input here because the input itself is no longer rendered (0.6.3 D).
+        state.typedReset === true && confirmation === null
+          ? h('div', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
+          : null,
+      ))
+
+      if (hasWorkspaceTarget) {
+        children.push(h('label', { className: 'dsh-cleanup-checkrow', key: 'include-sessions' },
+          h('input', {
+            type: 'checkbox',
+            className: 'dsh-cleanup-check',
+            checked: state.includeSessions === true,
+            disabled: semanticsLocked,
+            onChange: function (event) { context.onIncludeSessions(event.target.checked) },
+          }),
+          h('span', null, t('dialog.includeSessions')),
+        ))
+      }
+
+      if (confirmation !== null) {
+        children.push(h('label', { className: 'dsh-cleanup-field', key: 'confirmation' },
+          h('span', { className: 'dsh-cleanup-field-label' }, t('dialog.confirm.label', { name: String(confirmation.expected) })),
+          h('input', {
+            className: 'dsh-cleanup-input',
+            type: 'text',
+            value: typed,
+            disabled: selectionLocked,
+            placeholder: t('dialog.confirm.placeholder'),
+            autoComplete: 'off',
+            spellCheck: false,
+            'aria-invalid': mismatch ? 'true' : undefined,
+            onChange: function (event) { context.onTyped(event.target.value) },
+          }),
+          mismatch ? h('span', { className: 'dsh-cleanup-field-error', role: 'alert' }, t('dialog.confirm.mismatch')) : null,
+          state.typedReset === true
+            ? h('span', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
+            : null,
+        ))
+      }
+
+      return children
+    }
+
+    /** Max distinct trash locations listed on the done page. */
+    const DONE_TRASHED_PATHS_MAX = 4
+
+    /**
+     * Review-time explanation for a workspace clear (SPEC §7 item 5): how many Session logs the
+     * workspace holds, that this review covers the first batch, and what is kept.
+     */
+    function renderClearReviewNote(t, state) {
+      const clear = state.clear && typeof state.clear === 'object' ? state.clear : {}
+      const title = typeof clear.title === 'string' ? clear.title : ''
+      const deletable = typeof clear.deletable === 'number' ? clear.deletable : 0
+      // The Host's `total` counts every match before the page limit, so it is what "the workspace
+      // holds"; `deletable` only describes the first page and is a lower bound.
+      const total = typeof clear.total === 'number' && clear.total > 0 ? clear.total : deletable
+      const skipped = typeof clear.skipped === 'number' ? clear.skipped : 0
+      const excluded = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
+      // The batch this review covers is the checked subset, not every row the batch could hold.
+      const batch = Array.isArray(state.selection) ? state.selection.length : 0
+      const children = [
+        h('div', { className: 'dsh-cleanup-notice', key: 'lead' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
+          h('span', null, batch === 0
+            ? plural(t, 'dialog.clear.reviewEmpty', total, { title: title })
+            : plural(t, 'dialog.clear.review', total, { title: title, batch: formatNumber(batch) })),
+        ),
+        h('div', { className: 'dsh-cleanup-muted', key: 'scope' }, t('dialog.clear.scope')),
+      ]
+      if (skipped > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'skipped' }, plural(t, 'dialog.clear.skipped', skipped)))
+      }
+      if (excluded > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'excluded' }, plural(t, 'dialog.clear.excluded', excluded)))
+      }
+      // The batch is counted in root Sessions, but one plan item can expand into subagent logs; say
+      // what the review really covers instead of implying the two numbers are the same.
+      const plan = state.plan && typeof state.plan === 'object' ? state.plan : null
+      const planItems = plan && Array.isArray(plan.items) ? plan.items.length : 0
+      const plannedRoots = plan && Array.isArray(plan.targets) ? plan.targets.length : 0
+      if (planItems > plannedRoots && planItems > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'logs' }, plural(t, 'dialog.clear.reviewLogs', planItems)))
+      }
+      return h('div', {
+        className: 'dsh-cleanup-clear-note',
+        key: 'clear-note',
+        style: { display: 'flex', flexDirection: 'column', gap: '6px' },
+      }, children)
+    }
+
+    /** Result body for a workspace clear: the folded batch totals and why the walk stopped. */
+    function renderClearDoneBody(t, state, describedById) {
+      const clear = state.clear && typeof state.clear === 'object' ? state.clear : {}
+      const done = clear.done && typeof clear.done === 'object' ? clear.done : {}
+      const count = typeof done.count === 'number' ? done.count : 0
+      const bytes = typeof done.bytes === 'number' ? done.bytes : 0
+      const failed = typeof done.failed === 'number' ? done.failed : 0
+      const skipped = typeof clear.skipped === 'number' ? clear.skipped : 0
+      const excluded = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
+      const stop = clear.stop && typeof clear.stop === 'object' ? clear.stop : null
+      const remaining = stop && typeof stop.remaining === 'number' ? stop.remaining : 0
+      const total = typeof clear.total === 'number' ? clear.total : 0
+      const mode = state.mode === 'permanent' ? 'permanent' : 'trash'
+      const children = []
+      if (stop !== null && stop.code === 'empty') {
+        // The pre-flight found nothing it could clear: explain it here rather than in a toast.
+        children.push(h('div', { className: 'dsh-cleanup-done-title', key: 'title' }, t('dialog.clear.emptyTitle')))
+        children.push(h('div', { key: 'summary' }, skipped > 0 && total > 0
+          ? plural(t, 'dialog.clear.emptyInUse', skipped)
+          : t('dialog.clear.emptyNone')))
+        if (excluded > 0) {
+          children.push(h('div', { className: 'dsh-cleanup-muted', key: 'excluded' }, plural(t, 'dialog.clear.excluded', excluded)))
+        }
+        return h('div', {
+          className: 'dsh-cleanup-done',
+          role: 'status',
+          'aria-live': 'polite',
+          'aria-atomic': 'true',
+          id: describedById,
+        }, children)
+      }
+      if (count === 0 && failed > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-failed-title', key: 'title' }, t('dialog.failed.deleteTitle')))
+        children.push(h('div', { key: 'summary' }, plural(t, 'dialog.done.allFailedSummary', failed)))
+      } else {
+        children.push(h('div', { className: 'dsh-cleanup-done-title', key: 'title' },
+          t(stop !== null && stop.code === 'stopped' ? 'dialog.clear.stoppedTitle' : 'dialog.clear.title')))
+        children.push(h('div', { key: 'summary' }, plural(t, 'dialog.clear.done_summary', count, { size: formatBytes(bytes) })))
+      }
+      if (skipped > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'skipped' }, plural(t, 'dialog.clear.skipped', skipped)))
+      }
+      if (excluded > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'excluded' }, plural(t, 'dialog.clear.excluded', excluded)))
+      }
+      if (failed > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'failed' }, plural(t, 'dialog.done.partial', failed)))
+      }
+      if (stop !== null) {
+        const text = stop.code === 'limit'
+          ? t('dialog.clear.stop.limit')
+          : (stop.code === 'stopped'
+            ? plural(t, 'dialog.clear.stop.stopped', remaining)
+            : plural(t, stop.code === 'failed' ? 'dialog.clear.stop.failed' : 'dialog.clear.stop.blocked', remaining))
+        children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'stop' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+          h('span', null, text),
+        ))
+      }
+      children.push(h('div', { className: 'dsh-cleanup-muted', key: 'mode' },
+        mode === 'trash' ? t('dialog.clear.trashNote') : t('dialog.clear.permNote')))
+      return h('div', {
+        className: 'dsh-cleanup-done',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        id: describedById,
+      }, children)
+    }
+
+    /**
+     * Done view for a delete request.
+     *
+     * A result where nothing was deleted is a failure (own heading, red
+     * title, failed count as the primary fact), never a green "complete".
+     * The result is a polite atomic live region, and it is associated with
+     * the dialog through `aria-describedby` (the caller passes its id).
+     * Every distinct `movedTo` is reported (bounded), not only the first.
+     */
+    function renderDoneBody(t, state, describedById) {
+      if (state.clear !== null && state.clear !== undefined) return renderClearDoneBody(t, state, describedById)
+      const result = state.result
+      const totals = result && result.totals && typeof result.totals === 'object' ? result.totals : {}
+      const trashed = typeof totals.trashed === 'number' ? totals.trashed : 0
+      const deleted = typeof totals.deleted === 'number' ? totals.deleted : 0
+      const failed = typeof totals.failed === 'number' ? totals.failed : 0
+      const bytes = typeof totals.bytes === 'number' ? totals.bytes : 0
+      const succeeded = trashed + deleted
+      const allFailed = succeeded === 0 && failed > 0
+      const items = result && Array.isArray(result.items) ? result.items : []
+
+      const trashedPaths = []
+      const seenPaths = {}
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]
+        if (!item || item.status !== 'trashed' || typeof item.movedTo !== 'string' || item.movedTo === '') continue
+        if (seenPaths[item.movedTo] === true) continue
+        seenPaths[item.movedTo] = true
+        trashedPaths.push(item.movedTo)
+      }
+      const shownPaths = trashedPaths.slice(0, DONE_TRASHED_PATHS_MAX)
+      const hiddenPaths = trashedPaths.length - shownPaths.length
+
+      const children = []
+      if (allFailed) {
+        children.push(h('div', { className: 'dsh-cleanup-failed-title', key: 'title' }, t('dialog.failed.deleteTitle')))
+        children.push(h('div', { key: 'summary' }, plural(t, 'dialog.done.allFailedSummary', failed)))
+      } else {
+        children.push(h('div', { className: 'dsh-cleanup-done-title', key: 'title' }, t('dialog.done.title')))
+        children.push(h('div', { key: 'summary' }, plural(t, 'dialog.done.summary', succeeded, { size: formatBytes(bytes) })))
+      }
+      if (trashedPaths.length === 1) {
+        children.push(h('div', { className: 'dsh-cleanup-muted dsh-cleanup-mono', key: 'trashed', title: trashedPaths[0] },
+          t('dialog.done.trashed', { path: trashedPaths[0] }),
+        ))
+      } else if (trashedPaths.length > 1) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'trashed-many' },
+          t('dialog.done.trashedMany', { count: formatNumber(trashedPaths.length) }),
+        ))
+        children.push(h('ul', { className: 'dsh-cleanup-done-paths', key: 'trashed-paths' },
+          shownPaths.map(function (path, index) {
+            return h('li', {
+              className: 'dsh-cleanup-done-path dsh-cleanup-muted dsh-cleanup-mono',
+              key: 'trashed-path-' + index,
+              title: path,
+            }, middleEllipsis(path, 96))
+          }),
+        ))
+        if (hiddenPaths > 0) {
+          children.push(h('div', { className: 'dsh-cleanup-muted', key: 'trashed-more' }, plural(t, 'dialog.done.trashedMore', hiddenPaths)))
+        }
+      }
+      if (trashedPaths.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.done.note')))
+      }
+      if (failed > 0 && allFailed === false) {
+        children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'partial' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+          h('span', null, plural(t, 'dialog.done.partial', failed)),
+        ))
+      }
+      return h('div', {
+        className: 'dsh-cleanup-done',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        id: describedById,
+      }, children)
+    }
+
+    /**
+     * Done view after "撤销删除" (0.6.3): the delete summary is replaced by what the undo actually
+     * restored, because that is the new state of the world. A partial undo names the failures and
+     * points at the Trash tab where each entry can be retried; the walk never throws away the
+     * items it already restored.
+     */
+    function renderUndoBody(t, state, describedById) {
+      const undo = state.undoResult && typeof state.undoResult === 'object' ? state.undoResult : {}
+      const restored = typeof undo.ok === 'number' && isFinite(undo.ok) && undo.ok > 0 ? Math.floor(undo.ok) : 0
+      const failed = typeof undo.failed === 'number' && isFinite(undo.failed) && undo.failed > 0 ? Math.floor(undo.failed) : 0
+      const children = [
+        h('div', {
+          className: restored > 0 ? 'dsh-cleanup-done-title' : 'dsh-cleanup-failed-title',
+          key: 'title',
+        }, t(restored > 0 ? 'dialog.undo.title' : 'dialog.undo.failedTitle')),
+      ]
+      if (restored > 0) {
+        children.push(h('div', { key: 'restored' }, plural(t, 'dialog.undo.result', restored)))
+      }
+      if (failed > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'failed' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+          h('span', null, plural(t, 'dialog.undo.failed', failed)),
+        ))
+      }
+      children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.undo.note')))
+      return h('div', {
+        className: 'dsh-cleanup-done',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        id: describedById,
+      }, children)
+    }
+
+    /**
+     * Distinct done-style state for a queued deletion (task-9): the deletion did
+     * not happen now, it is scheduled for the next DSH start. Announced politely
+     * and associated with the dialog through `aria-describedby`.
+     */
+    function renderDeferredBody(t, state, describedById) {
+      const deferred = state.deferred && typeof state.deferred === 'object' ? state.deferred : {}
+      const targets = Array.isArray(state.targets) ? state.targets : []
+      const plan = state.plan && typeof state.plan === 'object' ? state.plan : {}
+      const planItems = Array.isArray(plan && plan.items) ? plan.items : []
+      // F2: `deferred.count` is the number of queued ENTRIES. This result must report
+      // what this reviewed plan will delete (its plan items), and state the Host
+      // queue size separately.
+      const planItemCount = planItems.length > 0 ? planItems.length : Math.max(1, targets.length)
+      // `clear.total` counts root Sessions; the plan's items may also include subagent logs, so the
+      // remaining count must be measured against the reviewed root targets, not the item count.
+      const plannedRoots = Array.isArray(plan.targets) && plan.targets.length > 0 ? plan.targets.length : Math.max(1, targets.length)
+      const queueCount = typeof deferred.count === 'number' && isFinite(deferred.count) && deferred.count > 0
+        ? Math.floor(deferred.count)
+        : 1
+      const mode = deferred.mode === 'permanent' || state.mode === 'permanent' ? 'permanent' : 'trash'
+      const children = [
+        h('div', { className: 'dsh-cleanup-done-title', key: 'title' }, t('dialog.deferred.title')),
+        h('div', { key: 'summary' }, plural(t, 'dialog.deferred.summary', planItemCount)),
+        h('div', { className: 'dsh-cleanup-muted', key: 'queue' }, plural(t, 'dialog.deferred.queue', queueCount)),
+        h('div', { className: 'dsh-cleanup-muted', key: 'mode' }, t('dialog.deferred.mode', { mode: deferredModeText(t, mode) })),
+      ]
+      if (deferred.replaced === true) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'replaced' }, t('dialog.deferred.replaced')))
+      }
+      // A clear that could only queue part of the workspace says so, so nobody thinks the rest went too.
+      const clear = state.clear && typeof state.clear === 'object' ? state.clear : null
+      if (clear !== null && typeof clear.total === 'number' && clear.total > plannedRoots) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'clear-more' },
+          plural(t, 'dialog.clear.deferredMore', clear.total - plannedRoots)))
+      }
+      children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.deferred.note')))
+      return h('div', {
+        className: 'dsh-cleanup-done',
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        id: describedById,
+      }, children)
+    }
+
+    function renderFailedBody(t, state) {
+      const stage = state.failureStage === 'delete' || state.failureStage === 'defer' ? state.failureStage : 'plan'
+      const titleKey = state.clear !== null && stage === 'plan'
+        ? 'dialog.clear.failedTitle'
+        : (stage === 'delete'
+          ? 'dialog.failed.deleteTitle'
+          : (stage === 'defer' ? 'dialog.failed.deferTitle' : 'dialog.failed.planTitle'))
+      const error = state.error
+      const code = apiErrorCode(error)
+      // A delete that timed out may still be running on the Host (the client only stopped waiting).
+      // Say so next to the generic timeout copy so nobody concludes the deletion did not happen.
+      const maybeExecuted = stage === 'delete' && error && error.transport === 'timeout'
+        ? h('div', { className: 'dsh-cleanup-muted', key: 'maybe-executed' }, t('dialog.failed.maybeExecuted'))
+        : null
+      const clearDone = state.clear && state.clear.done && typeof state.clear.done === 'object' ? state.clear.done : null
+      const partial = clearDone && typeof clearDone.count === 'number' && clearDone.count > 0
+        ? h('div', { className: 'dsh-cleanup-muted' },
+          plural(t, 'dialog.clear.done_summary', clearDone.count, { size: formatBytes(typeof clearDone.bytes === 'number' ? clearDone.bytes : 0) }))
+        : null
+      return h('div', { className: 'dsh-cleanup-failed', role: 'alert' },
+        h('div', { className: 'dsh-cleanup-failed-title' }, t(titleKey)),
+        h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+          h('span', null, apiErrorText(t, error)),
+        ),
+        maybeExecuted,
+        partial,
+        code !== null
+          ? h('div', { className: 'dsh-cleanup-muted dsh-cleanup-mono' }, t('dialog.failed.code', { code: code }))
+          : null,
+      )
+    }
+
+    /**
+     * Targets the current review actually covers: the planned subset once a plan exists, mapped
+     * back to the reviewed rows (an explicit family-tree plan also names node ids as targets, which
+     * are not reviewed rows and must not inflate the title/count).
+     */
+    function dialogTargetList(state) {
+      const reviewed = Array.isArray(state.targets) ? state.targets : []
+      const plan = state.plan
+      if (!plan || !Array.isArray(plan.targets) || plan.targets.length === 0) return reviewed
+      const plannedKeys = Object.create(null)
+      for (let i = 0; i < plan.targets.length; i += 1) plannedKeys[targetKey(plan.targets[i])] = true
+      const narrowed = reviewed.filter(function (target) { return plannedKeys[targetKey(target)] === true })
+      return narrowed.length > 0 ? narrowed : reviewed
+    }
+
+    function dialogTitleText(t, targets, state) {
+      if (state && state.clear) return t('dialog.title.workspaceSessions')
+      let workspace = false
+      let session = false
+      for (let i = 0; i < targets.length; i += 1) {
+        if (targets[i].kind === 'workspace') workspace = true
+        else session = true
+      }
+      if (workspace && session) return t('dialog.title.mixed')
+      return workspace ? t('dialog.title.workspace') : t('dialog.title.session')
+    }
+
+    function dialogSubText(t, targets, state, catalog) {
+      if (state && state.clear) {
+        const title = typeof state.clear.title === 'string' && state.clear.title !== '' ? state.clear.title : ''
+        return title !== '' ? title : shortId(state.clear.workspaceId)
+      }
+      if (targets.length !== 1) return plural(t, 'dialog.targets.count', targets.length)
+      const target = targets[0]
+      const plan = state.plan
+      let planItem = null
+      if (plan && Array.isArray(plan.items)) {
+        for (let i = 0; i < plan.items.length; i += 1) {
+          const candidate = plan.items[i]
+          if (!candidate || typeof candidate !== 'object') continue
+          const expectedKind = target.kind === 'workspace' ? 'workspace-dir' : 'session'
+          if (candidate.kind === expectedKind && candidate.id === target.id) { planItem = candidate; break }
+        }
+      }
+      if (target.kind === 'workspace') {
+        if (typeof target.path === 'string' && target.path !== '') return target.path
+        if (planItem && typeof planItem.path === 'string' && planItem.path !== '') return planItem.path
+        if (typeof target.title === 'string' && target.title !== '') return target.title
+        return shortId(target.id)
+      }
+      // Session: the captured menu title wins (same value the sidebar shows), then
+      // the live session catalog, then the cwd basename, then the short id.
+      if (typeof target.title === 'string' && target.title !== '') return target.title
+      const fromCatalog = catalogDisplayTitle(catalog, target.id)
+      if (fromCatalog !== null) return fromCatalog
+      const entry = catalogEntry(catalog, target.id)
+      const cwd = typeof target.cwd === 'string' && target.cwd !== ''
+        ? target.cwd
+        : (entry && typeof entry.cwd === 'string' ? entry.cwd : '')
+      const cwdBase = baseName(cwd)
+      if (cwdBase !== '') return cwdBase
+      return shortId(target.id)
+    }
+
+    /**
+     * Human name used by the review summary's Open control. Unlike the sub-text, this never falls
+     * back to the raw workspace path: the accessible name must name the target, not its location
+     * (SPEC §10 "Open (0.6.0)").
+     */
+    function dialogOpenTargetTitle(t, targets, state, catalog) {
+      if (!Array.isArray(targets) || targets.length !== 1) return ''
+      const target = targets[0]
+      if (target.kind === 'workspace') {
+        if (typeof target.title === 'string' && target.title !== '') return target.title
+        const plan = state && state.plan
+        if (plan && Array.isArray(plan.items)) {
+          for (let i = 0; i < plan.items.length; i += 1) {
+            const item = plan.items[i]
+            if (item && item.kind === 'workspace-dir' && item.id === target.id) {
+              return planItemTitle(t, item, catalog)
+            }
+          }
+        }
+        const base = baseName(typeof target.path === 'string' ? target.path : '')
+        return base !== '' ? base : shortId(target.id)
+      }
+      return dialogSubText(t, targets, state, catalog)
+    }
+
