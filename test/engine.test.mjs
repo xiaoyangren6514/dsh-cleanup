@@ -6265,3 +6265,37 @@ describe('state root validation (0.6.5, backlog 2.5)', () => {
     assert.equal(inHome.ok, true, 'inside DSH home is the default and allowed')
   })
 })
+
+describe('settings persistence safety (0.6.5, backlog 2.4)', () => {
+  test('concurrent settings.set calls on different fields never lose an update', async () => {
+    const world = await makeWorld({})
+    const a = world.engine()
+    const b = world.engine()
+    const results = await Promise.all([
+      a.settingsSet({ patch: { maxPlans: 7 } }),
+      b.settingsSet({ patch: { scanTimeoutMs: 1234 } }),
+      a.settingsSet({ patch: { trashRetentionDays: 3 } }),
+      b.settingsSet({ patch: { gitSafetyCheck: false } }),
+    ])
+    for (const result of results) assert.equal(result.persisted, true)
+    const overrides = (await a.settingsGet()).overrides
+    assert.deepEqual(
+      { maxPlans: overrides.maxPlans, scanTimeoutMs: overrides.scanTimeoutMs, trashRetentionDays: overrides.trashRetentionDays, gitSafetyCheck: overrides.gitSafetyCheck },
+      { maxPlans: 7, scanTimeoutMs: 1234, trashRetentionDays: 3, gitSafetyCheck: false },
+    )
+    const leftovers = (await fsp.readdir(world.stateDir)).filter((name) => /lock|probe|\.tmp$/u.test(name))
+    assert.deepEqual(leftovers, [], 'no lock, probe or temp file is left behind')
+  })
+
+  test('settings.get never creates the state directory and concurrent probes agree', async () => {
+    const world = await makeWorld({})
+    await fsp.rm(world.stateDir, { recursive: true, force: true })
+    const engine = world.engine()
+    const responses = await Promise.all(Array.from({ length: 8 }, () => engine.settingsGet()))
+    for (const response of responses) assert.equal(response.persisted, true)
+    await assert.rejects(fsp.stat(world.stateDir), { code: 'ENOENT' }, 'get is read-only')
+    await fsp.mkdir(world.stateDir, { recursive: true })
+    const again = await Promise.all(Array.from({ length: 8 }, () => engine.settingsGet()))
+    for (const response of again) assert.equal(response.persisted, true, 'unique probe names never race')
+  })
+})
