@@ -54,6 +54,10 @@ const JSON_HEADERS = Object.freeze({ 'content-type': 'application/json; charset=
 
 const TOOL_NAME = 'cleanup_inventory'
 const TOOL_DEFAULT_LIMIT = 50
+/** includeSizes measures at most this many (already limited) workspaces per call (backlog 2.8). */
+const TOOL_MEASURE_MAX = 50
+/** Total wall-clock budget for includeSizes measuring in one tool call. */
+const TOOL_MEASURE_BUDGET_MS = 10_000
 const TOOL_MAX_LIMIT = 100
 
 /**
@@ -507,7 +511,8 @@ function createInventoryTool(engine) {
     },
     async execute(args) {
       const parsed = parseToolArguments(args)
-      const inventory = await engine.inventory()
+      // Read-only agent tool: a 3s snapshot is fine and shields the Host from tool-call bursts.
+      const inventory = await engine.inventory({ cache: true })
       if (isPlainObject(inventory) && inventory.ok === false) {
         throw new Error(inventory.error?.message ?? 'The cleanup inventory could not be read.')
       }
@@ -528,7 +533,11 @@ function createInventoryTool(engine) {
       let measured = false
       if (parsed.includeSizes) {
         measured = true
-        const measurement = await engine.measure({ workspaceIds: workspaces.map((row) => row.id) })
+        // Backlog 2.8: measure only the rows that will be returned, bounded by a total time budget.
+        const shown = workspaces.slice(0, Math.min(parsed.limit, TOOL_MEASURE_MAX))
+        const budget = AbortSignal.timeout(TOOL_MEASURE_BUDGET_MS)
+        const measurement = await engine.measure({ workspaceIds: shown.map((row) => row.id) }, { signal: budget })
+        if (budget.aborted) notes.push(`Measuring stopped after the ${TOOL_MEASURE_BUDGET_MS / 1000}s budget; sizes are missing.`)
         if (isPlainObject(measurement) && measurement.ok === true && isPlainObject(measurement.workspaces)) {
           const sizes = measurement.workspaces
           workspaces = workspaces.map((row) => {
@@ -563,8 +572,21 @@ function createInventoryTool(engine) {
           root: typeof inventory.trash?.root === 'string' ? inventory.trash.root : '',
           entries: typeof inventory.trash?.entries === 'number' ? inventory.trash.entries : 0,
           bytes: typeof inventory.trash?.bytes === 'number' ? inventory.trash.bytes : 0,
+          overRetention: inventory.trash?.overRetention === true,
+          overCapacity: inventory.trash?.overCapacity === true,
         },
-        notes,
+        deferred: {
+          count: typeof inventory.deferred?.count === 'number' ? inventory.deferred.count : 0,
+          retained: typeof inventory.deferred?.retained === 'number' ? inventory.deferred.retained : 0,
+          lastRun: isPlainObject(inventory.deferred?.lastRun) && typeof inventory.deferred.lastRun.at === 'number'
+            ? { at: inventory.deferred.lastRun.at, results: Array.isArray(inventory.deferred.lastRun.results) ? inventory.deferred.lastRun.results.length : 0 }
+            : null,
+        },
+        notes: [
+          ...notes,
+          ...(inventory.trash?.overRetention === true ? ['The trash holds entries older than the configured retention; the user may want to empty it.'] : []),
+          ...(inventory.trash?.overCapacity === true ? ['The trash exceeds its configured size cap.'] : []),
+        ],
       }
     },
   }
@@ -715,13 +737,30 @@ function inventoryOutputSchema() {
           root: { type: 'string' },
           entries: { type: 'integer' },
           bytes: { type: 'number' },
+          overRetention: { type: 'boolean' },
+          overCapacity: { type: 'boolean' },
         },
-        required: ['root', 'entries', 'bytes'],
+        required: ['root', 'entries', 'bytes', 'overRetention', 'overCapacity'],
+        additionalProperties: false,
+      },
+      deferred: {
+        type: 'object',
+        properties: {
+          count: { type: 'integer' },
+          retained: { type: 'integer' },
+          lastRun: nullable({
+            type: 'object',
+            properties: { at: { type: 'number' }, results: { type: 'integer' } },
+            required: ['at', 'results'],
+            additionalProperties: false,
+          }),
+        },
+        required: ['count', 'retained', 'lastRun'],
         additionalProperties: false,
       },
       notes: { type: 'array', items: { type: 'string' } },
     },
-    required: ['workspaces', 'sessions', 'trash', 'notes'],
+    required: ['workspaces', 'sessions', 'trash', 'deferred', 'notes'],
     additionalProperties: false,
   }
 }

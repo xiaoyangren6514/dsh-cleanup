@@ -1085,7 +1085,7 @@ The parameters stay inside the `dsh-tools` enforced subset (`type`, `oneOf`, `pr
 `additionalProperties`, `items`, `enum`, `const`, and annotations); `minimum`/`maximum` are outside it
 and are enforced by the tool's own argument validation instead.
 
-Output schema: object with `workspaces` (array), `sessions` (array), `trash` (object), `notes`
+Output schema: object with `workspaces` (array), `sessions` (array), `trash` (object, with `overRetention`/`overCapacity` since 0.6.5), `deferred` (object `{count, retained, lastRun}` since 0.6.5; `lastRun` is `{at, results}` or null), `notes`
 (array of strings), all required. `render` returns one text content block: a short Markdown
 summary (counts, total bytes, the largest three targets, the note that deletion is user-only).
 

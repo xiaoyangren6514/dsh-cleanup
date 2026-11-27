@@ -1208,17 +1208,18 @@ describe('cleanup_inventory tool', () => {
     assert.equal('minimum' in tool.parameters.properties.limit, false)
     assert.equal('maximum' in tool.parameters.properties.limit, false)
     assert.equal(tool.parameters.properties.limit.type, 'integer')
-    assert.deepEqual(tool.output.schema.required.sort(), ['notes', 'sessions', 'trash', 'workspaces'])
+    assert.deepEqual(tool.output.schema.required.sort(), ['deferred', 'notes', 'sessions', 'trash', 'workspaces'])
     assert.equal(tool.output.schema.additionalProperties, false)
     assert.equal(typeof tool.output.render, 'function')
 
     const value = await tool.execute({})
     validateSchema(tool.output.schema, value)
-    // SPEC §6: the read-only tool projection is unchanged by the deferred feature; the queue count is
-    // a settings-page fact, not part of the model-facing inventory value.
-    assert.deepEqual(Object.keys(value).sort(), ['notes', 'sessions', 'trash', 'workspaces'])
-    assert.equal('deferred' in value, false)
-    assert.equal('deferred' in tool.output.schema.properties, false)
+    // 0.6.5 (backlog 2.8): the model-facing value now carries a bounded queue summary and the trash
+    // warnings, so an agent can tell the user "3 deletions are scheduled" without a page visit.
+    assert.deepEqual(Object.keys(value).sort(), ['deferred', 'notes', 'sessions', 'trash', 'workspaces'])
+    assert.deepEqual(Object.keys(value.deferred).sort(), ['count', 'lastRun', 'retained'])
+    assert.equal(value.trash.overRetention, false)
+    assert.equal(value.trash.overCapacity, false)
     assert.ok(Array.isArray(value.notes))
     assert.ok(value.notes.some((note) => /user-only action/.test(note)))
     const rendered = tool.output.render({}, value)
@@ -1243,6 +1244,11 @@ describe('cleanup_inventory tool', () => {
     const measured = await tool.execute({ includeSizes: true })
     validateSchema(tool.output.schema, measured)
     assert.equal(measured.workspaces[0].bytes, 5)
+    // Only the returned (limited) rows are measured.
+    const limited = await tool.execute({ includeSizes: true, limit: 1 })
+    validateSchema(tool.output.schema, limited)
+    assert.equal(limited.workspaces.length, 1)
+    assert.equal(typeof limited.workspaces[0].bytes, 'number')
     const rendered = tool.output.render({}, measured)
     assert.match(rendered[0].text, /Largest targets/)
     assert.match(rendered[0].text, /Deletion is a user-only action in Settings/)
