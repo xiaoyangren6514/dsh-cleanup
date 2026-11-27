@@ -110,7 +110,7 @@ function assertPureJson(value, at = '$') {
 }
 
 const WORKSPACE_ITEM_KEYS = ['bytes', 'dirs', 'files', 'id', 'kind', 'path', 'title', 'truncated']
-const SESSION_ITEM_KEYS = ['bytes', 'files', 'id', 'isDescendant', 'kind', 'parentSessionId', 'path', 'title', 'workspaceId']
+const SESSION_ITEM_KEYS = ['bytes', 'bytesSource', 'files', 'id', 'isDescendant', 'kind', 'parentSessionId', 'path', 'title', 'workspaceId']
 const PLAN_KEYS = [
   'allowPermanentDeletion',
   'blockers',
@@ -823,7 +823,8 @@ describe('plan: session targets', () => {
     assert.deepEqual(plan.targets, [{ kind: 'session', id: 's1', title: null, path: world.dirOfSession('s1') }])
     assert.deepEqual(Object.keys(plan.targets[0]).sort(), TARGET_KEYS)
     assert.deepEqual(Object.keys(plan.totals).sort(), TOTALS_KEYS)
-    assert.deepEqual(plan.totals, { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 2 })
+    // 0.6.5 (backlog 2.2): the snapshot's sizeBytes is authoritative; no directory walk.
+    assert.deepEqual(plan.totals, { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 99 })
     assert.deepEqual(plan.warnings, [])
     assert.deepEqual(plan.blockers, [])
 
@@ -835,7 +836,8 @@ describe('plan: session targets', () => {
       workspaceId: 'ws1',
       title: null,
       path: world.dirOfSession('s1'),
-      bytes: 2,
+      bytes: 99,
+      bytesSource: 'snapshot',
       files: 1,
       parentSessionId: null,
       isDescendant: false,
@@ -6297,5 +6299,83 @@ describe('settings persistence safety (0.6.5, backlog 2.4)', () => {
     await fsp.mkdir(world.stateDir, { recursive: true })
     const again = await Promise.all(Array.from({ length: 8 }, () => engine.settingsGet()))
     for (const response of again) assert.equal(response.persisted, true, 'unique probe names never race')
+  })
+})
+
+describe('scan cost: plan data source (0.6.5, backlog 2.2)', () => {
+  test('a session without snapshot sizeBytes is walked and reports bytesSource "walk"', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'abcd' }] })
+    delete world.snapshot('s1').sizeBytes
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.equal(plan.items[0].bytesSource, 'walk')
+    assert.equal(plan.items[0].bytes, 4)
+  })
+
+  test('a session with snapshot sizeBytes is not walked', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'abcd', sizeBytes: 1000 }] })
+    let readdirs = 0
+    const engine = world.engine({ fsOps: { readdir: async (...args) => { readdirs += 1; return fsp.readdir(...args) } } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.equal(plan.items[0].bytesSource, 'snapshot')
+    assert.equal(plan.items[0].bytes, 1000)
+    assert.equal(readdirs, 0, 'no directory walk for a sized snapshot')
+  })
+})
+
+describe('scan cost: measure bounds (0.6.5, backlog 2.2)', () => {
+  test('measure refuses more than 500 ids with a structured error', async () => {
+    const world = await makeWorld({})
+    const engine = world.engine()
+    const response = await engine.measure({ sessionIds: Array.from({ length: 501 }, (_, i) => `s${i}`) })
+    assert.equal(response.ok, false)
+    assert.equal(response.error.code, 'BAD_REQUEST')
+    assert.deepEqual(response.error.details, { limit: 500, count: 501 })
+    assert.equal((await engine.measure({ sessionIds: Array.from({ length: 500 }, (_, i) => `s${i}`) })).ok, true)
+  })
+
+  test('measure never walks a session whose location is not a session directory', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
+    const shared = path.join(world.root, 'shared-parent')
+    await fsp.mkdir(shared, { recursive: true })
+    await fsp.writeFile(path.join(shared, 'big.bin'), 'y'.repeat(1000))
+    world.snapshot('s1').location = { path: path.join(shared, 'log.jsonl') }
+    const response = await world.engine().measure({ sessionIds: ['s1'] })
+    assert.equal(response.ok, true)
+    assert.deepEqual(response.sessions.s1, { bytes: 0, files: 0, unmeasured: 'PATH_NOT_SESSION_DIR' })
+  })
+})
+
+describe('scan cost: inventory snapshot, liveness and trash caps (0.6.5, backlog 2.3)', () => {
+  test('liveness is derived once per session per inventory request', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }, { id: 's2', content: 'y' }] })
+    let probes = 0
+    const engine = world.engine({ sessions: { get: (id) => { probes += 1; return undefined } } })
+    assert.equal((await engine.inventory()).ok, true)
+    assert.ok(probes <= 2, `at most one probe per session, saw ${probes}`)
+  })
+
+  test('an opted-in inventory reuses a fresh snapshot and any mutation or settings change invalidates it', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
+    let listings = 0
+    const list = world.persistence.list.bind(world.persistence)
+    world.persistence.list = async (...args) => { listings += 1; return list(...args) }
+    const engine = world.engine()
+    const first = await engine.inventory({ cache: true })
+    const second = await engine.inventory({ cache: true })
+    assert.equal(second, first, 'same snapshot within the cache window')
+    assert.equal(listings, 1)
+    await engine.inventory()
+    assert.equal(listings, 2, 'the page route always reads fresh')
+    await engine.settingsSet({ patch: { maxPlans: 9 } })
+    await engine.inventory({ cache: true })
+    assert.equal(listings, 3, 'a settings change bumps the revision')
+    await engine.trashPurge({ entryIds: [] })
+    await engine.inventory({ cache: true })
+    assert.equal(listings, 4, 'a mutation bumps the revision')
+    world.clock.advance(10_000)
+    await engine.inventory({ cache: true })
+    await engine.inventory({ cache: true })
+    assert.equal(listings, 5, 'expired snapshot is re-read once')
   })
 })
