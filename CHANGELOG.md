@@ -5,6 +5,59 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.5] - 2026-11-27
+
+Correctness and safety patch for backlog §2.2–§2.8 and the 0.6.3 batch-2 review leftovers. No
+runtime dependencies were added; trash metadata v1/v2 and every existing route stay compatible.
+
+### Added
+
+- **Cross-process mutation lock.** Delete, restore, empty-trash and clear-workspace now also take
+  `<state dir>/mutation.lock` (atomic `wx` create holding `{ pid, at }`; a dead pid is taken over
+  immediately, a live or unknown owner after 5 minutes). A conflict answers the structured
+  `BUSY` error (`details.holderPid`, `details.heldSince`) and the page shows a localized retry
+  message (`error.BUSY`, zh/en). The lock is always released in `finally`; reads never take it; an
+  unwritable state directory degrades to in-process serialization instead of blocking deletion.
+- **`cleanup_inventory` reports the queue and trash warnings.** The tool value gains
+  `deferred: { count, retained, lastRun }` and `trash.overRetention` / `trash.overCapacity`, with
+  matching notes.
+- **Plan items carry `bytesSource`** (`snapshot` | `walk` | `none`).
+- **Capped listings say so.** `trash.list` adds `truncated`/`listCap` and `inventory.trash` adds
+  `truncated` once more than 2000 entries exist (absent otherwise). Audit records whose `items`
+  (64) or `entries` (50) were capped keep `itemsTotal`/`itemsFailedTotal`/`entriesTotal`, and the
+  audit list renders "N of M".
+
+### Fixed
+
+- **`trashRoot` is validated as a state root.** A shared `validateStateRoot()` refuses a file-system
+  root or top-level directory, the home directory itself, a path equal to or containing `$DSH_HOME`,
+  and anything equal to, containing or inside a registered workspace, comparing lexical and native
+  realpath spellings. `settings.set` answers `BAD_REQUEST` (`details.reason: STATE_ROOT_REJECTED`)
+  and every use re-checks it (`TRASH_UNAVAILABLE`), so a workspace registered later cannot end up
+  holding the trash.
+- **Settings persistence is serialized.** Writes go through an in-process queue plus a
+  `settings.json.lock` file around the read-merge-atomic-rename, so concurrent saves of different
+  fields (two tabs, two Hosts) no longer lose updates. The writable probe uses a `randomUUID` file
+  name, and `settings.get` no longer creates the state directory.
+- **`measure` cannot walk a shared parent.** A session's location must pass the JSONL layout check
+  before it is walked (otherwise `unmeasured: <code>`), and a request naming more than 500 ids is
+  refused with `BAD_REQUEST` (`details: { limit, count }`).
+- **Stopping a clear-workspace run** no longer counts executed-but-failed items as remaining.
+- **A deferred entry whose claim cannot be released** (queue directory not writable) now reports
+  `claimReleased: false` and says it is retried once the claim goes stale.
+
+### Changed
+
+- **DSH home comes from the platform first.** The entry installs a resolver reading
+  `ctx.dshHomePath()` then `ctx.profileContext.home`, falling back to `DSH_HOME` and `~/.dsh`.
+  The projection-cache directory comes from the injected view's `directoryOf()` when present.
+  Path canonicalization uses `realpathSync.native` everywhere.
+- **Scan cost.** Plans use the persistence snapshot's `sizeBytes` for session items and walk only
+  when it is missing; inventory derives each session's liveness once per request; inventory reads
+  opted into by the agent tool reuse a 3 s snapshot invalidated by a revision counter bumped on
+  every delete/restore/purge/clear and settings change (the page always reads fresh); the tool's
+  `includeSizes` measures only the returned (limited) rows within a 10 s budget.
+
 ## [0.6.3] - 2026-11-13
 
 ### Added
