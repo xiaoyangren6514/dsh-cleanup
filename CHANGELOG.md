@@ -58,6 +58,17 @@ runtime dependencies were added; trash metadata v1/v2 and every existing route s
   every delete/restore/purge/clear and settings change (the page always reads fresh); the tool's
   `includeSizes` measures only the returned (limited) rows within a 10 s budget.
 
+### Internal
+
+- **`client.js` is generated** from ordered area fragments in `src/client/` (`NN-area.js`) by the
+  zero-dependency `scripts/build-client.mjs` (plain concatenation; `npm run build`). The output is
+  byte-identical to the previous hand-maintained file, and `npm run check` fails when it is stale.
+- **Version check.** `npm run check` fails when `package.json` version differs from the latest
+  CHANGELOG heading.
+- **Tests.** jsdom DOM tests (`test/dom.test.mjs`, devDependencies `jsdom`, `react`, `react-dom`;
+  skipped when not installed) and Windows path semantics through an injectable `path.win32` seam
+  (`test/paths.win32.test.mjs`). No runtime dependencies were added.
+
 ## [0.6.3] - 2026-11-13
 
 ### Added
