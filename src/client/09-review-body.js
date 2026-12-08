@@ -350,6 +350,55 @@
     /** Max distinct trash locations listed on the done page. */
     const DONE_TRASHED_PATHS_MAX = 4
 
+    /** One human label for a result target (a delete result carries no display title). */
+    function resultTargetLabel(t, catalog, item) {
+      if (!item || typeof item !== 'object') return t('common.none')
+      if (item.kind === 'session') {
+        return resolveSessionLabel(t, catalog, {
+          id: typeof item.id === 'string' ? item.id : '',
+          displayTitle: typeof item.title === 'string' && item.title !== '' ? item.title : undefined,
+        })
+      }
+      if (typeof item.title === 'string' && item.title !== '') return item.title
+      if (typeof item.id === 'string' && item.id !== '') return shortId(item.id)
+      return t('common.none')
+    }
+
+    /** Localized reason a delete item failed (unknown codes fall back to the Host message). */
+    function resultFailureReason(t, item) {
+      const code = item && typeof item.code === 'string' ? item.code : null
+      const message = item && typeof item.message === 'string' ? item.message : ''
+      return localizedCode(t, 'error', code, message)
+    }
+
+    /**
+     * The unmoved delete failures with their reasons, bounded like every other result list. These
+     * are exactly the rows the "review failed items" action can re-plan safely (0.6.5).
+     */
+    function renderResultFailureList(t, catalog, items, total, max) {
+      const list = Array.isArray(items) ? items : []
+      const shown = list.slice(0, max)
+      const counted = typeof total === 'number' && isFinite(total) ? total : list.length
+      const hidden = Math.max(0, counted - shown.length)
+      const children = [
+        h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error', key: 'title' },
+          t('dialog.done.failedListTitle')),
+        h('ul', { className: 'dsh-cleanup-notices', key: 'items' }, shown.map(function (item, index) {
+          return h('li', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'failed-item-' + index },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+            h('span', null, t('dialog.done.failedListItem', {
+              target: resultTargetLabel(t, catalog, item),
+              reason: resultFailureReason(t, item),
+            })),
+          )
+        })),
+      ]
+      if (hidden > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'more' }, plural(t, 'dialog.done.failedMore', hidden)))
+      }
+      return h('div', { className: 'dsh-cleanup-section', key: 'failed-list' }, children)
+    }
+
     /**
      * Review-time explanation for a workspace clear (SPEC §7 item 5): how many Session logs the
      * workspace holds, that this review covers the first batch, and what is kept.
@@ -396,7 +445,7 @@
     }
 
     /** Result body for a workspace clear: the folded batch totals and why the walk stopped. */
-    function renderClearDoneBody(t, state, describedById) {
+    function renderClearDoneBody(t, state, describedById, catalog) {
       const clear = state.clear && typeof state.clear === 'object' ? state.clear : {}
       const done = clear.done && typeof clear.done === 'object' ? clear.done : {}
       const count = typeof done.count === 'number' ? done.count : 0
@@ -408,6 +457,9 @@
       const remaining = stop && typeof stop.remaining === 'number' ? stop.remaining : 0
       const total = typeof clear.total === 'number' ? clear.total : 0
       const mode = state.mode === 'permanent' ? 'permanent' : 'trash'
+      // 0.6.5: the merged journal of every executed batch says what one Undo can still restore.
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
       const children = []
       if (stop !== null && stop.code === 'empty') {
         // The pre-flight found nothing it could clear: explain it here rather than in a toast.
@@ -443,6 +495,21 @@
       if (failed > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'failed' }, plural(t, 'dialog.done.partial', failed)))
       }
+      if (journal.entries.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
+          plural(t, 'dialog.done.undoScope', journal.entries.length)))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.done.notRetained', remainder)))
+      }
+      if (journal.failedItems.length > 0) {
+        children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))
+      }
       if (stop !== null) {
         const text = stop.code === 'limit'
           ? t('dialog.clear.stop.limit')
@@ -474,8 +541,8 @@
      * the dialog through `aria-describedby` (the caller passes its id).
      * Every distinct `movedTo` is reported (bounded), not only the first.
      */
-    function renderDoneBody(t, state, describedById) {
-      if (state.clear !== null && state.clear !== undefined) return renderClearDoneBody(t, state, describedById)
+    function renderDoneBody(t, state, describedById, catalog) {
+      if (state.clear !== null && state.clear !== undefined) return renderClearDoneBody(t, state, describedById, catalog)
       const result = state.result
       const totals = result && result.totals && typeof result.totals === 'object' ? result.totals : {}
       const trashed = typeof totals.trashed === 'number' ? totals.trashed : 0
@@ -485,6 +552,10 @@
       const succeeded = trashed + deleted
       const allFailed = succeeded === 0 && failed > 0
       const items = result && Array.isArray(result.items) ? result.items : []
+      // 0.6.5: the restore journal proves which moved items carry a trash entry, including a failed
+      // item whose payload moved first; the body says what Undo does not cover.
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
 
       const trashedPaths = []
       const seenPaths = {}
@@ -530,11 +601,26 @@
       if (trashedPaths.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.done.note')))
       }
+      if (journal.entries.length > 0 && (failed > 0 || deleted > 0 || journal.unaddressable > 0 || remainder > 0)) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
+          plural(t, 'dialog.done.undoScope', journal.entries.length)))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.done.notRetained', remainder)))
+      }
       if (failed > 0 && allFailed === false) {
         children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'partial' },
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.done.partial', failed)),
         ))
+      }
+      if (journal.failedItems.length > 0) {
+        children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))
       }
       return h('div', {
         className: 'dsh-cleanup-done',
@@ -546,15 +632,23 @@
     }
 
     /**
-     * Done view after "撤销删除" (0.6.3): the delete summary is replaced by what the undo actually
-     * restored, because that is the new state of the world. A partial undo names the failures and
-     * points at the Trash tab where each entry can be retried; the walk never throws away the
-     * items it already restored.
+     * Done view after "撤销删除" (0.6.3/0.6.5): the delete summary is replaced by what the undo
+     * actually restored, because that is the new state of the world. Every failed or cancelled
+     * restore keeps its own reason; a retry covers only those entries, never a successful one. The
+     * copy also states what this undo could not cover (unaddressable or beyond the entry cap), so a
+     * partial restore is never presented as "everything came back".
      */
-    function renderUndoBody(t, state, describedById) {
+    function renderUndoBody(t, state, describedById, catalog) {
       const undo = state.undoResult && typeof state.undoResult === 'object' ? state.undoResult : {}
       const restored = typeof undo.ok === 'number' && isFinite(undo.ok) && undo.ok > 0 ? Math.floor(undo.ok) : 0
       const failed = typeof undo.failed === 'number' && isFinite(undo.failed) && undo.failed > 0 ? Math.floor(undo.failed) : 0
+      const entries = Array.isArray(state.undoEntries) ? state.undoEntries : []
+      const failedEntries = entries.filter(function (entry) { return entry && entry.status === 'failed' })
+      const cancelled = failedEntries.filter(function (entry) {
+        return entry.error && entry.error.code === 'CANCELLED'
+      }).length
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
       const children = [
         h('div', {
           className: restored > 0 ? 'dsh-cleanup-done-title' : 'dsh-cleanup-failed-title',
@@ -569,6 +663,43 @@
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.undo.failed', failed)),
         ))
+      }
+      if (cancelled > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cancelled' }, plural(t, 'dialog.undo.cancelled', cancelled)))
+      }
+      if (failedEntries.length > 0) {
+        const shown = failedEntries.slice(0, UNDO_FAILED_ITEMS_MAX)
+        const hidden = failedEntries.length - shown.length
+        const failureChildren = [
+          h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error', key: 'title' }, t('dialog.undo.failedListTitle')),
+          h('ul', { className: 'dsh-cleanup-notices', key: 'items' }, shown.map(function (entry, index) {
+            return h('li', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'undo-failed-' + index },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+              h('span', null, t('dialog.undo.failedListItem', {
+                target: resultTargetLabel(t, catalog, entry),
+                reason: apiErrorText(t, entry.error),
+              })),
+            )
+          })),
+        ]
+        if (hidden > 0) {
+          failureChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'more' }, plural(t, 'dialog.done.failedMore', hidden)))
+        }
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'failed-list' }, failureChildren))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.undo.notRetained', remainder)))
+      }
+      if (journal.entries.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'scope' }, t('dialog.undo.partialNote')))
+      }
+      if (failed > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'retry-hint' }, t('dialog.undo.retryHint')))
       }
       children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.undo.note')))
       return h('div', {

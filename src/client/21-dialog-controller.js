@@ -26,6 +26,12 @@
       /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
       let undoAbort = null
       let undoToken = 0
+      /**
+       * Token of the restore walk the user asked to cancel (0.6.5). Kept separate from `undoToken`
+       * so a cancel finishes the walk and records its partial outcome, while a close/dispose
+       * supersedes it and discards the result entirely.
+       */
+      let undoCancelToken = null
       let returnFocus = null
       // 0.6.0 "Open in file manager": the Host resolves the directory from the id itself, so the
       // client only ever sends `{ kind, id }`. The request owns its own abort handle; failures are
@@ -574,7 +580,7 @@
         // delete/queue request is on the wire: closing it would abort the request and drop its result
         // (SPEC §9).
         const current = dialogStore.getSnapshot()
-        if (current.clear !== null && current.phase !== 'idle') return
+        if (current.clear !== null && current.phase !== 'idle' && current.phase !== 'done') return
         if (current.phase === 'deleting' || current.phase === 'deferring') return
         const surface = options && options.surface === 'settings' ? 'settings' : 'overlay'
         const active = typeof document !== 'undefined' ? document.activeElement : null
@@ -584,6 +590,13 @@
         clearPlanDebounce()
         abortDialogFetch()
         abortUndoFetch()
+        // A re-review of failed items keeps the user's mode but narrows the scope: only the named
+        // targets are planned, so a workspace failure cannot sweep its Session history back in and a
+        // Session failure cannot expand into its subagent family (0.6.5).
+        const restored = {}
+        if (options && (options.mode === 'trash' || options.mode === 'permanent')) restored.mode = options.mode
+        if (options && typeof options.includeSessions === 'boolean') restored.includeSessions = options.includeSessions
+        if (options && typeof options.includeDescendants === 'boolean') restored.includeDescendants = options.includeDescendants
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
           targets: targets,
@@ -592,7 +605,7 @@
           capabilities: {
             openPath: !!(deps.capabilities && deps.capabilities.openPath === true),
           },
-        }))
+        }, restored))
         startPlan()
       }
 
@@ -620,6 +633,9 @@
           rounds: 0,
           batches: 0,
           done: { count: 0, bytes: 0, failed: 0 },
+          // 0.6.5: one growing restore journal for the whole walk, so a multi-batch clear can still
+          // undo every moved log from its final summary.
+          restore: emptyRestoreJournal(),
           stop: null,
           /** The user asked to stop after the batch on the wire (0.6.3 E). */
           stopRequested: false,
@@ -918,8 +934,13 @@
       }
 
       function dismissDialog() {
-        const phase = dialogStore.getSnapshot().phase
+        const state = dialogStore.getSnapshot()
+        const phase = state.phase
         if (phase === 'idle' || phase === 'deleting' || phase === 'deferring') return
+        // 0.6.5: a running restore walk must not be dropped by a backdrop click or Escape: its
+        // completed restores would vanish from the summary and the rest would be left ambiguous.
+        // The walk offers its own cancel control instead.
+        if (state.undoBusy === true) return
         closeDialog()
       }
 
@@ -1390,6 +1411,7 @@
           result: result,
           undoBusy: false,
           undoResult: null,
+          undoEntries: [],
         })
         notifyMutation()
         // Only a fully successful result may dismiss itself; a result with failed items stays on
@@ -1405,42 +1427,89 @@
       }
 
       /**
-       * Undo a trashed deletion straight from the result (SPEC §4.5/§9, 0.6.3).
+       * Undo the moved items of a result straight from the done view (SPEC §4.5/§9, 0.6.3/0.6.5).
        *
-       * Every trashed item carries a trash `entryId`, so the restored items can be addressed
-       * without reading the trash list. The restores run one at a time (a partial failure must not
-       * hide the ones that worked); the outcome replaces the delete summary, and a later close or
-       * dispose supersedes the walk so a stale result cannot overwrite a newer review.
+       * The restore journal names the trash entries the result proves are in the trash: a `trashed`
+       * item, plus a `failed` item whose payload moved before its registration write failed. Items
+       * that never moved, and items permanently deleted, are not touched. Restores run one at a time
+       * and record their own outcome, so a partial failure or a cancel keeps the successes and names
+       * each failure with its reason. A later close or dispose supersedes the walk (its result must
+       * not overwrite a newer review), while `cancelUndo` finishes it with the partial outcome.
        * @returns {Promise<void>} resolves when the walk settles.
        */
       function undoLastDelete() {
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'done') return Promise.resolve()
-        if (state.undoBusy === true || state.undoResult !== null) return Promise.resolve()
-        const entryIds = trashedEntryIds(state.result)
-        if (entryIds.length === 0) return Promise.resolve()
+        if (state.undoBusy === true) return Promise.resolve()
+        const journal = restoreJournalOf(state)
+        const previous = Array.isArray(state.undoEntries) ? state.undoEntries : []
+        let work
+        if (state.undoResult === null) {
+          // First click: address every entry the result proves is in the trash.
+          if (journal.entries.length === 0) return Promise.resolve()
+          work = journal.entries.map(function (entry) {
+            return {
+              entryId: entry.entryId,
+              kind: entry.kind,
+              id: entry.id,
+              title: entry.title,
+              status: 'pending',
+              error: null,
+            }
+          })
+        } else {
+          // Retry: only the entries that failed, so a successful restore is never repeated.
+          work = previous.map(function (entry) { return Object.assign({}, entry) })
+          if (!work.some(function (entry) { return entry.status === 'failed' })) return Promise.resolve()
+        }
         abortUndoFetch()
         const token = undoToken
+        undoCancelToken = null
         const controller = new AbortController()
         undoAbort = controller
         // A summary being undone must not vanish under the user: the dwell timer stops for good.
         clearDoneTimer()
-        dialogStore.setState({ undoBusy: true })
-        let restored = 0
-        let failed = 0
+        dialogStore.setState({ undoBusy: true, undoEntries: work })
+        const attempt = work.filter(function (entry) { return entry.status === 'pending' || entry.status === 'failed' })
+        let newlyRestored = 0
+        const cancelFrom = function (start) {
+          for (let index = start; index < attempt.length; index += 1) {
+            if (attempt[index].status === 'restored') continue
+            attempt[index].status = 'failed'
+            attempt[index].error = { code: 'CANCELLED', message: '' }
+          }
+        }
         let chain = Promise.resolve()
-        for (let i = 0; i < entryIds.length; i += 1) {
-          const entryId = entryIds[i]
+        for (let i = 0; i < attempt.length; i += 1) {
+          const entry = attempt[i]
           chain = chain.then(function () {
             if (token !== undoToken || controller.signal.aborted) return undefined
-            return request(ROUTE.trashRestore, { entryId: entryId }, controller.signal, REQUEST_TIMEOUT_MS)
+            if (undoCancelToken === token) {
+              cancelFrom(i)
+              return undefined
+            }
+            return request(ROUTE.trashRestore, { entryId: entry.entryId }, controller.signal, REQUEST_TIMEOUT_MS)
               .then(function (envelope) {
-                if (envelope && envelope.transport === undefined && envelope.ok === true) restored += 1
-                else failed += 1
+                if (token !== undoToken) return
+                if (envelope && envelope.transport === undefined && envelope.ok === true) {
+                  entry.status = 'restored'
+                  entry.error = null
+                  newlyRestored += 1
+                  return
+                }
+                entry.status = 'failed'
+                entry.error = toApiError(envelope)
               })
               .catch(function (error) {
-                if (isAbortError(error)) return undefined
-                failed += 1
+                if (token !== undoToken) return undefined
+                if (isAbortError(error)) {
+                  // The user cancelled (or a teardown aborted): the outcome of this one request is
+                  // unknown, and the rest were never attempted. Both stay retryable with a reason.
+                  cancelFrom(i)
+                  return undefined
+                }
+                entry.status = 'failed'
+                entry.error = { transport: 'network' }
                 return undefined
               })
           })
@@ -1448,12 +1517,64 @@
         return chain.then(function () {
           if (undoAbort === controller) undoAbort = null
           if (token !== undoToken) return
-          dialogStore.setState({ undoBusy: false, undoResult: { ok: restored, failed: failed } })
+          // A cancel between two requests leaves the unattempted entries pending: fold them into
+          // the failed set so the retry covers them and the summary never looks complete.
+          for (let i = 0; i < attempt.length; i += 1) {
+            if (attempt[i].status === 'restored') continue
+            if (attempt[i].status === 'failed') continue
+            attempt[i].status = 'failed'
+            attempt[i].error = { code: 'CANCELLED', message: '' }
+          }
+          let restored = 0
+          let failed = 0
+          for (let i = 0; i < work.length; i += 1) {
+            if (work[i].status === 'restored') restored += 1
+            else if (work[i].status === 'failed') failed += 1
+          }
+          dialogStore.setState({ undoBusy: false, undoEntries: work, undoResult: { ok: restored, failed: failed } })
           // The trash list and the session catalog changed; a mounted settings page reloads both, and
           // one follow-up refresh makes a restored sidebar row visible even if the refresh above was
           // already in flight (the same single-flight rule the trash-tab restore follows).
           const refreshPending = notifyMutation()
-          if (restored > 0 && typeof deps.scheduleRestoreRefresh === 'function') deps.scheduleRestoreRefresh(refreshPending)
+          if (newlyRestored > 0 && typeof deps.scheduleRestoreRefresh === 'function') deps.scheduleRestoreRefresh(refreshPending)
+        })
+      }
+
+      /**
+       * Ask a running restore walk to stop (0.6.5). The request on the wire is aborted; the walk
+       * records its completed restores and marks the current/remaining entries as cancelled with a
+       * reason, so "retry failed" can finish them without repeating a success.
+       */
+      function cancelUndo() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done' || state.undoBusy !== true) return
+        if (undoAbort === null) return
+        undoCancelToken = undoToken
+        try { undoAbort.abort() } catch (error) { /* abort is best effort */ }
+      }
+
+      /**
+       * Re-review only the delete failures that never moved (0.6.5): a fresh plan over their exact
+       * ids, preserving the user's mode but never reusing the consumed plan. Defaults narrow the
+       * scope to the named rows (`includeSessions`/`includeDescendants` false), so a workspace
+       * failure cannot sweep its Session history and a Session failure cannot expand its family.
+       */
+      function reviewFailedItems() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done' || state.undoBusy === true) return
+        const journal = restoreJournalOf(state)
+        const targets = []
+        for (let i = 0; i < journal.failedItems.length; i += 1) {
+          const item = journal.failedItems[i]
+          if (!item || typeof item.id !== 'string' || item.id === '') continue
+          targets.push({ kind: item.kind, id: item.id })
+        }
+        if (targets.length === 0) return
+        openDialog(targets, {
+          surface: state.surface,
+          mode: state.mode === 'permanent' ? 'permanent' : 'trash',
+          includeSessions: false,
+          includeDescendants: false,
         })
       }
 
@@ -1514,6 +1635,9 @@
             failed: clear.done.failed + counts.failed,
           },
           batches: clear.batches + 1,
+          // Fold this batch into the running journal: every batch result is merged by entry id, so
+          // the final undo covers the whole clear without losing or duplicating a moved log (0.6.5).
+          restore: mergeRestoreJournal(clear.restore, result),
         })
         notifyMutation()
         // 0.6.3 E: a stop request takes effect between batches, never mid-batch. The remainder is
@@ -1568,6 +1692,7 @@
           result: null,
           undoBusy: false,
           undoResult: null,
+          undoEntries: [],
           clear: Object.assign({}, clear, { stop: stopCode === null ? null : { code: stopCode, remaining: remaining } }),
         })
         const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
@@ -1851,9 +1976,10 @@
         openTarget: openTarget,
         trimToPlanLimit: trimToPlanLimit,
         undoLastDelete: undoLastDelete,
+        cancelUndo: cancelUndo,
+        reviewFailedItems: reviewFailedItems,
         pauseDoneDismiss: pauseDoneDismiss,
         resumeDoneDismiss: resumeDoneDismiss,
         requestClearStop: requestClearStop,
       }
     }
-

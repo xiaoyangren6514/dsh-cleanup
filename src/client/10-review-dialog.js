@@ -31,6 +31,9 @@
 
       const phase = state.phase
       const busy = phase === 'deleting' || phase === 'deferring'
+      // 0.6.5: a restore walk is a second busy state of the done view; it blocks dismissal and Done
+      // while offering its own cancel control.
+      const restoring = state.undoBusy === true
       // Both copies subscribe to one dialog store; only the copy that owns the current surface
       // may take the scroll lock, or the two would interleave their save/restore of
       // <html>.style.overflow and leave the page locked after the dialog closes.
@@ -139,7 +142,7 @@
             event.preventDefault()
             event.stopPropagation()
             if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
-            if (busy) return
+            if (busy || restoring) return
             api.dismissDialog()
             return
           }
@@ -147,7 +150,7 @@
         }
         document.addEventListener('keydown', handleKeyDown, true)
         return function () { document.removeEventListener('keydown', handleKeyDown, true) }
-      }, [api, phase, busy])
+      }, [api, phase, busy, restoring])
 
       if (!api) return null
       if (phase === 'idle') return null
@@ -165,22 +168,27 @@
       // useful action and is offered instead.
       const canDefer = deferrability.canDefer && (state.clear === null || state.clear.deletable === 0)
       const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false
-      const canDismiss = busy === false
+      const canDismiss = busy === false && restoring === false
       // 0.6.3 result controls (SPEC §9 "done"): the dialog can open the Trash tab only when its
       // host page passed a tab switcher (the settings surface does; the shell.overlay copy has no
-      // page store), and it offers undo only when every trashed item reported a trash `entryId`.
+      // page store). DSH exposes no public API for a plugin to open the Settings panel or select a
+      // section, so the overlay keeps the panel's own Trash entry and the actionable undo instead of
+      // a control that could only dead-end.
       const onOpenTrash = typeof props.onOpenTrash === 'function' ? props.onOpenTrash : null
-      const resultTotals = state.result && state.result.totals && typeof state.result.totals === 'object'
-        ? state.result.totals
-        : {}
-      const trashedCount = typeof resultTotals.trashed === 'number' ? resultTotals.trashed : 0
-      const deletedCount = typeof resultTotals.deleted === 'number' ? resultTotals.deleted : 0
-      const failedResultCount = typeof resultTotals.failed === 'number' ? resultTotals.failed : 0
-      const undoEntryIds = phase === 'done' ? trashedEntryIds(state.result) : []
-      const canUndoDelete = phase === 'done' && state.clear === null
-        && trashedCount > 0 && deletedCount === 0 && failedResultCount === 0
-        && undoEntryIds.length === trashedCount
-      const canOpenTrash = phase === 'done' && onOpenTrash !== null && trashedCount > 0
+      // 0.6.5: undo is driven by the restore journal, not by an all-or-nothing result total. A
+      // partially failed result restores only the entries the result proves are in the trash; a
+      // clear folds its batches into the same journal. A retry sends only the failed entries.
+      const journal = phase === 'done' ? restoreJournalOf(state) : emptyRestoreJournal()
+      const undoRetryCount = state.undoResult !== null && typeof state.undoResult.failed === 'number'
+        ? state.undoResult.failed
+        : 0
+      const canUndoFirst = state.undoResult === null && journal.entries.length > 0
+      const canRetryUndo = state.undoResult !== null && undoRetryCount > 0
+      const showUndo = phase === 'done' && (canUndoFirst || canRetryUndo || restoring)
+      // The settings copy always offers its own Trash tab once a result settled, so a successful or
+      // partial result never dead-ends; the overlay has no page store to switch.
+      const canOpenTrash = phase === 'done' && onOpenTrash !== null && restoring === false
+      const canReviewFailed = phase === 'done' && restoring === false && journal.failedItems.length > 0
       // A workspace clear has its own batch trimming; the self-rescue control is for ordinary
       // reviews, where the failed view otherwise offers no way to narrow the selection.
       const canTrimToLimit = phase === 'failed' && state.clear === null
@@ -289,14 +297,34 @@
           h('button', { key: 'defer', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-accent', disabled: true }, t('dialog.defer.action')),
         ]
       } else if (phase === 'done') {
-        const undoButton = canUndoDelete
+        const undoButton = showUndo
           ? h('button', {
             key: 'undo',
             type: 'button',
             className: 'dsh-cleanup-btn',
-            disabled: state.undoBusy === true || state.undoResult !== null,
+            disabled: restoring,
             onClick: api.undoLastDelete,
-          }, state.undoBusy === true ? t('dialog.undo.busy') : t('action.undoDelete'))
+          }, restoring
+            ? t(state.undoResult === null ? 'dialog.undo.busy' : 'dialog.undo.busyRetry')
+            : (state.undoResult === null
+              ? t('action.undoDelete')
+              : plural(t, 'action.retryFailedRestore', undoRetryCount)))
+          : null
+        const cancelUndoButton = restoring
+          ? h('button', {
+            key: 'cancel-undo',
+            type: 'button',
+            className: 'dsh-cleanup-btn',
+            onClick: api.cancelUndo,
+          }, t('action.cancelUndo'))
+          : null
+        const reviewFailedButton = canReviewFailed
+          ? h('button', {
+            key: 'review-failed',
+            type: 'button',
+            className: 'dsh-cleanup-btn',
+            onClick: api.reviewFailedItems,
+          }, plural(t, 'action.reviewFailedItems', journal.failedItems.length))
           : null
         const openTrashButton = canOpenTrash
           ? h('button', {
@@ -311,12 +339,15 @@
           : null
         footer = [
           undoButton,
+          cancelUndoButton,
+          reviewFailedButton,
           openTrashButton,
           h('button', {
             key: 'done',
             ref: doneRef,
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-accent',
+            disabled: restoring,
             onClick: api.closeDialog,
           }, t('action.done')),
         ].filter(function (button) { return button !== null })
@@ -413,7 +444,7 @@
           onMouseLeave: api.resumeDoneDismiss,
           onFocusCapture: api.pauseDoneDismiss,
           onBlurCapture: api.resumeDoneDismiss,
-        }, state.undoResult !== null ? renderUndoBody(t, state, describedById) : renderDoneBody(t, state, describedById)))
+        }, state.undoResult !== null ? renderUndoBody(t, state, describedById, catalog) : renderDoneBody(t, state, describedById, catalog)))
       }
       if (phase === 'deferred') bodyChildren.push(h('div', { key: 'deferred' }, renderDeferredBody(t, state, describedById)))
       if (phase === 'failed') bodyChildren.push(h('div', { key: 'failed' }, renderFailedBody(t, state)))
@@ -476,4 +507,3 @@
         ),
       )
     }
-

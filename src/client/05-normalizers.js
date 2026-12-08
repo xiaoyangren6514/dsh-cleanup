@@ -677,22 +677,151 @@
     }
 
     /**
-     * Trash entry ids a delete result reported for its trashed items (SPEC §4.4, 0.6.3). An item
-     * without a usable `entryId` means the result cannot be undone from the dialog, so the whole
-     * set is rejected instead of restoring only part of it.
-     * @param {object | null} result - delete result from `api/cleanup.delete`.
-     * @returns {string[]} one id per trashed item, or `[]` when any of them lacks one.
+     * One delete result folded into the dialog's restore journal (0.6.5).
+     *
+     * A trash `entryId` is the only id `cleanup.trash.restore` accepts, and the result carries one
+     * for every item that really reached the trash: a `trashed` item always, and a `failed` item
+     * whose payload moved before its registration write failed. `moved` also counts a moved payload
+     * that reports no id (a half-written entry), so the UI can say what it cannot restore instead of
+     * implying that every moved item came back.
+     *
+     * `entries` is capped so one result cannot make a "one click" undo unbounded; `moved`,
+     * `unaddressable` and the entry count are kept exact, so `restoreJournalRemainder` reports the
+     * items this journal does not cover rather than claiming a full restore.
      */
-    function trashedEntryIds(result) {
+    const RESTORE_ENTRY_IDS_MAX = 512
+    const RESTORE_FAILED_TARGETS_MAX = 512
+    const DONE_FAILED_ITEMS_MAX = 4
+    const UNDO_FAILED_ITEMS_MAX = 6
+
+    /** The empty merge target; every field is present so a snapshot is always readable. */
+    function emptyRestoreJournal() {
+      return { entries: [], moved: 0, unaddressable: 0, failedItems: [], failedTotal: 0 }
+    }
+
+    /** The dialog target kind for one delete-result item kind. */
+    function resultTargetKind(kind) {
+      if (kind === 'workspace-dir' || kind === 'workspace') return 'workspace'
+      if (kind === 'session') return 'session'
+      return null
+    }
+
+    /**
+     * Fold one batch's delete result into the review's restore journal. The running journal is
+     * keyed by trash entry id so a clear's batches merge without duplicates; unmoved failures are
+     * keyed by target, so the "review failed items" plan names each one once.
+     * @param {object | null} previous - journal so far (`emptyRestoreJournal()` for the first one).
+     * @param {object | null} result - one delete result from `api/cleanup.delete`.
+     * @returns {object} the merged journal.
+     */
+    function mergeRestoreJournal(previous, result) {
+      const base = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}
+      const entries = Array.isArray(base.entries) ? base.entries.slice() : []
+      const seenEntryIds = Object.create(null)
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]
+        if (entry && typeof entry.entryId === 'string' && entry.entryId !== '') seenEntryIds[entry.entryId] = true
+      }
+      const failedItems = Array.isArray(base.failedItems) ? base.failedItems.slice() : []
+      const seenFailed = Object.create(null)
+      for (let i = 0; i < failedItems.length; i += 1) {
+        const item = failedItems[i]
+        if (item && typeof item.kind === 'string' && typeof item.id === 'string') seenFailed[item.kind + ':' + item.id] = true
+      }
+      let moved = boundedCount(base.moved, 0)
+      let unaddressable = boundedCount(base.unaddressable, 0)
+      let failedTotal = boundedCount(base.failedTotal, 0)
+      const batchEntries = Object.create(null)
+      const batchFailed = Object.create(null)
       const items = result && Array.isArray(result.items) ? result.items : []
-      const ids = []
+
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i]
-        if (!item || item.status !== 'trashed') continue
-        if (typeof item.entryId !== 'string' || item.entryId === '') return []
-        ids.push(item.entryId)
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+        const status = typeof item.status === 'string' ? item.status : ''
+        const entryId = typeof item.entryId === 'string' ? item.entryId : ''
+        const movedTo = typeof item.movedTo === 'string' && item.movedTo !== '' ? item.movedTo : ''
+        const failed = item.error && typeof item.error === 'object' ? item.error : {}
+        // `trashed` is proof by itself; a failed item only proves a move when it names the entry or
+        // the place the payload went. Anything else never reached the trash and stays a failure.
+        const movedItem = status === 'trashed' || (status === 'failed' && (entryId !== '' || movedTo !== ''))
+        if (movedItem) {
+          const moveKey = entryId !== '' ? 'entry:' + entryId : 'item:' + String(item.kind) + ':' + String(item.id)
+          if (batchEntries[moveKey] !== true) {
+            batchEntries[moveKey] = true
+            moved += 1
+            if (entryId === '') {
+              unaddressable += 1
+            } else if (seenEntryIds[entryId] !== true) {
+              seenEntryIds[entryId] = true
+              if (entries.length < RESTORE_ENTRY_IDS_MAX) {
+                entries.push({
+                  entryId: entryId,
+                  kind: resultTargetKind(item.kind),
+                  id: typeof item.id === 'string' ? item.id : '',
+                  title: typeof item.title === 'string' && item.title !== '' ? item.title : null,
+                })
+              }
+            }
+          }
+          continue
+        }
+        if (status !== 'failed') continue
+        // Nothing moved: this is the one case where re-planning the exact target is safe.
+        const kind = resultTargetKind(item.kind)
+        if (kind === null) continue
+        const id = typeof item.id === 'string' ? item.id : ''
+        if (id === '') continue
+        const key = kind + ':' + id
+        if (batchFailed[key] === true) continue
+        batchFailed[key] = true
+        if (seenFailed[key] !== true) {
+          seenFailed[key] = true
+          failedTotal += 1
+          if (failedItems.length < RESTORE_FAILED_TARGETS_MAX) {
+            failedItems.push({
+              kind: kind,
+              id: id,
+              title: typeof item.title === 'string' && item.title !== '' ? item.title : null,
+              code: typeof failed.code === 'string' && failed.code !== '' ? failed.code : null,
+              message: typeof failed.message === 'string' ? failed.message : '',
+            })
+          }
+        }
       }
-      return ids
+      return {
+        entries: entries,
+        moved: moved,
+        unaddressable: unaddressable,
+        failedItems: failedItems,
+        failedTotal: failedTotal,
+      }
+    }
+
+    /** A journal from one one-shot delete result (ordinary review). */
+    function resultRestoreJournal(result) {
+      return mergeRestoreJournal(emptyRestoreJournal(), result)
+    }
+
+    /**
+     * The journal behind the current done view: a workspace clear folds its batches into
+     * `clear.restore`, an ordinary review derives it from the single result. Falls back to the empty
+     * journal for an older/partial snapshot instead of offering an undo with nothing to restore.
+     */
+    function restoreJournalOf(state) {
+      if (state && state.clear && typeof state.clear === 'object' && state.clear.restore && typeof state.clear.restore === 'object') {
+        return state.clear.restore
+      }
+      return resultRestoreJournal(state && state.result)
+    }
+
+    /** Moved items this journal's bounded entry list does not cover (must not read as restored). */
+    function restoreJournalRemainder(journal) {
+      const source = journal && typeof journal === 'object' ? journal : {}
+      const moved = boundedCount(source.moved, 0)
+      const unaddressable = boundedCount(source.unaddressable, 0)
+      const entries = Array.isArray(source.entries) ? source.entries.length : 0
+      return Math.max(0, moved - unaddressable - entries)
     }
 
     // ------------------------------------------------------- settings helpers

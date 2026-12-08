@@ -199,6 +199,10 @@
         openTarget: dialog.openTarget,
         trimToPlanLimit: dialog.trimToPlanLimit,
         undoLastDelete: dialog.undoLastDelete,
+        // 0.6.5: cancel a running restore walk, and re-review only the delete failures that never
+        // moved (a fresh plan over their exact ids, never a replay of the consumed plan).
+        cancelUndo: dialog.cancelUndo,
+        reviewFailedItems: dialog.reviewFailedItems,
         pauseDoneDismiss: dialog.pauseDoneDismiss,
         resumeDoneDismiss: dialog.resumeDoneDismiss,
         requestClearStop: dialog.requestClearStop,
@@ -293,6 +297,9 @@
         // what the undo actually restored (SPEC §9 "done").
         undoBusy: false,
         undoResult: null,
+        // 0.6.5: per-entry restore outcome (status + failure reason). Kept beside `undoResult` so a
+        // retry re-sends only the failed entries and never repeats a successful restore.
+        undoEntries: [],
       }
     }
 
