@@ -226,6 +226,7 @@
       return {
         candidates: rows,
         total: boundedCount(payload && payload.total, 0),
+        totalComplete: payload?.totalComplete !== false,
         // `truncated` stays supported for older Hosts; 0.6.5 also sends the next page offset.
         offset: optionalCount(payload && payload.offset),
         nextOffset: optionalCount(payload && payload.nextOffset),

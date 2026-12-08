@@ -175,7 +175,7 @@ Request: `{}`.
   }],
   "sessions": [{
     "id": "session-…",
-    "workspaceId": "ws-…",         // registry membership, null when ungrouped
+    "workspaceId": "ws-…",         // explicit membership or an inherited subagent workspace
     "cwd": "/abs/dir",             // header.cwd, null when absent
     "createdAt": 1730000000000,    // header.createdAt (epoch ms)
     "eventCount": 42,              // snapshot.eventCount when present
@@ -212,6 +212,8 @@ Request: `{}`.
 
 `workspaces` comes from `ctx.workspaceRegistry.list()`; `sessions` from
 `ctx.sessionPersistence.list()`. The response must be pure JSON (no `undefined`, no `Date`).
+A subagent with no explicit registry membership inherits the nearest explicit workspace in its
+known parent chain. Shared-storage rows carry `sharedStorage: true` and have no per-log size.
 
 `audit.healthy` / `writeFailures` / `lastError` / `lastRotationError` are the running log's write
 health: auditing never blocks a deletion (§5.9), so this is how the UI can tell the user their audit
@@ -539,7 +541,7 @@ overwriting the entry would desynchronize the Host that is already executing it.
     "archived": "all",           // "all" | "only" | "exclude"
     "excludePinned": false,
     "minBytes": 0,               // keep sessions whose snapshot size is >= this; an unknown size never matches a positive bound
-    "workspaceId": "ws-…",       // exact registry membership id
+    "workspaceId": "ws-…",       // explicit or inherited workspace membership id
     "origin": "all",             // "all" | "root" | "subagent"
     "requireDeletable": false    // keep only sessions with no blockers
   },
@@ -549,7 +551,7 @@ overwriting the entry would desynchronize the Host that is already executing it.
 ```
 
 → `{ ok: true, candidates: [ { id, workspaceId, cwd, createdAt, sizeBytes, origin, live, running,
-archived, pinned, deletable, blockerCodes, bytesSource, activityAt, activitySource } ], total,
+archived, pinned, deletable, blockerCodes, bytesSource, activityAt, activitySource } ], total, totalComplete,
 offset, nextOffset, truncated, totals: { count, bytes, bytesComplete, unknownSizeCount },
 filters: { …normalized… }, sort, activity? }`.
 
@@ -564,6 +566,8 @@ matches before pagination. `nextOffset` is null when the page reaches the end. `
 known `sizeBytes` across all matches. When `bytesComplete` is false it is a lower bound. The optional
 inactivity filter checks the mtime of recognized JSONL logs only. `activity` reports the known and
 unknown counts and whether the scan budget ran out. Sessions with unknown activity do not match.
+Each page scans the current snapshot. When the scan runs out of budget, `totalComplete: false`
+indicates a lower bound. `truncated` reports whether another page of the currently known matches exists.
 Out-of-range values return `BAD_REQUEST` with `details.field`.
 
 ### 4.8 Settings
@@ -611,7 +615,7 @@ a non-array, a non-string element, or more than 200 ids answers `BAD_REQUEST`.
       "outputTokens": 50,
       "totalTokens": 1050,              // miss + read + output
       "requestCount": 3,                // distinct model requests counted
-      "complete": true,                 // false when some request carried no message id
+      "complete": true,                 // false when a model reply lacked usable accounting or a message id
       "note": null,                     // English reason when `complete` is false
       "inheritedEvents": 0,             // leading forked events skipped (§5.11)
       "duplicateRequests": 0            // repeated message ids counted once
@@ -656,8 +660,9 @@ The Host resolves the directory itself and never accepts a path from the caller:
   decide *deletion*, not opening, so a registered workspace is opened even when deleting it would be
   refused.
 - `trash` — one trash entry directory from §5.7; an unknown entry answers `TRASH_ENTRY_UNKNOWN`.
-- `cache` — the Host's projection-cache directory `<DSH_HOME>/storages/session_projcache`; a missing
-  directory answers `IO_ERROR`.
+- `cache` — the `session_projcache` directory underneath the active JSON storage entry's evaluated
+  root. On a Host without a readable evaluated root, use `<DSH_HOME>/storages/session_projcache`.
+  A missing directory answers `IO_ERROR`.
 
 `OPEN_UNAVAILABLE` answers when the platform has no opener (any `process.platform` outside
 `darwin`/`win32`/`linux`), `OPEN_FAILED` when the opener cannot be started. The call is
@@ -742,9 +747,11 @@ except `node:path`/`node:fs` reads that have no reason to be faked.
   holds that Session's write handle, so deleting its files under a live Agent would corrupt the
   log. The message must say what to do: open the session list in another page / restart the app,
   or stop using that session, then retry. The UI will surface this verbatim (translated by code).
-- A session whose stored snapshot has no `location` (never materialized) has no directory:
-  deleting it means dropping it from the registry sets only; report it as `deleted` with
-  `bytes: 0` and no filesystem work.
+- A stored snapshot with persistence metadata and no `location` has no independent log directory.
+  Explicit deletion reports `SESSION_NOT_DELETABLE`. Workspaces leave those logs untouched and report
+  surviving sessions together. Admission reclassifies the storage snapshot before any mutation.
+- A pending snapshot without a log location or persistence metadata has no directory. Its plan
+  removes the registry sets and reports `deleted` with `bytes: 0`.
 
 A live Agent's **effective** working directory (`ctx.workingDirectory.get(session)`) counts as
 "using the directory" for §5.3: a `working_directory` change can move a session into a folder without
@@ -758,13 +765,11 @@ single-writer claim is the cross-process authority (a claim held elsewhere raise
 `SessionAlreadyOwnedError`, matched by name or message as "already owned").
 
 - The **plan** probes explicit session targets and reports a `SESSION_LIVE` blocker for a held claim.
-  A **workspace** target additionally probes the first 32 stored sessions whose `cwd` lies inside the
-  directory (in plan order): another Host writing one of them means the directory is in use, so the
-  plan reports `WORKSPACE_HAS_LIVE_SESSIONS` up front instead of failing mid-execution. Swept-in
-  session *items* are otherwise not probed during planning (that would be O(sessions × project
-  directories)); the workspace probe is bounded and runs once per reviewed directory.
+  A **workspace** target additionally probes all stored sessions whose `cwd` lies inside the
+  directory, checking cancellation and the time budget between probes. A held claim reports
+  `WORKSPACE_HAS_LIVE_SESSIONS`. Unverified scope after the budget expires is an `IO_ERROR` blocker.
 - **Execution** probes every session item immediately before that item's mutation, after the plan's
-  admission, and re-probes the workspace item's recorded inside set (first 32) immediately before the
+  admission, and re-probes the workspace item's recorded inside set immediately before the
   directory is touched. A held claim fails that item alone with `SESSION_LIVE` (session item) or
   `WORKSPACE_HAS_LIVE_SESSIONS` (workspace item); nothing is mutated for it.
 - The **deferred start-up run** probes the whole planned set once, before executing (§5.8).
@@ -798,7 +803,7 @@ Re-run at plan time and again at admission:
   live session is using this folder").
 - Any stored session whose `cwd` lies inside the directory and whose persistence write claim is held
   by **another Host process** → the same `WORKSPACE_HAS_LIVE_SESSIONS` blocker at plan time and again
-  at admission/pre-mutation (bounded to the first 32 such sessions per pass). The inventory overview
+  at admission and just before mutation. The inventory overview
   deliberately does not run this probe: it is the destructive boundary, not the overview, that must
   prove the directory is idle.
 - The target must not be one of `lib/paths.js#protectedRoots()` — the file-system root, the home
@@ -1027,8 +1032,10 @@ using a short-lived observation without projections. Legacy Hosts use `sessionQu
 Both read through the Host persistence stack. The underlying observation provides
 `{ session, inheritedEventCount, events }`; `session` is the header, `events` the raw event array.
 
-- **Only model answers count.** Walk the events and keep `type === 'assistant/message'` with a
-  `data.usage` object. Every other event type contributes nothing.
+- **Only model answers count.** Each distinct `assistant/message` contributes one request. A
+  missing or unusable `data.usage` contributes no invented tokens and marks the row incomplete.
+  The fold keeps tokens from any usable replies. No replies and explicit zero usage remain measured
+  zero. Optional cache counters may be absent.
 - **A fork never re-counts its ancestor.** The first `inheritedEventCount` events are the ancestor's
   copied prefix (the loader reports that count next to the header); start folding after them. A log whose inherited
   count covers the whole array reports zero usage — the Session made no request of its own yet.
@@ -1077,6 +1084,11 @@ are written from the registry snapshot taken immediately before the sets are dro
 for the matching kind. A v1 entry (0.6.2 and earlier) stays listable, restorable and purgeable: this
 build reads versions 1 and 2, writes 2, and never rewrites an existing entry's metadata (a 0.6.2 Host
 reading a v2 entry treats it as unreadable — downgrades should restore v2 entries first).
+
+The optional `bytesTruncated` flag records a lower bound when a complete directory walk was
+unavailable. For a session whose review used the main log size, a bounded walk measures the whole
+directory before it is moved. Historical trash metadata retains the byte estimate recorded at the
+time. Recorded sizes use logical file lengths.
 
 An entry is **prepared before the payload moves**: allocate the directory, write the ownership
 marker, write `meta.json`, and only then `rename` the payload in. A failure while preparing discards

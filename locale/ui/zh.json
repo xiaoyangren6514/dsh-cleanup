@@ -281,6 +281,7 @@
   "sessions.sort.largestHint": "按已知大小排序，未知大小排在最后。",
   "measure.logSnapshot": "会话日志文件大小",
   "measure.sharedStorage": "无独立日志大小",
+  "sessions.wizard.partialSummary": "至少匹配 {count} 个会话 · {size}",
   "sessions.usage.partial": "用量不完整",
   "sessions.filter.label": "归档状态",
   "sessions.filter.all": "全部会话",

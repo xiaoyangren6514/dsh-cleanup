@@ -6489,7 +6489,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
   test('2,001 stored sessions keep an exact total and paginate past the inventory list cap', async () => {
     const sessions = Array.from({ length: 2001 }, (_, index) => ({
       id: `q${String(index).padStart(4, '0')}`,
-      unborn: true,
+      materialize: false,
       createdAt: 1000 + index,
       sizeBytes: 1,
     }))

@@ -593,6 +593,7 @@
               // Older Hosts echo neither offset nor nextOffset; keep the requested page number.
               offset: normalized.offset === null ? requestedOffset : normalized.offset,
               nextOffset: normalized.nextOffset,
+              totalComplete: normalized.totalComplete,
               truncated: normalized.truncated,
               totals: normalized.totals,
               activity: normalized.activity,

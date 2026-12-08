@@ -448,6 +448,7 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
       'measure.logSnapshot': '会话日志文件大小',
       'measure.sharedStorage': '无独立日志大小',
+      'sessions.wizard.partialSummary': '至少匹配 {count} 个会话 · {size}',
       'sessions.usage.partial': '用量不完整',
       'sessions.filter.label': '归档状态',
       'sessions.filter.all': '全部会话',
@@ -1064,6 +1065,7 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
       'measure.logSnapshot': 'Session log file size',
       'measure.sharedStorage': 'No individual log size',
+      'sessions.wizard.partialSummary': 'At least {count} matching sessions · {size}',
       'sessions.usage.partial': 'Partial usage',
       'sessions.filter.label': 'Archive status',
       'sessions.filter.all': 'All sessions',
@@ -1983,6 +1985,7 @@ window.__ModuleLoader__.load({
       return {
         candidates: rows,
         total: boundedCount(payload && payload.total, 0),
+        totalComplete: payload?.totalComplete !== false,
         // `truncated` stays supported for older Hosts; 0.6.5 also sends the next page offset.
         offset: optionalCount(payload && payload.offset),
         nextOffset: optionalCount(payload && payload.nextOffset),
@@ -5555,6 +5558,7 @@ window.__ModuleLoader__.load({
       const unknownSizeCount = typeof totals.unknownSizeCount === 'number' && totals.unknownSizeCount > 0 ? totals.unknownSizeCount : 0
       const bytesComplete = totals.bytesComplete !== false
       const activity = preview.activity && typeof preview.activity === 'object' ? preview.activity : null
+      const incompleteMatches = preview.totalComplete === false || activity?.truncated === true
       const activityFilterOn = (preview.filters && typeof preview.filters === 'object' && Number(preview.filters.inactiveForDays) > 0) ||
         Number(filters.inactiveForDays) > 0
       // An older Host has no offset/nextOffset, so a truncated reply is still a real cut; a 0.6.5
@@ -5637,14 +5641,15 @@ window.__ModuleLoader__.load({
       if (preview.status === 'idle') statusChildren.push(t('sessions.wizard.idle'))
       else if (preview.status === 'loading') statusChildren.push(t('sessions.wizard.loading'))
       else if (preview.status === 'error') statusChildren.push(t('sessions.wizard.error'))
+      else if (incompleteMatches) statusChildren.push(t('sessions.wizard.activityTruncated'))
       else if (readyEmpty) statusChildren.push(t('sessions.wizard.empty'))
       else statusChildren.push(plural(t, 'sessions.wizard.announce', total, { size: formatBytes(totals.bytes) }))
 
-      const resultHeader = preview.status === 'ready' && readyEmpty !== true
+      const resultHeader = preview.status === 'ready' && (readyEmpty !== true || activity?.unknown > 0 || incompleteMatches)
         ? h('div', { className: 'dsh-cleanup-wizard-result-head' },
-          h('span', { className: 'dsh-cleanup-wizard-summary' }, plural(t, 'sessions.wizard.summary', total, {
-            size: formatBytes(totals.bytes),
-          })),
+          h('span', { className: 'dsh-cleanup-wizard-summary' }, incompleteMatches
+            ? t('sessions.wizard.partialSummary', { count: formatNumber(total), size: '≥ ' + formatBytes(totals.bytes) })
+            : plural(t, 'sessions.wizard.summary', total, { size: formatBytes(totals.bytes) })),
           truncatedWithoutPager
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.truncated', { limit: formatNumber(WIZARD_PREVIEW_LIMIT) }))
             : null,
@@ -5657,7 +5662,7 @@ window.__ModuleLoader__.load({
           activityFilterOn && activity && activity.unknown > 0
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, plural(t, 'sessions.wizard.activityUnknown', activity.unknown))
             : null,
-          activityFilterOn && activity && activity.truncated === true
+           activityFilterOn && incompleteMatches
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.activityTruncated'))
             : null,
         )
@@ -10867,6 +10872,7 @@ window.__ModuleLoader__.load({
               // Older Hosts echo neither offset nor nextOffset; keep the requested page number.
               offset: normalized.offset === null ? requestedOffset : normalized.offset,
               nextOffset: normalized.nextOffset,
+              totalComplete: normalized.totalComplete,
               truncated: normalized.truncated,
               totals: normalized.totals,
               activity: normalized.activity,

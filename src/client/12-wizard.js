@@ -39,6 +39,7 @@
       const unknownSizeCount = typeof totals.unknownSizeCount === 'number' && totals.unknownSizeCount > 0 ? totals.unknownSizeCount : 0
       const bytesComplete = totals.bytesComplete !== false
       const activity = preview.activity && typeof preview.activity === 'object' ? preview.activity : null
+      const incompleteMatches = preview.totalComplete === false || activity?.truncated === true
       const activityFilterOn = (preview.filters && typeof preview.filters === 'object' && Number(preview.filters.inactiveForDays) > 0) ||
         Number(filters.inactiveForDays) > 0
       // An older Host has no offset/nextOffset, so a truncated reply is still a real cut; a 0.6.5
@@ -121,14 +122,15 @@
       if (preview.status === 'idle') statusChildren.push(t('sessions.wizard.idle'))
       else if (preview.status === 'loading') statusChildren.push(t('sessions.wizard.loading'))
       else if (preview.status === 'error') statusChildren.push(t('sessions.wizard.error'))
+      else if (incompleteMatches) statusChildren.push(t('sessions.wizard.activityTruncated'))
       else if (readyEmpty) statusChildren.push(t('sessions.wizard.empty'))
       else statusChildren.push(plural(t, 'sessions.wizard.announce', total, { size: formatBytes(totals.bytes) }))
 
-      const resultHeader = preview.status === 'ready' && readyEmpty !== true
+      const resultHeader = preview.status === 'ready' && (readyEmpty !== true || activity?.unknown > 0 || incompleteMatches)
         ? h('div', { className: 'dsh-cleanup-wizard-result-head' },
-          h('span', { className: 'dsh-cleanup-wizard-summary' }, plural(t, 'sessions.wizard.summary', total, {
-            size: formatBytes(totals.bytes),
-          })),
+          h('span', { className: 'dsh-cleanup-wizard-summary' }, incompleteMatches
+            ? t('sessions.wizard.partialSummary', { count: formatNumber(total), size: '≥ ' + formatBytes(totals.bytes) })
+            : plural(t, 'sessions.wizard.summary', total, { size: formatBytes(totals.bytes) })),
           truncatedWithoutPager
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.truncated', { limit: formatNumber(WIZARD_PREVIEW_LIMIT) }))
             : null,
@@ -141,7 +143,7 @@
           activityFilterOn && activity && activity.unknown > 0
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, plural(t, 'sessions.wizard.activityUnknown', activity.unknown))
             : null,
-          activityFilterOn && activity && activity.truncated === true
+           activityFilterOn && incompleteMatches
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.activityTruncated'))
             : null,
         )
