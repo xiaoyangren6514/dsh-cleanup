@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
 let deps = null
+let depsError = null
 try {
   const { JSDOM } = await import('jsdom')
   // react-dom samples `canUseDOM` (and input-event support) when it is first imported, so a DOM must
@@ -26,6 +27,18 @@ try {
   deps = { JSDOM, React: React.default ?? React, createRoot: ReactDOMClient.createRoot, act: (React.act ?? testUtils.act) }
 } catch (error) {
   deps = null
+  depsError = error
+}
+// CI installs the devDependencies with `npm ci`, so a DOM that cannot boot is a broken pipeline, not
+// an offline machine. Fail the file instead of reporting three harmless skips; the error carries the
+// import failure so the CI log names the missing/broken package. Local runs without devDependencies
+// still skip with a reason.
+const requireDom = process.env.DSH_CLEANUP_REQUIRE_DOM === '1'
+  || process.env.CI === 'true'
+  || process.env.CI === '1'
+if (deps === null && requireDom) {
+  const detail = depsError instanceof Error ? (depsError.stack ?? depsError.message) : String(depsError)
+  throw new Error('dsh-cleanup: the DOM test dependencies (jsdom/react/react-dom) failed to start, but this run requires the DOM tests. Run `npm ci --ignore-scripts` and re-run.\n' + detail)
 }
 const skip = deps === null ? 'jsdom/react/react-dom devDependencies are not installed' : false
 

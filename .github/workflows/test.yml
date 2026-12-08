@@ -7,9 +7,14 @@ on:
 permissions:
   contents: read
 
+env:
+  # `npm ci` installs jsdom/react/react-dom on every job. If they cannot boot there, the DOM tests
+  # must fail with the import error instead of reporting three harmless skips (see test/dom.test.mjs).
+  DSH_CLEANUP_REQUIRE_DOM: '1'
+
 jobs:
-  test:
-    name: Node ${{ matrix.node }}
+  linux:
+    name: Ubuntu / Node ${{ matrix.node }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -23,6 +28,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install devDependencies
+        # The package has no runtime dependencies; the devDependencies are jsdom + React for the DOM
+        # tests. `--ignore-scripts` keeps installation free of package lifecycle scripts.
+        run: npm ci --ignore-scripts --no-audit --no-fund
 
       - name: Syntax-check every JavaScript file
         run: |
@@ -30,15 +41,78 @@ jobs:
             node --check "$file"
           done
 
-      - name: Unit tests
+      - name: Unit tests (includes the isolated package-install smoke)
         # `npm test` runs scripts/run-tests.mjs, which expands the test glob itself so the same
         # command works on Node 20 and 22 without relying on the shell or the test runner's globbing.
+        # test/package.test.mjs also packs the tarball, checks the files allowlist in both
+        # directions, installs it with --ignore-scripts --offline into an isolated directory and
+        # boots the installed entry, patch file and locale resources.
         run: npm test
 
       - name: Contract check
         run: npm run check
 
-      - name: Package contents
+      - name: Package allowlist (npm pack)
         # The package ships extra files (SPEC, CHANGELOG, docs, locale mirrors); `npm pack --dry-run`
         # is the only step that proves the manifest actually includes them.
         run: npm pack --dry-run
+
+  macos-native:
+    name: macOS / Node 22 native filesystem
+    runs-on: macos-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install devDependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Full suite on APFS
+        # Every engine/paths test runs against the runner's real volume here: APFS realpath
+        # canonicalization, unprivileged symlinks, and POSIX mode bits that the win32 seam cannot
+        # model. test/native-fs.test.mjs adds the explicit native checks.
+        run: npm test
+
+  windows-native:
+    name: Windows / Node 22 native filesystem
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install devDependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Native filesystem and platform-neutral suites
+        shell: bash
+        # test/engine.test.mjs is the one file not run here: it asserts POSIX mode bits
+        # (0o700/0o600 on trash entries, lock files and ownership markers) and chmod-based denial,
+        # neither of which NTFS provides. This is a measured per-file exclusion, not a blanket skip:
+        # every platform-neutral suite still runs, and test/native-fs.test.mjs proves the
+        # Windows-native behaviour (junctions, drive roots, case-insensitive paths) that the injected
+        # win32 path seam cannot.
+        run: |
+          node --test \
+            test/native-fs.test.mjs \
+            test/paths.test.mjs \
+            test/paths.win32.test.mjs \
+            test/index.test.mjs \
+            test/usage.test.mjs \
+            test/client.test.mjs \
+            test/dom.test.mjs \
+            test/open.test.mjs \
+            test/lock.test.mjs \
+            test/contract.test.mjs \
+            test/package.test.mjs
