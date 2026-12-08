@@ -444,6 +444,7 @@ describe('inventory', () => {
     assert.deepEqual(Object.keys(byId.get('s1')).sort(), [
       'archived',
       'blockerCodes',
+      'bytesSource',
       'createdAt',
       'cwd',
       'deletable',
@@ -574,6 +575,27 @@ describe('inventory', () => {
     assert.equal(row.id, 'weird')
     assert.equal(row.deletable, false)
     assert.deepEqual(row.blockerCodes, ['SESSION_NOT_DELETABLE'])
+  })
+
+  test('marks a persisted backend without an artifact path as blocked with an unknown size', async () => {
+    const world = await makeWorld({
+      sessions: [
+        { id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 7 },
+        { id: 'pending', unborn: true },
+      ],
+    })
+    const response = await world.engine().inventory()
+    const byId = new Map(response.sessions.map((row) => [row.id, row]))
+    const sqlite = byId.get('sqlite')
+    assert.equal(sqlite.deletable, false)
+    assert.deepEqual(sqlite.blockerCodes, ['SESSION_NOT_DELETABLE'])
+    assert.equal(sqlite.sizeBytes, null)
+    assert.equal(sqlite.bytesSource, 'none')
+    // A truly never-materialized JSONL row is not blocked by the same rule.
+    const pending = byId.get('pending')
+    assert.equal(pending.deletable, true)
+    assert.deepEqual(pending.blockerCodes, [])
+    assert.equal(pending.bytesSource, 'none')
   })
 
   test('truncates the session list at 2000 and reports it', async () => {
@@ -749,7 +771,7 @@ describe('measure', () => {
     assert.equal(workspace.dirs, 1)
     assert.ok(workspace.newestMtime > 0)
     assert.equal(workspace.truncated, false)
-    assert.deepEqual(response.sessions.s1, { bytes: 2, files: 1 })
+    assert.deepEqual(response.sessions.s1, { bytes: 2, files: 1, bytesSource: 'walk' })
   })
 
   test('reports a missing workspace with the exact missing shape from SPEC §4.2', async () => {
@@ -765,6 +787,60 @@ describe('measure', () => {
     const response = await engine.measure({ workspaceIds: ['nope'], sessionIds: ['s1', 'nope'] })
     assert.deepEqual(response.workspaces, {})
     assert.deepEqual(response.sessions, { s1: { bytes: 0, files: 0 } })
+  })
+
+  test('a persisted backend without an artifact path is unknown capacity, not an empty session', async () => {
+    const world = await makeWorld({
+      sessions: [
+        { id: 'jsonl' },
+        // SQLite snapshot shape: backend metadata but no location/sizeBytes.
+        { id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 4 },
+        // Truly unmaterialized legacy JSONL keeps the old zeroes.
+        { id: 'pending', unborn: true },
+        // A JSONL location whose artifact is already gone is a missing measurement, not zero bytes.
+        { id: 'gone', materialize: false },
+      ],
+    })
+    const engine = world.engine()
+    const response = await engine.measure({ sessionIds: ['jsonl', 'sqlite', 'pending', 'gone'] })
+    assert.equal(response.ok, true)
+    assertPureJson(response)
+    assert.deepEqual(response.sessions.jsonl, { bytes: 2, files: 1, bytesSource: 'walk' })
+    assert.deepEqual(response.sessions.sqlite, { bytes: null, files: 0, bytesSource: 'none', unknown: true })
+    assert.deepEqual(response.sessions.pending, { bytes: 0, files: 0 })
+    assert.deepEqual(response.sessions.gone, { bytes: 0, files: 0, bytesSource: 'walk', missing: true })
+  })
+
+  test('a session walk that hits the scan budget reports truncated (a size lower bound)', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'abc' }] })
+    await fsp.writeFile(path.join(world.dirOfSession('s1'), 'extra.bin'), '12345')
+    const engine = world.engine({ config: { maxScanEntries: 1 } })
+    const response = await engine.measure({ sessionIds: ['s1'] })
+    assert.equal(response.sessions.s1.truncated, true)
+    assert.equal(response.sessions.s1.bytesSource, 'walk')
+  })
+
+  test('an unreadable subtree makes a measurement a lower bound instead of silently complete', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', files: { 'a.txt': 'abc' } }],
+      sessions: [{ id: 's1', content: 'x' }],
+    })
+    await fsp.mkdir(path.join(world.dirOf('ws1'), 'locked'))
+    const fsOps = {
+      readdir: async (target, ...rest) => {
+        if (path.basename(String(target)) === 'locked') {
+          const error = new Error('permission denied')
+          error.code = 'EACCES'
+          throw error
+        }
+        return nodeFs.readdir(target, ...rest)
+      },
+    }
+    const engine = world.engine({ fsOps })
+    const response = await engine.measure({ workspaceIds: ['ws1'] })
+    assert.equal(response.workspaces.ws1.truncated, true, 'a skipped unreadable subtree is a lower bound')
+    assert.equal(response.workspaces.ws1.bytes, 3, 'the readable file is still counted')
+    assert.equal(response.workspaces.ws1.missing, undefined)
   })
 
   test('does not follow symlinks while measuring', async () => {
@@ -902,6 +978,74 @@ describe('plan: session targets', () => {
     assert.equal(plan.items[0].bytes, 0)
     assert.equal(plan.items[0].files, 0)
     assert.deepEqual(plan.totals, { workspaces: 0, sessions: 1, files: 0, dirs: 0, bytes: 0 })
+  })
+
+  test('a persisted backend without an artifact path is blocked at plan time; execute changes nothing', async () => {
+    const world = await makeWorld({
+      sessions: [
+        { id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 5 },
+        { id: 'pending', unborn: true },
+      ],
+    })
+    const drops = []
+    const engine = world.engine({
+      projectionCache: {
+        available: () => true,
+        drop: async (id) => {
+          drops.push(id)
+          return true
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'sqlite' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['SESSION_NOT_DELETABLE'])
+    assert.equal(plan.blockers[0].sessionId, 'sqlite')
+    const [item] = plan.items
+    assert.equal(item.path, null, 'no file path means no file deletion')
+    assert.equal(item.bytes, 0)
+    assert.equal(item.bytesSource, 'none')
+    assert.equal(item.bytesUnknown, true, 'capacity is explicitly unknown, not zero bytes')
+    // The blocker is re-checked at admission, so a confirmed execute refuses the whole plan before
+    // touching the registry, the projection cache, the trash or the backing store.
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    assert.deepEqual(world.registryCalls, [])
+    assert.deepEqual(drops, [])
+    assert.deepEqual(await trashEntries(world), [])
+    assert.notEqual(world.snapshot('sqlite'), undefined)
+    // Truly unmaterialized JSONL keeps the registration-only plan/execute semantics.
+    const pendingPlan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'pending' }], mode: 'trash' }))
+    assert.deepEqual(pendingPlan.blockers, [])
+    assert.equal(pendingPlan.items[0].bytesSource, 'none')
+    assert.equal('bytesUnknown' in pendingPlan.items[0], false)
+    const executed = await engine.execute({ planId: pendingPlan.planId })
+    assert.equal(executed.ok, true)
+    assert.deepEqual(executed.result.items.map((entry) => [entry.id, entry.status]), [['pending', 'deleted']])
+  })
+
+  test('a workspace sweep skips a persisted backend session with a warning instead of deleting it', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1' }],
+      sessions: [{ id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 2 }],
+    })
+    world.snapshot('sqlite').header.cwd = world.dirOf('ws1')
+    const drops = []
+    const engine = world.engine({
+      projectionCache: {
+        available: () => true,
+        drop: async (id) => {
+          drops.push(id)
+          return true
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [], 'the directory itself is still deletable')
+    assert.deepEqual(plan.items.map((entry) => entry.kind), ['workspace-dir'])
+    const warning = plan.warnings.find((entry) => entry.code === 'SESSION_NOT_DELETABLE')
+    assert.ok(warning, 'the skipped stored session is reported')
+    assert.equal(warning.sessionId, 'sqlite')
+    assert.equal(drops.length, 0)
   })
 
   test('uses $DSH_HOME/trash/dsh-cleanup as the default trash root (SPEC §3)', async () => {
@@ -1401,6 +1545,27 @@ describe('plan: workspace targets', () => {
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
     assert.equal(plan.items[0].truncated, true)
     assert.ok(plan.warnings.some((entry) => entry.code === 'SCAN_TRUNCATED'))
+  })
+
+  test('a session walk that hits its budget carries truncated on the item and a SCAN_TRUNCATED warning', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    await fsp.writeFile(path.join(world.dirOfSession('s1'), 'extra.bin'), '12345')
+    const engine = world.engine({ config: { maxScanEntries: 1 } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.equal(plan.items[0].truncated, true)
+    assert.equal(plan.items[0].bytesSource, 'walk')
+    const warning = plan.warnings.find((entry) => entry.code === 'SCAN_TRUNCATED')
+    assert.ok(warning, 'a lower-bound session size is reported')
+    assert.equal(warning.sessionId, 's1')
+  })
+
+  test('a session whose artifact is already missing carries missing on the item', async () => {
+    const world = await makeWorld({ sessions: [{ id: 'gone', materialize: false }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'gone' }], mode: 'trash' }))
+    assert.equal(plan.items[0].missing, true)
+    assert.equal(plan.items[0].bytes, 0)
+    assert.equal(plan.items[0].bytesSource, 'walk')
   })
 
   test('warns LARGE_TARGET for a target larger than 1 GiB', async () => {
@@ -4834,7 +4999,17 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     })
     const response = await world.engine().candidates({})
     assert.equal(response.ok, true)
-    assert.deepEqual(Object.keys(response).sort(), ['candidates', 'filters', 'ok', 'sort', 'total', 'totals', 'truncated'])
+    assert.deepEqual(Object.keys(response).sort(), [
+      'candidates',
+      'filters',
+      'nextOffset',
+      'offset',
+      'ok',
+      'sort',
+      'total',
+      'totals',
+      'truncated',
+    ])
     assert.deepEqual(response.filters, {
       olderThanDays: 0,
       archived: 'all',
@@ -4842,18 +5017,26 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       workspaceId: null,
       origin: 'all',
       requireDeletable: false,
+      excludePinned: false,
+      inactiveForDays: 0,
     })
     assert.equal(response.sort, 'oldest')
     assert.equal(response.total, 4)
+    assert.equal(response.offset, 0)
+    assert.equal(response.nextOffset, null)
     assert.equal(response.truncated, false)
-    // Known sizes only: 100 + 50 + 25; the session with an unknown size contributes nothing.
-    assert.deepEqual(response.totals, { count: 4, bytes: 175 })
+    // Known sizes only: 100 + 50 + 25; the session with an unknown size contributes nothing and
+    // makes the byte total an explicit lower bound.
+    assert.deepEqual(response.totals, { count: 4, bytes: 175, bytesComplete: false, unknownSizeCount: 1 })
     // createdAt 0 (unknown) must sort LAST, never as the oldest.
     assert.deepEqual(response.candidates.map((candidate) => candidate.id), ['s2', 's4', 's1', 's3'])
     for (const candidate of response.candidates) {
       assert.deepEqual(Object.keys(candidate).sort(), [
+        'activityAt',
+        'activitySource',
         'archived',
         'blockerCodes',
+        'bytesSource',
         'createdAt',
         'cwd',
         'deletable',
@@ -4872,8 +5055,12 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     assert.equal(byId.get('s2').live, true)
     assert.equal(byId.get('s2').deletable, false)
     assert.deepEqual(byId.get('s2').blockerCodes, ['SESSION_LIVE'])
+    assert.equal(byId.get('s2').bytesSource, 'snapshot')
+    assert.equal(byId.get('s2').activityAt, null)
+    assert.equal(byId.get('s2').activitySource, null)
     assert.equal(byId.get('s3').createdAt, 0)
     assert.equal(byId.get('s3').sizeBytes, null)
+    assert.equal(byId.get('s3').bytesSource, 'none')
     assert.equal(byId.get('s4').archived, true)
   })
 
@@ -4948,6 +5135,8 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       workspaceId: null,
       origin: 'root',
       requireDeletable: true,
+      excludePinned: false,
+      inactiveForDays: 0,
     })
   })
 
@@ -4970,12 +5159,17 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     const limited = await engine.candidates({ sort: 'largest', limit: 2 })
     assert.deepEqual(limited.candidates.map((candidate) => candidate.id), ['la', 'le'])
     assert.equal(limited.truncated, true)
+    assert.equal(limited.nextOffset, 2)
     assert.equal(limited.total, 5)
-    assert.deepEqual(limited.totals, { count: 5, bytes: 1000 }, 'totals cover all matches, not just the page')
+    assert.deepEqual(
+      limited.totals,
+      { count: 5, bytes: 1000, bytesComplete: false, unknownSizeCount: 1 },
+      'totals cover all matches, not just the page, and stay an explicit lower bound',
+    )
     const oldestLimited = await engine.candidates({ limit: 1 })
     assert.deepEqual(oldestLimited.candidates.map((candidate) => candidate.id), ['la'])
     assert.equal(oldestLimited.truncated, true)
-    assert.deepEqual(oldestLimited.totals, { count: 5, bytes: 1000 })
+    assert.deepEqual(oldestLimited.totals, { count: 5, bytes: 1000, bytesComplete: false, unknownSizeCount: 1 })
   })
 
   test('validates every documented bound and reports details.field exactly', async () => {
@@ -4993,10 +5187,17 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       [{ filters: { workspaceId: 42 } }, 'filters.workspaceId'],
       [{ filters: { origin: 'x' } }, 'filters.origin'],
       [{ filters: { requireDeletable: 'yes' } }, 'filters.requireDeletable'],
+      [{ filters: { excludePinned: 'yes' } }, 'filters.excludePinned'],
+      [{ filters: { inactiveForDays: -1 } }, 'filters.inactiveForDays'],
+      [{ filters: { inactiveForDays: 3651 } }, 'filters.inactiveForDays'],
+      [{ filters: { inactiveForDays: 1.5 } }, 'filters.inactiveForDays'],
       [{ sort: 'newest' }, 'sort'],
       [{ limit: 0 }, 'limit'],
       [{ limit: 501 }, 'limit'],
       [{ limit: 1.5 }, 'limit'],
+      [{ offset: -1 }, 'offset'],
+      [{ offset: 1.5 }, 'offset'],
+      [{ offset: '1' }, 'offset'],
       [{ filters: { nope: 1 } }, 'filters.nope'],
       [{ nope: 1 }, 'nope'],
     ]
@@ -5021,7 +5222,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       workspaces: [{ id: 'ws1', sessionIds: ['s1'] }],
       sessions: [{ id: 's1', createdAt: 1 }, { id: 's2', createdAt: 2 }, { id: 's3', createdAt: 3 }],
     })
-    const counters = { list: 0 }
+    const counters = { list: 0, readdir: 0 }
     const engine = world.engine({
       sessionPersistence: {
         list: async () => {
@@ -5030,10 +5231,17 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
         },
         stat: async (id) => world.snapshots.get(id),
       },
+      fsOps: {
+        readdir: async (...args) => {
+          counters.readdir += 1
+          return nodeFs.readdir(...args)
+        },
+      },
     })
     const first = await engine.candidates({})
     assert.equal(first.total, 3)
     assert.equal(counters.list, 1, 'one inventory snapshot serves the whole preview')
+    assert.equal(counters.readdir, 0, 'candidates never probes workspaces, the trash, the queue or the audit log')
     // No destructive or registry side effects.
     assert.deepEqual(world.registryCalls, [])
     assert.deepEqual(await trashEntries(world), [])
@@ -5047,6 +5255,234 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     assert.equal(counters.list, 2, 'each preview reads one fresh listing')
   })
 
+  test('offset + nextOffset paginate the full ordered match set without losing totals', async () => {
+    const sessions = Array.from({ length: 5 }, (_, index) => ({ id: `p${index}`, createdAt: 1000 + index, sizeBytes: index + 1 }))
+    const world = await makeWorld({ sessions })
+    const engine = world.engine()
+    const first = await engine.candidates({ limit: 2 })
+    assert.deepEqual(first.candidates.map((candidate) => candidate.id), ['p0', 'p1'])
+    assert.equal(first.offset, 0)
+    assert.equal(first.nextOffset, 2)
+    assert.equal(first.truncated, true)
+    assert.equal(first.total, 5)
+    const second = await engine.candidates({ limit: 2, offset: 2 })
+    assert.deepEqual(second.candidates.map((candidate) => candidate.id), ['p2', 'p3'])
+    assert.equal(second.offset, 2)
+    assert.equal(second.nextOffset, 4)
+    const third = await engine.candidates({ limit: 2, offset: 4 })
+    assert.deepEqual(third.candidates.map((candidate) => candidate.id), ['p4'])
+    assert.equal(third.offset, 4)
+    assert.equal(third.nextOffset, null)
+    assert.equal(third.truncated, false, 'the last page is not truncated')
+    const past = await engine.candidates({ limit: 2, offset: 99 })
+    assert.deepEqual(past.candidates, [])
+    assert.equal(past.offset, 99)
+    assert.equal(past.nextOffset, null)
+    assert.equal(past.total, 5)
+    assert.deepEqual(past.totals, { count: 5, bytes: 15, bytesComplete: true, unknownSizeCount: 0 })
+  })
+
+  test('excludePinned and sort:deletable move blocked rows out of the way', async () => {
+    const now = 40 * 86_400_000
+    const world = await makeWorld({
+      startClock: now,
+      sessions: [
+        { id: 'blockedOld', createdAt: now - 35 * 86_400_000, sizeBytes: 10 },
+        { id: 'blockedNew', createdAt: now - 30 * 86_400_000, sizeBytes: 20 },
+        { id: 'freeOld', createdAt: now - 20 * 86_400_000, sizeBytes: 30 },
+        { id: 'freeNew', createdAt: now - 10 * 86_400_000, sizeBytes: 40 },
+        { id: 'pinnedFree', createdAt: now - 5 * 86_400_000, sizeBytes: 50 },
+      ],
+      live: ['blockedOld', 'blockedNew'],
+      pinned: ['pinnedFree'],
+    })
+    const engine = world.engine()
+    // Pinned rows are included by default and excluded only when asked.
+    assert.equal((await engine.candidates({})).total, 5)
+    const excluded = await engine.candidates({ filters: { excludePinned: true } })
+    assert.deepEqual(excluded.candidates.map((candidate) => candidate.id), ['blockedOld', 'blockedNew', 'freeOld', 'freeNew'])
+    assert.equal(excluded.total, 4)
+    assert.equal(excluded.filters.excludePinned, true)
+    // `deletable` sorts every deletable row (oldest first) before the blocked ones, so a client that
+    // selects "the first N" never trips over an unlucky run of SESSION_LIVE rows.
+    const ordered = await engine.candidates({ sort: 'deletable' })
+    assert.equal(ordered.sort, 'deletable')
+    assert.deepEqual(ordered.candidates.map((candidate) => candidate.id), [
+      'freeOld',
+      'freeNew',
+      'pinnedFree',
+      'blockedOld',
+      'blockedNew',
+    ])
+    assert.deepEqual(ordered.candidates.slice(0, 3).map((candidate) => candidate.deletable), [true, true, true])
+    assert.deepEqual(ordered.candidates.slice(3).map((candidate) => candidate.deletable), [false, false])
+    const deletableOnly = await engine.candidates({ sort: 'deletable', filters: { excludePinned: true, requireDeletable: true } })
+    assert.deepEqual(deletableOnly.candidates.map((candidate) => candidate.id), ['freeOld', 'freeNew'])
+  })
+
+  test('a persisted backend without a file artifact is blocked, while an unmaterialized JSONL row keeps old semantics', async () => {
+    const world = await makeWorld({
+      sessions: [
+        { id: 'jsonl', createdAt: 1000, sizeBytes: 12 },
+        // SQLite snapshot shape: formatStatus + eventCount, no location/sizeBytes.
+        { id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 9 },
+        // Truly unmaterialized legacy JSONL: only header + revision.
+        { id: 'pending', unborn: true },
+      ],
+    })
+    const engine = world.engine()
+    const response = await engine.candidates({ sort: 'deletable' })
+    assert.equal(response.ok, true)
+    const byId = new Map(response.candidates.map((candidate) => [candidate.id, candidate]))
+    assert.equal(byId.get('sqlite').deletable, false)
+    assert.deepEqual(byId.get('sqlite').blockerCodes, ['SESSION_NOT_DELETABLE'])
+    assert.equal(byId.get('sqlite').sizeBytes, null)
+    assert.equal(byId.get('sqlite').bytesSource, 'none')
+    assert.equal(byId.get('sqlite').createdAt, 1000)
+    assert.equal(byId.get('pending').deletable, true, 'a never-materialized JSONL session keeps its old semantics')
+    assert.deepEqual(byId.get('pending').blockerCodes, [])
+    assert.equal(byId.get('pending').bytesSource, 'none')
+    // Deletable first, then the blocked SQLite row.
+    assert.deepEqual(response.candidates.map((candidate) => candidate.id), ['jsonl', 'pending', 'sqlite'])
+    assert.deepEqual(response.totals, { count: 3, bytes: 12, bytesComplete: false, unknownSizeCount: 2 })
+    const deletable = await engine.candidates({ filters: { requireDeletable: true } })
+    assert.deepEqual(deletable.candidates.map((candidate) => candidate.id).sort(), ['jsonl', 'pending'])
+  })
+
+  test('inactiveForDays uses only a labelled JSONL artifact mtime; unreliable sources are skipped', async () => {
+    const now = 40 * 86_400_000
+    const world = await makeWorld({
+      startClock: now,
+      sessions: [
+        { id: 'old', createdAt: 1000, sizeBytes: 10 },
+        { id: 'recent', createdAt: 2000, sizeBytes: 20 },
+        { id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 3 },
+        { id: 'pending', unborn: true },
+      ],
+    })
+    const oldPath = world.snapshot('old').location.path
+    const recentPath = world.snapshot('recent').location.path
+    await fsp.utimes(oldPath, new Date(now - 20 * 86_400_000), new Date(now - 20 * 86_400_000))
+    await fsp.utimes(recentPath, new Date(now - 2 * 86_400_000), new Date(now - 2 * 86_400_000))
+    let statCalls = 0
+    const engine = world.engine({
+      fsOps: {
+        lstat: async (...args) => {
+          statCalls += 1
+          return nodeFs.lstat(...args)
+        },
+      },
+    })
+    // Fast path: no inactivity filter means no mtime scan at all.
+    const unfiltered = await engine.candidates({})
+    assert.equal(statCalls, 0)
+    for (const candidate of unfiltered.candidates) {
+      assert.equal(candidate.activityAt, null)
+      assert.equal(candidate.activitySource, null)
+    }
+    const filtered = await engine.candidates({ filters: { inactiveForDays: 10 } })
+    assert.equal(statCalls, 2, 'only the sessions with a JSONL artifact path are stat-ed')
+    assert.deepEqual(filtered.candidates.map((candidate) => candidate.id), ['old'])
+    assert.equal(filtered.total, 1)
+    assert.deepEqual(filtered.activity, {
+      source: 'jsonl-mtime',
+      scanned: 2,
+      known: 2,
+      unknown: 2,
+      truncated: false,
+    })
+    assert.equal(filtered.filters.inactiveForDays, 10)
+    // The age bound is inclusive, like olderThanDays.
+    await fsp.utimes(oldPath, new Date(now - 10 * 86_400_000), new Date(now - 10 * 86_400_000))
+    const boundary = await engine.candidates({ filters: { inactiveForDays: 10 } })
+    assert.deepEqual(boundary.candidates.map((candidate) => candidate.id), ['old'])
+  })
+
+  test('inactiveForDays stops the mtime scan at the time budget and reports unknown rows', async () => {
+    const now = 40 * 86_400_000
+    const sessions = Array.from({ length: 5 }, (_, index) => ({ id: `m${index}`, createdAt: 1000 + index }))
+    const world = await makeWorld({ startClock: now, sessions })
+    for (const session of sessions) {
+      const file = world.snapshot(session.id).location.path
+      await fsp.utimes(file, new Date(now - 20 * 86_400_000), new Date(now - 20 * 86_400_000))
+    }
+    let tick = now
+    const engine = world.engine({ now: () => (tick += 3), config: { scanTimeoutMs: 10 } })
+    const response = await engine.candidates({ filters: { inactiveForDays: 10 } })
+    assert.equal(response.ok, true)
+    assert.equal(response.activity.truncated, true)
+    assert.equal(response.activity.scanned, 3, 'three stats fit the 10 ms budget')
+    assert.equal(response.activity.known, 3)
+    assert.equal(response.activity.unknown, 2, 'the rows the budget skipped stay unknown, never "inactive"')
+    assert.deepEqual(response.candidates.map((candidate) => candidate.id), ['m0', 'm1', 'm2'])
+    assert.equal(response.total, 3)
+  })
+
+  test('2,001 stored sessions keep an exact total and paginate past the inventory list cap', async () => {
+    const sessions = Array.from({ length: 2001 }, (_, index) => ({
+      id: `q${String(index).padStart(4, '0')}`,
+      unborn: true,
+      createdAt: 1000 + index,
+      sizeBytes: 1,
+    }))
+    const world = await makeWorld({ sessions })
+    let listCalls = 0
+    const engine = world.engine({
+      sessionPersistence: {
+        list: async () => {
+          listCalls += 1
+          return [...world.snapshots.values()]
+        },
+        stat: async (id) => world.snapshots.get(id),
+      },
+    })
+    // The overview still caps its (bounded) session list and says so.
+    const inventory = await engine.inventory()
+    assert.equal(inventory.sessions.length, 2000)
+    assert.equal(inventory.truncated, true)
+    assert.equal(inventory.sessionListCap, 2000)
+    // Candidates are a projection of the complete listing: no cap, exact total, offset by 2000.
+    const page = await engine.candidates({ limit: 500, offset: 2000 })
+    assert.equal(page.total, 2001)
+    assert.equal(page.candidates.length, 1)
+    assert.equal(page.candidates[0].id, 'q2000')
+    assert.equal(page.nextOffset, null)
+    assert.deepEqual(page.totals, { count: 2001, bytes: 2001, bytesComplete: true, unknownSizeCount: 0 })
+    assert.equal(listCalls, 2, 'inventory and candidates each read the listing once')
+    const head = await engine.candidates({ limit: 500 })
+    assert.equal(head.candidates.length, 500)
+    assert.equal(head.candidates[0].id, 'q0000')
+    assert.equal(head.nextOffset, 500)
+  })
+
+  test('cancellation stops a candidates request before or during the mtime scan', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', createdAt: 1000 }] })
+    let listCalls = 0
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const engine = world.engine({
+      sessionPersistence: {
+        list: async () => {
+          listCalls += 1
+          return [...world.snapshots.values()]
+        },
+        stat: async (id) => world.snapshots.get(id),
+      },
+    })
+    assertFail(await engine.candidates({}, { signal: preAborted.signal }), 'CANCELLED')
+    assert.equal(listCalls, 0, 'an aborted preview never lists sessions')
+    const during = new AbortController()
+    const slowEngine = world.engine({
+      fsOps: {
+        lstat: async (...args) => {
+          during.abort()
+          return nodeFs.lstat(...args)
+        },
+      },
+    })
+    assertFail(await slowEngine.candidates({ filters: { inactiveForDays: 10 } }, { signal: during.signal }), 'CANCELLED')
+  })
+
   test('an empty world answers the exact empty envelope', async () => {
     const world = await makeWorld({})
     const response = await world.engine().candidates({})
@@ -5054,8 +5490,10 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       ok: true,
       candidates: [],
       total: 0,
+      offset: 0,
+      nextOffset: null,
       truncated: false,
-      totals: { count: 0, bytes: 0 },
+      totals: { count: 0, bytes: 0, bytesComplete: true, unknownSizeCount: 0 },
       filters: {
         olderThanDays: 0,
         archived: 'all',
@@ -5063,6 +5501,8 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
         workspaceId: null,
         origin: 'all',
         requireDeletable: false,
+        excludePinned: false,
+        inactiveForDays: 0,
       },
       sort: 'oldest',
     })

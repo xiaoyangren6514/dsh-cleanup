@@ -665,12 +665,25 @@ describe('route payloads', () => {
     const ok = await call(registrations, '/api/cleanup.candidates', {})
     assert.equal(ok.status, 200)
     assert.equal(ok.body.ok, true)
-    assert.deepEqual(Object.keys(ok.body).sort(), ['candidates', 'filters', 'ok', 'sort', 'total', 'totals', 'truncated'])
+    assert.deepEqual(Object.keys(ok.body).sort(), [
+      'candidates',
+      'filters',
+      'nextOffset',
+      'offset',
+      'ok',
+      'sort',
+      'total',
+      'totals',
+      'truncated',
+    ])
     assert.equal(ok.body.candidates.length, 1)
     assert.equal(ok.body.candidates[0].id, 's1')
     assert.deepEqual(Object.keys(ok.body.candidates[0]).sort(), [
+      'activityAt',
+      'activitySource',
       'archived',
       'blockerCodes',
+      'bytesSource',
       'createdAt',
       'cwd',
       'deletable',
@@ -683,8 +696,10 @@ describe('route payloads', () => {
       'workspaceId',
     ])
     assert.equal(ok.body.total, 1)
+    assert.equal(ok.body.offset, 0)
+    assert.equal(ok.body.nextOffset, null)
     assert.equal(ok.body.truncated, false)
-    assert.deepEqual(ok.body.totals, { count: 1, bytes: 2 })
+    assert.deepEqual(ok.body.totals, { count: 1, bytes: 2, bytesComplete: true, unknownSizeCount: 0 })
     assert.equal(ok.body.sort, 'oldest')
     assert.deepEqual(ok.body.filters, {
       olderThanDays: 0,
@@ -693,6 +708,8 @@ describe('route payloads', () => {
       workspaceId: null,
       origin: 'all',
       requireDeletable: false,
+      excludePinned: false,
+      inactiveForDays: 0,
     })
     // A JSON body that is not an object fails at the transport layer (same as every route).
     const nonObject = await call(registrations, '/api/cleanup.candidates', '[1,2]')
@@ -706,6 +723,18 @@ describe('route payloads', () => {
     const unknownTop = await call(registrations, '/api/cleanup.candidates', { nope: 1 })
     assert.equal(unknownTop.status, 400)
     assert.equal(unknownTop.body.error.details.field, 'nope')
+    await dispose()
+  })
+
+  test('forwards the request signal to candidates so an aborted request answers CANCELLED', async () => {
+    const world = await makeWorld()
+    const { registrations, dispose } = startPlugin(world)
+    const controller = new AbortController()
+    controller.abort()
+    const response = await call(registrations, '/api/cleanup.candidates', {}, { signal: controller.signal })
+    assert.equal(response.status, 200)
+    assert.equal(response.body.ok, false)
+    assert.equal(response.body.error.code, 'CANCELLED')
     await dispose()
   })
 

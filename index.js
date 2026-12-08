@@ -30,8 +30,8 @@ const ROUTE_DEFINITIONS = Object.freeze([
   ['/api/cleanup.measure', (engine, body, request) => engine.measure(body, { signal: request?.signal })],
   // Per-Session token usage folded through the optional sessionQuery seam (SPEC §4.10/§5.11).
   ['/api/cleanup.usage', (engine, body, request) => engine.usage(body, { signal: request?.signal })],
-  // Read-only cleanup-wizard preview (SPEC §4.9): a projection of the inventory snapshot.
-  ['/api/cleanup.candidates', (engine, body) => engine.candidates(body)],
+  // Read-only cleanup-wizard preview (SPEC §4.9): one persistence snapshot, cancellable.
+  ['/api/cleanup.candidates', (engine, body, request) => engine.candidates(body, { signal: request?.signal })],
   ['/api/cleanup.plan', (engine, body, request) => engine.plan(body, { signal: request?.signal })],
   ['/api/cleanup.delete', (engine, body, request) => engine.execute(body, { signal: request?.signal })],
   ['/api/cleanup.trash.list', (engine) => engine.trashList()],
