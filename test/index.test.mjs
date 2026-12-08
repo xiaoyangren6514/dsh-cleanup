@@ -1737,3 +1737,90 @@ describe('abort forwarding', () => {
 })
 
 // #endregion
+
+// #region optional facade seams (0.2.3 exact observations + cache location) -------------------
+
+describe('optional facade seams', () => {
+  test('folds usage through an observeSession-only Host and releases each observation', async () => {
+    const world = await makeWorld()
+    /** @type {string[]} */
+    const released = []
+    const sessionQuery = {
+      async observeSession(id) {
+        return {
+          source: 'prepared',
+          header: { id },
+          events: [assistantUsageEvent('m1', 900, 20)],
+          inheritedEventCount: 0,
+          persistedEventCount: 1,
+          revision: 'rev-1',
+          [Symbol.dispose]() {
+            released.push(id)
+          },
+        }
+      },
+    }
+    const { registrations, dispose } = startPlugin(world, { services: { sessionQuery } })
+    const response = await call(registrations, '/api/cleanup.usage', { sessionIds: ['s1'] })
+    assert.equal(response.status, 200)
+    assert.equal(response.body.ok, true)
+    assert.equal(response.body.available, true)
+    assert.equal(response.body.usage.s1.totalTokens, 900 + 20)
+    assert.deepEqual(released, ['s1'], 'the route releases the caller-owned observation')
+    const inventory = await call(registrations, '/api/cleanup.inventory', {})
+    assert.equal(inventory.body.capabilities.usage, true, 'observeSession alone is a usage capability')
+    await dispose()
+  })
+
+  test('the sessionQuery facade forwards the exact observation and keeps readSession for older Hosts', async () => {
+    const mod = await import('../index.js')
+    /** @type {unknown[][]} */
+    const calls = []
+    const service = {
+      async observeSession(id, options) {
+        calls.push(['observe', id, options])
+        return { header: { id }, events: [] }
+      },
+      async readSession(id) {
+        calls.push(['read', id])
+        return { session: { id }, events: [] }
+      },
+    }
+    const view = mod.lazySessionQueryView({ get: (name) => (name === 'sessionQuery' ? service : undefined) })
+    assert.equal(view.available(), true)
+    assert.deepEqual(await view.observeSession('s1', { projectionMode: 'none' }), { header: { id: 's1' }, events: [] })
+    assert.deepEqual(calls, [['observe', 's1', { projectionMode: 'none' }]])
+    assert.equal((await view.readSession('s2')).session.id, 's2')
+    assert.deepEqual(calls[1], ['read', 's2'])
+  })
+
+  test('the sessionQuery facade answers undefined when the Host has no exact observation', async () => {
+    const mod = await import('../index.js')
+    const legacy = mod.lazySessionQueryView({ get: () => ({ readSession: async () => ({}) }) })
+    assert.equal(legacy.available(), true, 'readSession is still a usage capability')
+    assert.equal(await legacy.observeSession('s1', {}), undefined, 'the reader then falls back to readSession')
+    const none = mod.lazySessionQueryView({ get: () => undefined })
+    assert.equal(none.available(), false)
+    await assert.rejects(() => none.readSession('s1'), /unavailable/i)
+  })
+
+  test('the projection-cache facade derives the shipped storage path from the Host home capability', async () => {
+    const mod = await import('../index.js')
+    const home = path.join(TMP, 'facade-host-home')
+    const expected = path.join(home, 'storages', 'session_projcache')
+    assert.equal(mod.lazyProjectionCacheView({ dshHomePath: () => home }).directoryOf(), expected)
+    assert.equal(
+      mod.lazyProjectionCacheView({ profileContext: { home } }).directoryOf(),
+      expected,
+      'the launcher-provided profile home is honoured when dshHomePath is absent',
+    )
+    assert.equal(mod.lazyProjectionCacheView({ dshHomePath: () => 'relative/home' }).directoryOf(), null)
+    assert.equal(
+      mod.lazyProjectionCacheView({}).directoryOf(),
+      null,
+      'without Host evidence the facade names no directory; the engine fallback stays in charge',
+    )
+  })
+})
+
+// #endregion

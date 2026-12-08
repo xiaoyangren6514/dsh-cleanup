@@ -7015,6 +7015,30 @@ function readableSession(id, events, inheritedEventCount = 0) {
   return { session: { id }, inheritedEventCount, events }
 }
 
+/**
+ * One caller-owned exact observation as the installed 0.2.3+ `sessionQuery.observeSession` returns
+ * it (`@deepseek-ai/dsh-session-query`): header, exact event cut, optional inherited prefix, and a
+ * `[Symbol.dispose]` the caller must run.
+ * @param {string} id - session id.
+ * @param {object[]} events - observed events.
+ * @param {number} [inheritedEventCount] - fork-inherited prefix length.
+ * @param {() => void} [release] - release recorder.
+ * @returns {object}
+ */
+function observedSession(id, events, inheritedEventCount = 0, release = () => {}) {
+  return {
+    source: 'prepared',
+    header: { id },
+    events,
+    inheritedEventCount,
+    persistedEventCount: events.length,
+    revision: `rev-${id}`,
+    [Symbol.dispose]() {
+      release()
+    },
+  }
+}
+
 /** One counted `assistant/message` event for the fold. */
 function usageEvent(messageId, inputTokens = 100, cacheReadTokens = 10, cacheWriteTokens = 1, outputTokens = 5) {
   return {
@@ -7192,6 +7216,105 @@ describe('usage (SPEC §4.10/§5.11)', () => {
     )
     assert.equal(response.usage.s5, undefined)
     assert.equal(response.usage.s6, undefined)
+  })
+
+  test('folds through exact observations: one batch listing and one stat per id, no per-id readSession', async () => {
+    // The installed SessionObservationReader stats the exact id and opens the cut; it never lists
+    // persistence. The old readSession -> SessionCorpus.load path listed persistence for every cold
+    // Session, which is the N+1 this case pins.
+    const ids = ['s1', 's2', 's3']
+    const world = await makeWorld({ sessions: ids.map((id) => ({ id, revision: `rev-${id}` })) })
+    let listCalls = 0
+    /** @type {string[]} */
+    const statCalls = []
+    const persistence = {
+      list: async () => {
+        listCalls += 1
+        return [...world.snapshots.values()]
+      },
+      stat: async (id) => {
+        statCalls.push(id)
+        return world.snapshots.get(id)
+      },
+    }
+    /** @type {{ id: string, options: object }[]} */
+    const observed = []
+    /** @type {string[]} */
+    const released = []
+    const sessionQuery = {
+      async observeSession(id, options) {
+        observed.push({ id, options })
+        await persistence.stat(id)
+        return observedSession(id, [usageEvent(`m-${id}`, 10, 1, 2, 3)], 0, () => released.push(id))
+      },
+      async readSession() {
+        throw new Error('readSession must not be used when the exact observation seam is available')
+      },
+    }
+    const engine = world.engine({ sessionPersistence: persistence, sessionQuery })
+    const response = await engine.usage({ sessionIds: ids })
+    assertPureJson(response)
+    assert.equal(response.ok, true)
+    assert.equal(response.available, true)
+    assert.equal(listCalls, 1, 'the whole usage request takes exactly one persistence snapshot')
+    assert.deepEqual([...statCalls].sort(), [...ids].sort(), 'one exact stat per Session instead of a listing each')
+    assert.equal(observed.length, 3)
+    assert.deepEqual([...released].sort(), [...ids].sort(), 'every caller-owned observation is released')
+    for (const entry of observed) {
+      assert.deepEqual(entry.options, { projectionMode: 'none' }, 'usage never asks for projection work')
+    }
+    for (const id of ids) assert.equal(response.usage[id].totalTokens, 10 + 2 + 1 + 3)
+  })
+
+  test('a Host exposing only the exact observation seam is still a usage capability', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', revision: 'rev-1' }] })
+    const engine = world.engine({
+      sessionQuery: {
+        async observeSession(id) {
+          return observedSession(id, [usageEvent('m1', 10, 1, 0, 2)])
+        },
+      },
+    })
+    const inventory = await engine.inventory()
+    assert.equal(inventory.capabilities.usage, true, 'observeSession alone can fold usage')
+    const response = await engine.usage({ sessionIds: ['s1'] })
+    assert.equal(response.available, true)
+    assert.equal(response.usage.s1.totalTokens, 10 + 0 + 1 + 2)
+  })
+
+  test('forwards the request AbortSignal to the exact observation seam', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', revision: 'rev-1' }] })
+    /** @type {unknown} */
+    let seenSignal
+    const engine = world.engine({
+      sessionQuery: {
+        async observeSession(id, options) {
+          seenSignal = options.signal
+          return observedSession(id, [])
+        },
+      },
+    })
+    const controller = new AbortController()
+    const response = await engine.usage({ sessionIds: ['s1'] }, { signal: controller.signal })
+    assert.equal(response.ok, true)
+    assert.equal(seenSignal, controller.signal)
+  })
+
+  test('refuses a giant cold log from the batched snapshot before observing it', async () => {
+    const world = await makeWorld({ sessions: [{ id: 'huge', eventCount: 60_000, sizeBytes: 64 }] })
+    let observations = 0
+    const engine = world.engine({
+      sessionQuery: {
+        async observeSession() {
+          observations += 1
+          throw new Error('a log known to exceed the event ceiling must not be observed')
+        },
+      },
+    })
+    const response = await engine.usage({ sessionIds: ['huge'] })
+    assert.equal(response.ok, true)
+    assert.deepEqual({ ...response.failed }, { huge: 'LOG_TOO_LARGE' })
+    assert.equal(observations, 0)
   })
 })
 
@@ -7375,6 +7498,52 @@ describe('open (SPEC §4.11)', () => {
       // A missing cache directory answers IO_ERROR (it is not created/guessed at).
       await fsp.rm(cacheDir, { recursive: true })
       assertFail(await engine.open({ kind: 'cache' }), 'IO_ERROR')
+    } finally {
+      if (saved === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = saved
+    }
+  })
+
+  test('opens the projection-cache directory the facade capability resolved', async () => {
+    const world = await makeWorld({})
+    const cacheDir = path.join(world.root, 'facade-cache')
+    await fsp.mkdir(cacheDir, { recursive: true })
+    const opener = makeOpener()
+    const engine = world.engine({
+      projectionCache: { available: () => true, drop: async () => true, directoryOf: () => cacheDir },
+      openDirectory: opener.openDirectory,
+    })
+    const response = await engine.open({ kind: 'cache' })
+    assert.deepEqual(response, { ok: true, path: cacheDir })
+    assert.equal(opener.calls.length, 1)
+    assert.equal(opener.calls[0].dirPath, cacheDir)
+  })
+
+  test('ignores a non-absolute or throwing facade location and keeps the documented fallback', async () => {
+    const world = await makeWorld({})
+    const fakeHome = path.join(world.root, 'fallback-home')
+    const cacheDir = path.join(fakeHome, 'storages', 'session_projcache')
+    await fsp.mkdir(cacheDir, { recursive: true })
+    const saved = process.env.DSH_HOME
+    try {
+      process.env.DSH_HOME = fakeHome
+      const providers = [
+        () => 'relative/cache',
+        () => 42,
+        () => {
+          throw new Error('the Host exposes no location')
+        },
+      ]
+      for (const directoryOf of providers) {
+        const opener = makeOpener()
+        const engine = world.engine({
+          projectionCache: { available: () => true, drop: async () => true, directoryOf },
+          openDirectory: opener.openDirectory,
+        })
+        const response = await engine.open({ kind: 'cache' })
+        assert.deepEqual(response, { ok: true, path: cacheDir })
+        assert.equal(opener.calls[0].dirPath, cacheDir)
+      }
     } finally {
       if (saved === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = saved

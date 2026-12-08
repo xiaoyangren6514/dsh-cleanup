@@ -250,11 +250,18 @@ describe('emptyUsage helper', () => {
 
 /**
  * Build a reader world: a controllable `readSession` plus a per-id persistence snapshot map.
- * @param {object} [options] - `{ limit, snapshots }`.
+ *
+ * `observeSessions` opts the world into the 0.2.3+ exact-observation seam: a map of id to a
+ * disposable observation (or an Error to reject with). It mirrors the installed
+ * `SessionQueryReader.read`: one `stat`-shaped observation per id, no persistence listing preflight.
+ * `observeSession` replaces that provider directly when a case needs to script the seam.
+ * @param {object} [options] - `{ limit, maxEvents, maxSnapshotBytes, snapshots, observeSessions, observeSession }`.
  */
 function makeReaderWorld(options = {}) {
   /** @type {string[]} */
   const calls = []
+  /** @type {{ id: string, options: object }[]} */
+  const observeCalls = []
   /** @type {Map<string, object | Error>} */
   const sessions = new Map()
   /** @type {Map<string, object>} */
@@ -268,18 +275,75 @@ function makeReaderWorld(options = {}) {
   const snapshotOf = options.snapshotOf === undefined
     ? async (id) => snapshots.get(id) ?? null
     : options.snapshotOf
+  /**
+   * The default observation provider over `options.observeSessions`. A missing entry is the
+   * installed service's `SESSION_QUERY_SESSION_NOT_FOUND`; an Error value is thrown as returned.
+   */
+  let observeSession
+  if (options.observeSession !== undefined) {
+    observeSession = async (id, callOptions) => {
+      observeCalls.push({ id, options: callOptions })
+      return options.observeSession(id, callOptions)
+    }
+  } else if (options.observeSessions !== undefined) {
+    observeSession = async (id, callOptions) => {
+      observeCalls.push({ id, options: callOptions })
+      const value = options.observeSessions.get(id)
+      if (value === undefined) {
+        const error = new Error(`Session "${id}" was not found`)
+        error.name = 'SessionQueryError'
+        error.code = 'SESSION_QUERY_SESSION_NOT_FOUND'
+        throw error
+      }
+      if (value instanceof Error) throw value
+      return value
+    }
+  }
   const reader = createUsageReader({
     readSession,
+    ...(observeSession === undefined ? {} : { observeSession }),
     ...(options.noSnapshotOf === true ? {} : { snapshotOf }),
     ...(options.limit === undefined ? {} : { limit: options.limit }),
     ...(options.maxEvents === undefined ? {} : { maxEvents: options.maxEvents }),
+    ...(options.maxSnapshotBytes === undefined ? {} : { maxSnapshotBytes: options.maxSnapshotBytes }),
   })
-  return { reader, calls, sessions, snapshots }
+  return { reader, calls, observeCalls, sessions, snapshots }
 }
 
 /** One readable session value for the fake `readSession`. */
 function storedSession(id, events, inheritedEventCount = 0) {
   return { session: { id }, inheritedEventCount, events }
+}
+
+/**
+ * One disposable observation exactly as the installed 0.2.3+ `sessionQuery.observeSession` returns
+ * it (verified against `@deepseek-ai/dsh-session-query`: `source`, `header`, `events`,
+ * `inheritedEventCount`, `persistedEventCount`, `revision`, caller-owned `[Symbol.dispose]`).
+ * @param {string} id - session id.
+ * @param {object[]} events - exact observed event array.
+ * @param {number} [inheritedEventCount] - fork prefix length.
+ * @param {{ revision?: string, eventsThrows?: boolean, disposeThrows?: boolean }} [extra] - overrides.
+ * @returns {{ observation: object, state: { disposed: number } }}
+ */
+function observingSession(id, events, inheritedEventCount = 0, extra = {}) {
+  /** @type {{ disposed: number }} */
+  const state = { disposed: 0 }
+  const observation = {
+    source: 'prepared',
+    header: { id },
+    inheritedEventCount,
+    persistedEventCount: Array.isArray(events) ? events.length : 0,
+    revision: extra.revision ?? `rev-${id}`,
+    get events() {
+      if (extra.eventsThrows === true) throw new Error('the live event cut could not be materialized')
+      return events
+    },
+    [Symbol.dispose]() {
+      state.disposed += 1
+      if (extra.disposeThrows === true) throw new Error('the observation could not be released')
+    },
+  }
+  return { observation, state }
 }
 
 describe('createUsageReader: snapshot-keyed cache (SPEC §5.11)', () => {
@@ -371,7 +435,9 @@ describe('createUsageReader: snapshot-keyed cache (SPEC §5.11)', () => {
 
 describe('createUsageReader: per-id failure classification (SPEC §4.10)', () => {
   test('refuses a pathological log instead of folding it synchronously', async () => {
-    const world = makeReaderWorld({ snapshots: [['huge', { eventCount: 3, sizeBytes: 3 }]], maxEvents: 2 })
+    // The snapshot's cheap count is under the ceiling while the actual event array is over it, so the
+    // post-read refusal is what this case pins (the pre-read refusal lives in the snapshot tests).
+    const world = makeReaderWorld({ snapshots: [['huge', { eventCount: 1, sizeBytes: 3 }]], maxEvents: 2 })
     world.sessions.set('huge', storedSession('huge', [
       assistantEvent(usageOf(1, 0, 0, 1), 'm1'),
       assistantEvent(usageOf(1, 0, 0, 1), 'm2'),
@@ -565,6 +631,255 @@ describe('createUsageReader: bounded concurrency + cancellation (SPEC §4.10/§5
     assert.deepEqual(Object.keys(result.usage), [])
     assert.deepEqual(Object.keys(result.failed), [])
     assert.deepEqual(world.calls, [])
+  })
+})
+
+describe('createUsageReader: exact session observations (0.2.3+ seam)', () => {
+  test('folds from observeSession instead of re-reading every cold Session through readSession', async () => {
+    const { observation, state } = observingSession('s1', [
+      assistantEvent(usageOf(10, 2, 3, 1), 'm1'),
+      assistantEvent(usageOf(10, 2, 3, 1), 'm1'),
+    ])
+    const world = makeReaderWorld({ observeSessions: new Map([['s1', observation]]) })
+    const result = await world.reader.readMany(['s1'])
+    assert.deepEqual(Object.keys(result.usage), ['s1'])
+    assert.deepEqual(Object.keys(result.failed), [])
+    assert.equal(result.usage.s1.totalTokens, 10 + 3 + 2 + 1)
+    assert.equal(result.usage.s1.requestCount, 1, 'a repeated assistant message id counts once')
+    assert.equal(result.usage.s1.duplicateRequests, 1)
+    assert.deepEqual(world.calls, [], 'the legacy readSession is not used when an observation is available')
+    assert.equal(world.observeCalls.length, 1)
+    assert.deepEqual(world.observeCalls[0].options, { projectionMode: 'none' }, 'projection work is skipped')
+    assert.equal(state.disposed, 1, 'the caller-owned observation lease is released exactly once')
+  })
+
+  test('passes the request signal to the observation', async () => {
+    const { observation } = observingSession('s1', [assistantEvent(usageOf(1, 0, 0, 1), 'm1')])
+    const world = makeReaderWorld({ observeSessions: new Map([['s1', observation]]) })
+    const controller = new AbortController()
+    const result = await world.reader.readMany(['s1'], { signal: controller.signal })
+    assert.equal(result.usage.s1.totalTokens, 2)
+    assert.deepEqual(world.observeCalls[0].options, { projectionMode: 'none', signal: controller.signal })
+  })
+
+  test('falls back to the legacy readSession when the Host returns no exact observation', async () => {
+    // An older Host composes `readSession` only; the lazy facade answers `undefined` for the new
+    // method, so the reader must keep folding through the documented compatibility seam.
+    const world = makeReaderWorld({ observeSession: async () => undefined })
+    world.sessions.set('s1', storedSession('s1', [assistantEvent(usageOf(10, 1, 2, 3), 'm1')]))
+    const result = await world.reader.readMany(['s1'])
+    assert.equal(result.usage.s1.totalTokens, 10 + 2 + 1 + 3)
+    assert.deepEqual(world.calls, ['s1'], 'the legacy read is the fallback, not a failure')
+    assert.equal(world.observeCalls.length, 1)
+  })
+
+  test('classifies observation failures: not-found, corrupt, and abort (a cancellation, not a row)', async () => {
+    const notFound = Object.assign(new Error('not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
+    const corrupt = Object.assign(new Error('the stored log is corrupt'), { code: 'SESSION_QUERY_CORRUPT_SESSION' })
+    const aborted = Object.assign(new Error('observation aborted'), { code: 'SESSION_QUERY_ABORTED' })
+    const world = makeReaderWorld({
+      observeSession: async (id) => {
+        if (id === 'ghost') throw notFound
+        if (id === 'broken') throw corrupt
+        if (id === 'cancelled') throw aborted
+        return undefined
+      },
+    })
+    world.sessions.set('ok', storedSession('ok', [assistantEvent(usageOf(1, 1, 0, 1), 'm1')]))
+    const result = await world.reader.readMany(['ok', 'ghost', 'broken', 'cancelled'])
+    assert.deepEqual(Object.keys(result.usage), ['ok'])
+    assert.deepEqual({ ...result.failed }, { ghost: 'UNKNOWN_SESSION', broken: 'READ_FAILED' })
+    assert.equal(result.failed.cancelled, undefined, 'an aborted observation names no failed row')
+  })
+
+  test('releases the observation on the fold, refusal, and throwing-dispose paths', async () => {
+    const huge = observingSession('huge', [
+      assistantEvent(usageOf(1, 0, 0, 1), 'm1'),
+      assistantEvent(usageOf(1, 0, 0, 1), 'm2'),
+    ])
+    const hugeWorld = makeReaderWorld({
+      maxEvents: 1,
+      snapshots: [['huge', { revision: 'rev-huge' }]],
+      observeSessions: new Map([['huge', huge.observation]]),
+    })
+    const refused = await hugeWorld.reader.readMany(['huge'])
+    assert.deepEqual({ ...refused.failed }, { huge: 'LOG_TOO_LARGE' })
+    assert.equal(huge.state.disposed, 1, 'a refused observation is still released')
+
+    const broken = observingSession('broken', [], 0, { eventsThrows: true })
+    const brokenWorld = makeReaderWorld({ observeSessions: new Map([['broken', broken.observation]]) })
+    const failed = await brokenWorld.reader.readMany(['broken'])
+    assert.deepEqual({ ...failed.failed }, { broken: 'READ_FAILED' })
+    assert.equal(broken.state.disposed, 1, 'an unreadable event cut is released')
+
+    const noisy = observingSession('noisy', [assistantEvent(usageOf(4, 1, 2, 3), 'm1')], 0, {
+      disposeThrows: true,
+    })
+    const noisyWorld = makeReaderWorld({ observeSessions: new Map([['noisy', noisy.observation]]) })
+    const folded = await noisyWorld.reader.readMany(['noisy'])
+    assert.equal(folded.usage.noisy.totalTokens, 4 + 2 + 1 + 3, 'a release failure never changes the fold')
+    assert.equal(noisy.state.disposed, 1)
+  })
+
+  test('caches an observation fold under the snapshot identity and re-observes when it changes', async () => {
+    let observations = 0
+    const world = makeReaderWorld({
+      snapshots: [['s1', { revision: 'rev-1', sizeBytes: 12 }]],
+      observeSession: async (id) => {
+        observations += 1
+        return observingSession(id, [assistantEvent(usageOf(10, 0, 0, 1), 'm1')]).observation
+      },
+    })
+    const first = await world.reader.readMany(['s1'])
+    const second = await world.reader.readMany(['s1'])
+    assert.equal(observations, 1, 'an unchanged snapshot identity answers from memory')
+    assert.deepEqual(second.usage.s1, first.usage.s1)
+    world.snapshots.set('s1', { revision: 'rev-2', sizeBytes: 12 })
+    await world.reader.readMany(['s1'])
+    assert.equal(observations, 2, 'a changed log identity re-observes')
+  })
+
+  test('keeps fork inheritance, zero events, and an all-zero request as measured numbers', async () => {
+    const fork = observingSession('fork', [
+      assistantEvent(usageOf(5000, 5000, 5000, 5000), 'ancestor'),
+      assistantEvent(usageOf(4, 1, 0, 2), 'own'),
+    ], 1)
+    const empty = observingSession('empty', [])
+    const zero = observingSession('zero', [assistantEvent(usageOf(0, 0, 0, 0), 'm1')])
+    const world = makeReaderWorld({
+      observeSessions: new Map([
+        ['fork', fork.observation],
+        ['empty', empty.observation],
+        ['zero', zero.observation],
+      ]),
+    })
+    const result = await world.reader.readMany(['fork', 'empty', 'zero'])
+    assert.deepEqual(Object.keys(result.usage), ['fork', 'empty', 'zero'])
+    assert.deepEqual(Object.keys(result.failed), [], 'zero events and zero tokens are measured, not missing')
+    assert.equal(result.usage.fork.requestCount, 1, 'the inherited ancestor request is not re-counted')
+    assert.equal(result.usage.fork.inheritedEvents, 1)
+    assert.equal(result.usage.fork.totalTokens, 4 + 0 + 1 + 2)
+    assert.deepEqual(
+      [result.usage.empty.totalTokens, result.usage.empty.requestCount, result.usage.empty.complete],
+      [0, 0, true],
+    )
+    assert.deepEqual(
+      [result.usage.zero.totalTokens, result.usage.zero.requestCount, result.usage.zero.complete],
+      [0, 1, true],
+    )
+  })
+
+  test('reports a missing event array as unreadable instead of a measured zero', async () => {
+    // A header with no events cannot prove "this Session made no request": it is a broken read.
+    const headerOnly = { header: { id: 's1' }, inheritedEventCount: 0, [Symbol.dispose]() {} }
+    const observed = makeReaderWorld({ observeSessions: new Map([['s1', headerOnly]]) })
+    const observedResult = await observed.reader.readMany(['s1'])
+    assert.deepEqual({ ...observedResult.failed }, { s1: 'READ_FAILED' })
+    assert.deepEqual(Object.keys(observedResult.usage), [])
+
+    const legacy = makeReaderWorld()
+    legacy.sessions.set('s1', { session: { id: 's1' }, inheritedEventCount: 0 })
+    const legacyResult = await legacy.reader.readMany(['s1'])
+    assert.deepEqual({ ...legacyResult.failed }, { s1: 'READ_FAILED' })
+  })
+})
+
+describe('createUsageReader: refusal from the batched snapshot (cold-log pre-limit)', () => {
+  test('refuses a known-too-large event count before any observation or read', async () => {
+    const world = makeReaderWorld({
+      maxEvents: 2,
+      snapshots: [['huge', { eventCount: 3, sizeBytes: 4 }]],
+      observeSession: async () => {
+        throw new Error('a log already known to be too large must not be observed')
+      },
+    })
+    const first = await world.reader.readMany(['huge'])
+    assert.deepEqual({ ...first.failed }, { huge: 'LOG_TOO_LARGE' })
+    assert.deepEqual(world.observeCalls, [])
+    assert.deepEqual(world.calls, [])
+    // The refusal is snapshot-keyed: a repeated page refresh must not re-list or re-observe it.
+    const second = await world.reader.readMany(['huge'])
+    assert.deepEqual({ ...second.failed }, { huge: 'LOG_TOO_LARGE' })
+    assert.deepEqual(world.observeCalls, [])
+  })
+
+  test('refuses by physical size only when no cheap event count is reported', async () => {
+    const bySize = makeReaderWorld({
+      maxSnapshotBytes: 10,
+      snapshots: [['big', { revision: 'rev-big', sizeBytes: 11 }]],
+      observeSession: async () => {
+        throw new Error('an oversized cold log must not be observed')
+      },
+    })
+    const refused = await bySize.reader.readMany(['big'])
+    assert.deepEqual({ ...refused.failed }, { big: 'LOG_TOO_LARGE' })
+    assert.deepEqual(bySize.observeCalls, [])
+
+    // A reported event count is authoritative: a physically large but event-counted log still folds.
+    const counted = makeReaderWorld({
+      maxSnapshotBytes: 10,
+      snapshots: [['counted', { eventCount: 1, sizeBytes: 99 }]],
+      observeSessions: new Map([
+        ['counted', observingSession('counted', [assistantEvent(usageOf(5, 0, 0, 1), 'm1')]).observation],
+      ]),
+    })
+    const folded = await counted.reader.readMany(['counted'])
+    assert.equal(folded.usage.counted.requestCount, 1)
+    assert.deepEqual(Object.keys(folded.failed), [])
+  })
+})
+
+describe('createUsageReader: one shared concurrency ceiling', () => {
+  test('concurrent requests share the four cold-read slots', async () => {
+    let inFlight = 0
+    let peak = 0
+    const reader = createUsageReader({
+      async readSession(id) {
+        inFlight += 1
+        peak = Math.max(peak, inFlight)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        inFlight -= 1
+        return { session: { id }, events: [] }
+      },
+      snapshotOf: () => null,
+    })
+    const first = Array.from({ length: 6 }, (_, index) => `a${index}`)
+    const second = Array.from({ length: 6 }, (_, index) => `b${index}`)
+    await Promise.all([reader.readMany(first), reader.readMany(second)])
+    assert.equal(peak, 4, 'two requests cannot double the reader ceiling to eight reads')
+  })
+
+  test('an abort while queued for a slot starts no queued read', async () => {
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    /** @type {string[]} */
+    const started = []
+    const reader = createUsageReader({
+      async readSession(id) {
+        started.push(id)
+        await gate
+        return { session: { id }, events: [] }
+      },
+      snapshotOf: () => null,
+    })
+    const first = reader.readMany(['a1', 'a2', 'a3', 'a4', 'a5'])
+    for (let tick = 0; tick < 50 && started.length < 4; tick += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    assert.equal(started.length, 4, 'the first request holds all four shared slots')
+    const controller = new AbortController()
+    const second = reader.readMany(['b1', 'b2', 'b3', 'b4', 'b5'], { signal: controller.signal })
+    await new Promise((resolve) => setImmediate(resolve))
+    controller.abort()
+    release()
+    const [, cancelled] = await Promise.all([first, second])
+    assert.deepEqual(Object.keys(cancelled.usage), [], 'the cancelled request answers nothing')
+    assert.deepEqual(Object.keys(cancelled.failed), [])
+    for (const id of ['b1', 'b2', 'b3', 'b4', 'b5']) {
+      assert.equal(started.includes(id), false, `${id} must not start after the abort`)
+    }
   })
 })
 

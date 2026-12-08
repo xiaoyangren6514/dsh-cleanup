@@ -267,10 +267,14 @@ function lazyServiceFacade(ctx, serviceName) {
  * The service is optional and may load after this plugin, so it is resolved on every call. An absent
  * service is reported through `available()` and makes `readSession` reject, which the usage folder
  * surfaces as that id's `READ_FAILED` entry; it never breaks a request or activation.
+ *
+ * `observeSession` is the 0.2.3+ exact-observation seam: resolving `undefined` means this Host has
+ * none, and the usage reader then falls back to `readSession` (older Hosts keep working). The
+ * observation options (`projectionMode: 'none'`, the request signal) pass through untouched.
  * @param {object} ctx - plugin context.
- * @returns {{ available: () => boolean, readSession: (id: string) => Promise<object> }}
+ * @returns {{ available: () => boolean, observeSession: (id: string, options?: object) => Promise<object | undefined>, readSession: (id: string) => Promise<object> }}
  */
-function lazySessionQueryView(ctx) {
+export function lazySessionQueryView(ctx) {
   /**
    * Resolve the optional service, or undefined when the profile does not compose it.
    * @returns {object | undefined}
@@ -287,7 +291,15 @@ function lazySessionQueryView(ctx) {
   return {
     available() {
       const service = resolve()
-      return typeof service?.readSession === 'function'
+      return typeof service?.observeSession === 'function' || typeof service?.readSession === 'function'
+    },
+    observeSession(id, options) {
+      const service = resolve()
+      const observe = service?.observeSession
+      // No exact seam on this Host: answer `undefined` so the reader keeps the readSession path.
+      if (typeof observe !== 'function') return Promise.resolve(undefined)
+      // Run the call asynchronously so a synchronous throw becomes a rejection the folder classifies.
+      return Promise.resolve().then(() => observe.call(service, id, options))
     },
     readSession(id) {
       const service = resolve()
@@ -308,10 +320,19 @@ function lazySessionQueryView(ctx) {
  * The capability probe and the record drop both resolve `storageDomain` → the `session_projcache`
  * domain → its `sessions` table on every call, so a domain opened later still works and a service
  * that vanishes degrades to `cacheDropped: false` instead of failing a deletion.
+ *
+ * `directoryOf` answers the directory the Host's storage actually uses for the projection cache, as
+ * far as the Host exposes it. In 0.2.3-alpha.4 the `sessionProjectionCache`/`storageDomain` public
+ * surface has no location accessor; the shipped composition roots `storage-json` at
+ * `dshHomePath('storages')` (`@deepseek-ai/dsh-base` cordis.patch.yml) and the `per-record` unit is
+ * `<root>/<unit>` (`@deepseek-ai/dsh-storage-json` per-record-unit), with `session_projcache` as the
+ * domain name (`@deepseek-ai/dsh-session-projection-cache` spec). So the Host home capability is the
+ * evidence-based location; without it this returns null (the engine's documented fallback stays in
+ * charge) rather than guessing at a directory.
  * @param {object} ctx - plugin context.
- * @returns {{ available: () => boolean, drop: (sessionId: string) => Promise<boolean> }}
+ * @returns {{ available: () => boolean, directoryOf: () => string | null, drop: (sessionId: string) => Promise<boolean> }}
  */
-function lazyProjectionCacheView(ctx) {
+export function lazyProjectionCacheView(ctx) {
   /**
    * Resolve the shipped `sessions` table, or null when the seam is absent/unusable right now.
    * @returns {object | null}
@@ -332,6 +353,11 @@ function lazyProjectionCacheView(ctx) {
   return {
     available() {
       return typeof resolveTable()?.delete === 'function'
+    },
+    directoryOf() {
+      const home = resolveHostHome(ctx)
+      if (typeof home !== 'string' || !path.isAbsolute(home)) return null
+      return path.join(home, 'storages', 'session_projcache')
     },
     async drop(sessionId) {
       try {
