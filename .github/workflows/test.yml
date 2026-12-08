@@ -96,47 +96,10 @@ jobs:
       - name: Install devDependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Native filesystem and platform-neutral suites
-        shell: bash
-        # test/engine.test.mjs is the one file not run here: it asserts POSIX mode bits
-        # (0o700/0o600 on trash entries, lock files and ownership markers) and chmod-based denial,
-        # neither of which NTFS provides. This is a measured per-file exclusion, not a blanket skip:
-        # every platform-neutral suite still runs, and test/native-fs.test.mjs proves the
-        # Windows-native behaviour (junctions, drive roots, case-insensitive paths) that the injected
-        # win32 path seam cannot.
-        run: |
-          node --test \
-            test/native-fs.test.mjs \
-            test/paths.test.mjs \
-            test/paths.win32.test.mjs \
-            test/index.test.mjs \
-            test/usage.test.mjs \
-            test/client.test.mjs \
-            test/dom.test.mjs \
-            test/open.test.mjs \
-            test/lock.test.mjs \
-            test/contract.test.mjs \
-            test/package.test.mjs
-  # Manual probe for the one measured exclusion above. `test/engine.test.mjs` is the destructive-path
-  # suite (delete/restore/purge/lease/admission/deferred) and already skips its own win32 cases
-  # individually, so the per-file exclusion may be narrower than it needs to be. Run this job to see
-  # the real NTFS failure list before deciding whether `windows-native` can simply run `npm test`.
-  windows-full:
-    name: Windows / Node 22 full suite (manual)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-
-      - name: Install devDependencies
-        run: npm ci --ignore-scripts --no-audit --no-fund
-
       - name: Full suite on NTFS
+        # Every suite runs here. The only cases that skip themselves on win32 assert POSIX mode bits
+        # (0o700 trash entry directories, 0o600 marker/meta), which NTFS cannot express; everything
+        # else — delete/restore/purge/admission/lease/deferred — is covered on Windows too.
+        # test/native-fs.test.mjs adds the explicit Windows-native checks (junctions, drive roots,
+        # case-insensitive paths) that the injected win32 path seam cannot model.
         run: npm test

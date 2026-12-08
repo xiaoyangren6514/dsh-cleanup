@@ -228,7 +228,6 @@
   "trash.restored.to": "Restored to {path}",
   "trash.restoreUnavailable": "Cannot be restored",
   "trash.purgeArmed": "Confirmation required: activate again to permanently delete \"{title}\". This cannot be undone.",
-  "trash.purgeAllArmed": "Confirmation required: activate again to permanently empty the whole trash. This cannot be undone.",
   "trash.announce.restored": "Restored from the trash: {title}",
   "trash.announce.purged_one": "Permanently deleted {count} item from the trash.",
   "trash.announce.purged_other": "Permanently deleted {count} items from the trash.",

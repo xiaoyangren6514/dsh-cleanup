@@ -18,7 +18,9 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 const CLIENT_PATH = new URL('../client.js', import.meta.url)
-const source = await readFile(CLIENT_PATH, 'utf8')
+// Normalize line endings: a Windows checkout may hand us a CRLF client.js, and the static
+// assertions below match multi-line source patterns.
+const source = (await readFile(CLIENT_PATH, 'utf8')).replace(/\r\n/g, '\n')
 
 // ---------------------------------------------------------------------------------------------
 // A minimal browser shell: module-loader capture, stub React, fake client ctx, routed fetch.
@@ -5254,4 +5256,21 @@ test('workspace clear: candidates are ordered deletable-first with an oldest fal
   assert.equal(candidateCalls[1].body.sort, 'oldest', 'an older Host still clears with its only supported sort')
   assert.equal(api.dialogStore.getSnapshot().clear.deletable, 2)
   api.disposeDialog()
+})
+
+test('locale: a key no code can reach is not shipped', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const dicts = world.localeState.dicts
+  assert.ok(dicts && dicts.zh && dicts.en, 'the client registers zh and en dictionaries')
+  // `trash.purgeAllArmed` lost its call site when the reviewed purge replaced the armed state. A key
+  // no code can reach is dead weight in the shipped dictionaries and in both locale mirrors.
+  for (const locale of ['zh', 'en']) {
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(dicts[locale], 'trash.purgeAllArmed'),
+      false,
+      `${locale} still ships the unreachable key`,
+    )
+  }
 })

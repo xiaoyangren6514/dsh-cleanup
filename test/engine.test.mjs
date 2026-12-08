@@ -2756,7 +2756,7 @@ describe('plan lifetime', () => {
 // #region trash routes (SPEC §4.5/§5.7) -------------------------------------------------------
 
 describe('trash routes', () => {
-  test('lists a healthy entry with its metadata and restorability', async () => {
+  test('lists a healthy entry with its metadata and restorability', { skip: process.platform === 'win32' }, async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', title: 'proj', files: { 'a.txt': 'hello' } }] })
     const engine = world.engine()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
@@ -4034,7 +4034,7 @@ describe('deferred deletions (SPEC §4.7/§5.8)', () => {
   beforeEach(resetDeferredMarker)
   afterEach(resetDeferredMarker)
 
-  test('defer queues a session in trash mode with the reviewed options and no typed name', async () => {
+  test('defer queues a session in trash mode with the reviewed options and no typed name', { skip: process.platform === 'win32' }, async () => {
     const world = await makeWorld({ sessions: [{ id: 's1' }] })
     const engine = world.engine()
     const response = await engine.defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })
@@ -6947,7 +6947,7 @@ describe('release hardening: trash entry ownership (SPEC §5.7)', () => {
     assert.equal(await fsp.readFile(path.join(world.trashRoot, 'foreign', 'keep.txt'), 'utf8'), 'keep me')
   })
 
-  test('a moved entry carries the ownership marker and is purgeable', async () => {
+  test('a moved entry carries the ownership marker and is purgeable', { skip: process.platform === 'win32' }, async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }] })
     const engine = world.engine()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
