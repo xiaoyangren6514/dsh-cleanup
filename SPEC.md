@@ -120,7 +120,7 @@ Two optional capabilities are services that may be absent; one is a platform fac
 
 | Flag | True when |
 |---|---|
-| `usage` | The `sessionQuery` service resolves and exposes `readSession(id)` |
+| `usage` | The `sessionQuery` service exposes `observeSession(id, options)` or the legacy `readSession(id)` |
 | `projectionCache` | The `storageDomain` service resolves a `session_projcache` domain with a `sessions` table |
 | `openPath` | `process.platform` is `darwin`, `win32`, or `linux` |
 
@@ -179,7 +179,8 @@ Request: `{}`.
     "cwd": "/abs/dir",             // header.cwd, null when absent
     "createdAt": 1730000000000,    // header.createdAt (epoch ms)
     "eventCount": 42,              // snapshot.eventCount when present
-    "sizeBytes": 12345,            // snapshot.sizeBytes when present
+    "sizeBytes": 12345,            // main log size from the snapshot, or null when unknown
+    "bytesSource": "snapshot",    // "snapshot" | "none"
     "origin": "subagent",          // header.origin, else null
     "parentSessionId": "session-…",// header.parentSession, else null
     "live": false,
@@ -229,12 +230,15 @@ Bounded node:fs walks, honoring `maxScanEntries`/`scanTimeoutMs`.
 {
   "ok": true,
   "workspaces": { "ws-…": { "bytes": 10, "files": 12, "dirs": 3, "newestMtime": 1730000000000, "truncated": false } },
-  "sessions":   { "session-…": { "bytes": 99, "files": 2 } }
+  "sessions":   { "session-…": { "bytes": 99, "files": 2, "bytesSource": "walk", "truncated": false, "missing": false } }
 }
 ```
 A missing directory reports `{ "bytes": 0, "files": 0, "dirs": 0, "truncated": false, "missing": true }`.
-Unknown ids are simply absent from the maps. Walk must not follow symlinks and must not throw on
-`EACCES`/`ENOENT` (skip that subtree). A request whose client aborts answers `CANCELLED` before any
+Unknown ids are absent from the maps. Walks skip symlinks and disappearing descendants, and flag the
+result as `truncated` when a permissions error or scan budget leaves part of the tree unread. Sizes
+sum logical file lengths. Sparse files, hard links, shared filesystem blocks and files moved within
+the same volume can make reclaimed space different from that sum. A stored session without an
+independent log directory reports `bytes: null`, `unknown: true` and `bytesSource: "none"`. A request whose client aborts answers `CANCELLED` before any
 walk starts (or as soon as the in-flight walk observes the abort), so a closed dialog cannot leave a
 scan running.
 
@@ -265,7 +269,7 @@ Response `{ ok: true, plan: Plan }` where
     { "kind": "workspace-dir", "id": "ws-…", "title": "proj", "path": "/abs/dir",
       "bytes": 1024, "files": 10, "dirs": 3, "truncated": false },
     { "kind": "session", "id": "session-…", "workspaceId": "ws-…", "title": null,
-      "path": "/Users/x/.dsh/sessions/--…--/session-…", "bytes": 99, "files": 2,
+      "path": "/Users/x/.dsh/sessions/--…--/session-…", "bytes": 99, "files": 2, "bytesSource": "walk",
       "parentSessionId": null, "isDescendant": true }
   ],
   "totals": { "workspaces": 1, "sessions": 2, "files": 12, "dirs": 3, "bytes": 1123 },
@@ -275,7 +279,10 @@ Response `{ ok: true, plan: Plan }` where
 }
 ```
 
-Blocking and warning decisions are in §5. In `trash` mode a Session log directory whose device differs
+Blocking and warning decisions are in §5. A session item records its byte source (`snapshot`, `walk`,
+or `none`). A `snapshot` counts the main log only. A truncated walk is a lower bound and
+`bytesUnknown` marks a stored target with no independent log directory. A deletion plan blocks that
+target with `SESSION_NOT_DELETABLE`. In `trash` mode a Session log directory whose device differs
 from the trash volume is reported as a `TRASH_CROSS_DEVICE` blocker at plan time (0.6.3), matching
 the workspace-directory check in §5.3: the user learns before confirming that the move cannot be
 atomic. `totals.dirs` sums the nested directories the size walk
@@ -360,7 +367,10 @@ filesystem. After every Session item with status `trashed` or `deleted` the Host
 
 ### 4.5 Trash routes
 
-`POST /api/cleanup.trash.list` — request `{}`:
+`POST /api/cleanup.trash.list` accepts `{ offset?, limit?, sort?, query? }`. `offset` starts at zero,
+`limit` is 1–2000, and `sort` accepts `newest`, `oldest`, `largest` or `title`. The default is the
+first 2,000 entries, newest first. `query` is a case-insensitive substring of the title, original
+path or entry id. The response reports matching totals, the current page and `nextOffset` (or null).
 
 ```jsonc
 {
@@ -377,7 +387,9 @@ filesystem. After every Session item with status `trashed` or `deleted` the Host
     "restorable": true,
     "restorableCode": null           // "RESTORE_ORIGINAL_EXISTS" | "RESTORE_ORIGINAL_MISSING" | …
   }],
-  "totals": { "entries": 1, "bytes": 1024 }
+  "totals": { "entries": 1, "bytes": 1024 },
+  "total": 1, "offset": 0, "limit": 2000, "returned": 1,
+  "truncated": false, "nextOffset": null, "sort": "newest", "query": ""
 }
 ```
 An unreadable trash entry is listed with `restorable: false` rather than omitted; such an entry
@@ -416,15 +428,24 @@ Both are best effort: the files are already restored, so a failure is a `warning
 successful restore, never a failed restore. Entries written by 0.6.2 and earlier (meta `version: 1`)
 carry no state and restore exactly as before, with `reRegistered: null`/`stateRestored: null`; they
 also report their restore-state warning codes instead of silently claiming a full restore.
+New entries can record relative order and workspace membership. A workspace result reports
+`orderRestored` and `membersRestored` (`total`, `attached`, `missing`, `failed`) when these can be
+evaluated. A session result reports `workspaceAttached` and `memberOrderRestored` when known.
 
 `restorableCode` is `null` when the entry can be restored, otherwise one of `RESTORE_ENTRY_UNREADABLE`,
 `RESTORE_ORIGINAL_EXISTS`, `RESTORE_ORIGINAL_MISSING`, `RESTORE_PAYLOAD_INVALID`,
 `RESTORE_PAYLOAD_MISSING`, `RESTORE_UNREADABLE` (the client localizes every one). A workspace entry
 with `RESTORE_ORIGINAL_EXISTS` is still restorable through `restoreMode: "sibling"`.
-`POST /api/cleanup.trash.purge` — request `{ "entryIds": ["…"] }`, or `{ "all": true }` to empty the whole
-trash → `{ ok: true, purged: 2, bytes: 1024 }`. Omitting both is a `BAD_REQUEST`: emptying the trash is an
-explicit action, never the absence of a parameter. Restoring refuses a payload that is not a plain
-directory (a symlink or a file), matching what the list reports as `restorable: false`.
+`POST /api/cleanup.trash.purge` accepts explicit `{ "entryIds": ["…"] }`. Emptying the trash first
+requests `{ "all": true, "preview": true }` and receives `{ ok, purgePlanId, entries, bytes, expiresAt }`.
+Confirmation submits `{ "all": true, "purgePlanId": "…" }`. The Host binds that plan to the reviewed
+root and to the exact directory identity of each reviewed entry. Newly added or replaced entries
+remain outside the operation. A bare `all: true` returns `BAD_REQUEST` and must be reviewed again.
+Execution returns `{ ok, purged, bytes, failed, missing, retryable, results }`. Each result contains
+`id`, `status` (`purged`, `missing`, `failed`) and `bytes`, with `code` and `message` for failures or
+missing entries. A reviewed purge also returns `purgePlanId` and retains only failed entries for a
+retry while the plan is valid. An incomplete purge remains listable as `partialPurge: true` and
+cannot be restored as a complete item. Read and write operations validate the configured trash root.
 
 ### 4.7 Deferred deletions
 
@@ -514,29 +535,36 @@ overwriting the entry would desynchronize the Host that is already executing it.
 ```jsonc
 { "filters": {
     "olderThanDays": 0,          // 0..3650; age measured from header.createdAt
+    "inactiveForDays": 0,        // 0..3650; age measured from the JSONL file's mtime
     "archived": "all",           // "all" | "only" | "exclude"
+    "excludePinned": false,
     "minBytes": 0,               // keep sessions whose snapshot size is >= this; an unknown size never matches a positive bound
     "workspaceId": "ws-…",       // exact registry membership id
     "origin": "all",             // "all" | "root" | "subagent"
     "requireDeletable": false    // keep only sessions with no blockers
   },
-  "sort": "oldest",              // "oldest" | "largest"
+  "sort": "oldest",              // "oldest" | "largest" | "deletable"
+  "offset": 0,                  // start of the requested page
   "limit": 100 }                 // 1..500
 ```
 
 → `{ ok: true, candidates: [ { id, workspaceId, cwd, createdAt, sizeBytes, origin, live, running,
-archived, pinned, deletable, blockerCodes } ], total, truncated, totals: { count, bytes },
-filters: { …normalized… }, sort }`.
+archived, pinned, deletable, blockerCodes, bytesSource, activityAt, activitySource } ], total,
+offset, nextOffset, truncated, totals: { count, bytes, bytesComplete, unknownSizeCount },
+filters: { …normalized… }, sort, activity? }`.
 
-It is a read-only projection over the same single inventory snapshot as §4.1, so it never walks the
-disk twice and never deletes. `limit` defaults to 100 (bounds 1..500), `sort` defaults to `oldest`, and
+The request reads the full session snapshot once and filters it before sorting and paging. It
+shares the session projection with §4.1 and bypasses the dashboard's list cap and unrelated disk I/O.
+`limit` defaults to 100 (bounds 1..500), `sort` defaults to `oldest`, and
 the ordering is deterministic: under `oldest` a session with an unknown `createdAt` sorts after every
 known time, under `largest` a session with an unknown `sizeBytes` sorts after every known size, and ties
-break by session id so the client's "first 64" selection is stable across refreshes. The client turns
+break by session id. `deletable` puts eligible rows first, with oldest first in each group. The client turns
 the chosen candidates into an ordinary §4.3 plan (at most 64 targets, the plan cap). `total` counts
-matches before `limit`; `truncated` says whether `limit` cut
-the list; `totals.bytes` sums the known `sizeBytes` of **all** matches and is a lower bound when some
-sizes are unknown. Out-of-range values are `BAD_REQUEST` with `details.field`.
+matches before pagination. `nextOffset` is null when the page reaches the end. `totals.bytes` sums
+known `sizeBytes` across all matches. When `bytesComplete` is false it is a lower bound. The optional
+inactivity filter checks the mtime of recognized JSONL logs only. `activity` reports the known and
+unknown counts and whether the scan budget ran out. Sessions with unknown activity do not match.
+Out-of-range values return `BAD_REQUEST` with `details.field`.
 
 ### 4.8 Settings
 
@@ -991,9 +1019,9 @@ always a fresh bounded walk.
 
 ### 5.11 Usage folding (the numbers a user decides with)
 
-A Session's own usage is folded from its replay-validated event log, read through
-`sessionQuery.readSession(id)` — never by opening a log file, because a stored log may be compressed
-and is only decodable through the Host's own persistence stack. `readSession` returns
+A Session's own usage is folded through `sessionQuery.observeSession` when the Host provides it,
+using a short-lived observation without projections. Legacy Hosts use `sessionQuery.readSession(id)`.
+Both read through the Host persistence stack. The underlying observation provides
 `{ session, inheritedEventCount, events }`; `session` is the header, `events` the raw event array.
 
 - **Only model answers count.** Walk the events and keep `type === 'assistant/message'` with a
@@ -1015,8 +1043,9 @@ and is only decodable through the Host's own persistence stack. `readSession` re
   `sizeBytes` when the backend reports one — falling back to `(eventCount, sizeBytes)` for a backend
   that reports that pair instead. A Session whose snapshot key changed is re-folded, an unchanged one
   is answered from memory; a snapshot with neither identity is simply not cached. The cache is never
-  written to disk. At most four cold reads run concurrently and the request `AbortSignal` stops new
-  reads (§4.10).
+  written to disk. The engine shares four cold-read slots across usage requests. Cancellation stops
+  queued reads and is passed to observation leases. Known over-budget event counts, or snapshots above
+  64 MiB without an event count, are rejected before the log is opened (§4.10).
 - **Refusals are snapshot-keyed too.** A log refused for size (`LOG_TOO_LARGE`) is remembered under
   the same snapshot identity, so a page refresh does not re-read and re-parse it just to refuse it
   again; a changed snapshot retries.
@@ -1032,6 +1061,7 @@ $trashRoot/<entryId>/                 entryId = <UTC yyyymmddThhmmssZ>-<slug>-<4
                                         workspaceId?, sessionIds?, origin?, parentSessionId?,
                                         workspaceState?: { title }, sessionState?: { pinned, archived } }
   payload/                            the moved directory (session dir or workspace dir)
+  payload.purging/                    remaining payload during an interrupted permanent purge
 ```
 
 `origin` and `parentSessionId` (new in 0.5.0) are copied from the Session header when a `session`
@@ -1059,14 +1089,13 @@ matches neither is **ignored** by list, restore and purge — never deleted — 
 was pointed at an existing data directory cannot turn "empty the trash" into `rm -rf` over unrelated
 data. Restore answers `TRASH_ENTRY_UNKNOWN` for such a directory.
 
-Restore moves `payload/` back to `originalPath` only if that path does not exist and its parent does;
-it then removes the entry directory. Purge `rm -rf`es only owned entry directories. Trash entry
-directories are created with mode `0o700`; the marker and `meta.json` are `0o600`.
+Restore moves `payload/` back to a vacant path with an existing parent, then removes the entry
+directory. Purge marks the operation in the owned entry and finishes removing the payload before it
+discards the restoration metadata. Incomplete entries remain visible for retry. Trash entry
+directories are created with mode `0o700`. The marker and `meta.json` are `0o600`.
 
-Restore and purge are serialized with planned executions **inside one Host process** (the same
-mutation lock as `execute`), so a purge cannot remove an entry while its payload is being moved. This
-is not a cross-process lock: two Hosts sharing one `trashRoot` are not coordinated, and a `trashList`
-concurrent with an execution may briefly show a prepared entry whose payload has not moved yet.
+Restore, purge and planned execution share the mutation lock across cooperating Hosts in the same
+state directory. A read can briefly show a prepared entry whose payload has yet to move.
 
 ## 6. Host: read-only agent tool
 
