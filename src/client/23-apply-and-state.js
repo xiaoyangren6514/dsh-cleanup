@@ -332,6 +332,8 @@
         wizardOpen: false,
         wizardFilters: defaultWizardFilters(),
         wizardSort: 'oldest',
+        // Real candidate pagination (0.6.5): the offset of the page currently requested.
+        wizardOffset: 0,
         wizardPreview: initialWizardPreview(),
         wizardSelected: [],
         wizardNotice: null,

@@ -133,11 +133,14 @@
     function defaultWizardFilters() {
       return {
         olderThanDays: '0',
+        // Independent from `olderThanDays`: a Session can be created long ago but written to today.
+        inactiveForDays: '0',
         archived: 'all',
         minBytesMb: '0',
         workspaceId: '',
         origin: 'all',
         requireDeletable: true,
+        excludePinned: false,
       }
     }
 
@@ -147,8 +150,13 @@
         status: 'idle',
         candidates: [],
         total: 0,
+        // Real pagination (0.6.5): the Host answers one page plus the offset of the next one.
+        offset: 0,
+        nextOffset: null,
         truncated: false,
-        totals: { count: 0, bytes: 0 },
+        totals: { count: 0, bytes: 0, bytesComplete: true, unknownSizeCount: 0 },
+        // Present only when the request asked for the activity filter.
+        activity: null,
         filters: null,
         sort: null,
         error: null,
@@ -171,6 +179,7 @@
         cwd: typeof value.cwd === 'string' ? value.cwd : null,
         createdAt: typeof value.createdAt === 'number' && isFinite(value.createdAt) ? value.createdAt : 0,
         sizeBytes: typeof value.sizeBytes === 'number' && isFinite(value.sizeBytes) && value.sizeBytes >= 0 ? value.sizeBytes : null,
+        bytesSource: typeof value.bytesSource === 'string' && value.bytesSource !== '' ? value.bytesSource : null,
         origin: typeof value.origin === 'string' ? value.origin : null,
         live: value.live === true,
         running: value.running === true,
@@ -178,6 +187,27 @@
         pinned: value.pinned === true,
         deletable: value.deletable === true && blockerCodes.length === 0,
         blockerCodes: blockerCodes,
+        // 0.6.5: a real JSONL write time, never a stand-in for creation time.
+        activityAt: typeof value.activityAt === 'number' && isFinite(value.activityAt) && value.activityAt > 0 ? value.activityAt : null,
+        activitySource: typeof value.activitySource === 'string' && value.activitySource !== '' ? value.activitySource : null,
+      }
+    }
+
+    /** Non-negative integer from the wire, or null when the field is absent/unusable. */
+    function optionalCount(value) {
+      if (typeof value !== 'number' || !isFinite(value) || value < 0) return null
+      return Math.floor(value)
+    }
+
+    /** `activity` from a 0.6.5 candidates reply; null for an older Host that does not scan. */
+    function normalizeCandidateActivity(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+      return {
+        source: typeof value.source === 'string' && value.source !== '' ? value.source : null,
+        scanned: boundedCount(value.scanned, 0),
+        known: boundedCount(value.known, 0),
+        unknown: boundedCount(value.unknown, 0),
+        truncated: value.truncated === true,
       }
     }
 
@@ -192,14 +222,22 @@
       const totals = payload && payload.totals && typeof payload.totals === 'object' && !Array.isArray(payload.totals)
         ? payload.totals
         : {}
+      const unknownSizeCount = boundedCount(totals.unknownSizeCount, 0)
       return {
         candidates: rows,
         total: boundedCount(payload && payload.total, 0),
+        // `truncated` stays supported for older Hosts; 0.6.5 also sends the next page offset.
+        offset: optionalCount(payload && payload.offset),
+        nextOffset: optionalCount(payload && payload.nextOffset),
         truncated: payload ? payload.truncated === true : false,
         totals: {
           count: boundedCount(totals.count, 0),
           bytes: boundedCount(totals.bytes, 0),
+          // Older Hosts never sent completeness; treating them as complete preserves their meaning.
+          bytesComplete: totals.bytesComplete === false ? false : true,
+          unknownSizeCount: unknownSizeCount,
         },
+        activity: normalizeCandidateActivity(payload && payload.activity),
         filters: payload && payload.filters && typeof payload.filters === 'object' ? payload.filters : null,
         sort: payload && typeof payload.sort === 'string' ? payload.sort : null,
       }
@@ -247,10 +285,11 @@
      * Validate the wizard form client-side and build the SPEC §4.9 request body.
      * @returns {{ ok: boolean, request: object|null, fieldErrors: object }}
      */
-    function validateWizardForm(t, filters, sort, inventory) {
+    function validateWizardForm(t, filters, sort, inventory, offset) {
       const form = filters && typeof filters === 'object' ? filters : defaultWizardFilters()
       const fieldErrors = {}
       const labelOlder = t('sessions.wizard.olderThanDays')
+      const labelInactive = t('sessions.wizard.inactiveForDays')
       const labelMinBytes = t('sessions.wizard.minBytes')
 
       let olderThanDays = 0
@@ -262,6 +301,23 @@
         if (olderThanDays < 0 || olderThanDays > WIZARD_MAX_OLDER_DAYS) {
           fieldErrors.olderThanDays = t('settings.error.range', {
             label: labelOlder,
+            min: formatNumber(0),
+            max: formatNumber(WIZARD_MAX_OLDER_DAYS),
+          })
+        }
+      }
+
+      // Independent of `olderThanDays`: 0 = no activity-age filter. The Host scans JSONL mtimes only
+      // when this is requested, so an unused field stays off the wire for older Hosts.
+      let inactiveForDays = 0
+      const rawInactive = String(form.inactiveForDays === undefined ? '0' : form.inactiveForDays).trim()
+      if (rawInactive === '' || !isFinite(Number(rawInactive)) || !Number.isInteger(Number(rawInactive))) {
+        fieldErrors.inactiveForDays = t('settings.error.integer', { label: labelInactive })
+      } else {
+        inactiveForDays = Number(rawInactive)
+        if (inactiveForDays < 0 || inactiveForDays > WIZARD_MAX_OLDER_DAYS) {
+          fieldErrors.inactiveForDays = t('settings.error.range', {
+            label: labelInactive,
             min: formatNumber(0),
             max: formatNumber(WIZARD_MAX_OLDER_DAYS),
           })
@@ -309,7 +365,12 @@
         sort: sorted,
         limit: WIZARD_PREVIEW_LIMIT,
       }
+      // Only send the 0.6.5 filters the user actually asked for, so an older Host still accepts an
+      // untouched preview request byte for byte.
+      if (inactiveForDays > 0) request.filters.inactiveForDays = inactiveForDays
+      if (form.excludePinned === true) request.filters.excludePinned = true
       if (workspaceId !== '') request.filters.workspaceId = workspaceId
+      if (typeof offset === 'number' && Number.isSafeInteger(offset) && offset > 0) request.offset = offset
 
       return {
         ok: Object.keys(fieldErrors).length === 0,
@@ -786,12 +847,14 @@
     function wizardFieldLabel(t, field) {
       const keys = {
         olderThanDays: 'sessions.wizard.olderThanDays',
+        inactiveForDays: 'sessions.wizard.inactiveForDays',
         archived: 'sessions.wizard.archived',
         minBytes: 'sessions.wizard.minBytes',
         minBytesMb: 'sessions.wizard.minBytes',
         workspaceId: 'sessions.wizard.workspace',
         origin: 'sessions.wizard.origin',
         requireDeletable: 'sessions.wizard.requireDeletable',
+        excludePinned: 'sessions.wizard.excludePinned',
       }
       if (field && keys[field]) return t(keys[field])
       return field ? String(field) : t('sessions.wizard.title')

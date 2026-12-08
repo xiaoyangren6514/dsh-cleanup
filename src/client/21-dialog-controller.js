@@ -692,13 +692,33 @@
         return seen > 0
       }
 
-      function clearCandidatesBody(clear) {
+      /**
+       * One clear page. `sort: 'deletable'` keeps blocked rows (live/running/unreadable) behind the
+       * deletable ones, so the first plan-sized batch is never filled with rows that cannot run.
+       * `sortOverride` exists only for the one retry an older Host needs.
+       */
+      function clearCandidatesBody(clear, sortOverride) {
         return {
           // Only Session logs: the folder and its registration are untouched.
           filters: { workspaceId: clear.workspaceId, requireDeletable: false },
-          sort: 'oldest',
+          sort: sortOverride === 'oldest' ? 'oldest' : 'deletable',
           limit: CLEAR_CANDIDATE_LIMIT,
         }
+      }
+
+      /**
+       * Ask for one clear page, retrying once with the pre-0.6.5 `oldest` sort when an older Host
+       * rejects the sort it does not know. Every other failure is returned untouched so the
+       * existing error paths still see it.
+       */
+      function requestClearCandidates(clear, signal) {
+        return request(ROUTE.candidates, clearCandidatesBody(clear), signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!envelope || envelope.transport || envelope.ok === true) return envelope
+          const error = toApiError(envelope)
+          const field = error.details && typeof error.details.field === 'string' ? error.details.field : ''
+          if (error.code !== 'BAD_REQUEST' || field !== 'sort') return envelope
+          return request(ROUTE.candidates, clearCandidatesBody(clear, 'oldest'), signal, PLAN_TIMEOUT_MS)
+        })
       }
 
       /**
@@ -740,7 +760,7 @@
         const clear = state.clear
         if (clear === null) return Promise.resolve({ ok: false, reason: 'badState' })
         const handle = beginDialogFetch()
-        return request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        return requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return { ok: false, reason: 'superseded' }
           if (envelope.transport) {
             failDelete('plan', { transport: envelope.transport })
@@ -1719,7 +1739,7 @@
         if (clear === null) return
         dialogStore.setState({ clear: Object.assign({}, clear, { resyncs: clear.resyncs + 1 }) })
         const handle = beginDialogFetch()
-        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
           if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
           if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }
@@ -1767,7 +1787,7 @@
         const clear = dialogStore.getSnapshot().clear
         if (clear === null) return
         const handle = beginDialogFetch()
-        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
           if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
           if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }

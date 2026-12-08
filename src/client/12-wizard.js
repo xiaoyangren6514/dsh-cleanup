@@ -27,14 +27,29 @@
       const notice = state.wizardNotice
       const workspaces = inventory && Array.isArray(inventory.workspaces) ? inventory.workspaces : []
       const total = typeof preview.total === 'number' ? preview.total : candidates.length
-      const totals = preview.totals || { count: 0, bytes: 0 }
+      const totals = preview.totals && typeof preview.totals === 'object' ? preview.totals : { count: 0, bytes: 0 }
       const deletableRows = candidates.filter(function (row) { return row && row.deletable === true })
       const selectAllCap = Math.min(WIZARD_TARGET_MAX, deletableRows.length)
       const allDeletableSelected = selected.length > 0 && selected.length >= selectAllCap
       const truncated = preview.truncated === true
-      const lowerBoundTotal = preview.status === 'ready' && (truncated || candidates.some(function (row) {
-        return row && row.sizeBytes === null
-      }))
+      const pageOffset = typeof preview.offset === 'number' && preview.offset >= 0
+        ? preview.offset
+        : (typeof state.wizardOffset === 'number' && state.wizardOffset > 0 ? state.wizardOffset : 0)
+      const nextOffset = typeof preview.nextOffset === 'number' && preview.nextOffset > pageOffset ? preview.nextOffset : null
+      const unknownSizeCount = typeof totals.unknownSizeCount === 'number' && totals.unknownSizeCount > 0 ? totals.unknownSizeCount : 0
+      const bytesComplete = totals.bytesComplete !== false
+      const activity = preview.activity && typeof preview.activity === 'object' ? preview.activity : null
+      const activityFilterOn = (preview.filters && typeof preview.filters === 'object' && Number(preview.filters.inactiveForDays) > 0) ||
+        Number(filters.inactiveForDays) > 0
+      // An older Host has no offset/nextOffset, so a truncated reply is still a real cut; a 0.6.5
+      // Host paginates and the pager, not the truncation note, explains the cut.
+      const truncatedWithoutPager = truncated && nextOffset === null
+      const lowerBoundTotal = preview.status === 'ready' && (
+        bytesComplete === false ||
+        unknownSizeCount > 0 ||
+        truncatedWithoutPager ||
+        candidates.some(function (row) { return row && row.sizeBytes === null })
+      )
       const readyEmpty = preview.status === 'ready' && candidates.length === 0
       const previewError = preview.status === 'error' ? preview.error : null
 
@@ -52,12 +67,14 @@
       }, [store])
 
       const olderId = id + '-older'
+      const inactiveId = id + '-inactive'
       const archivedId = id + '-archived'
       const minBytesId = id + '-min-bytes'
       const workspaceId = id + '-workspace'
       const originId = id + '-origin'
       const sortId = id + '-sort'
       const requireId = id + '-require'
+      const excludePinnedId = id + '-exclude-pinned'
       const allId = id + '-select-all'
       const blockersId = function (index) { return id + '-row-' + index + '-blockers' }
       const errorId = function (base) { return base + '-error' }
@@ -112,11 +129,20 @@
           h('span', { className: 'dsh-cleanup-wizard-summary' }, plural(t, 'sessions.wizard.summary', total, {
             size: formatBytes(totals.bytes),
           })),
-          truncated
+          truncatedWithoutPager
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.truncated', { limit: formatNumber(WIZARD_PREVIEW_LIMIT) }))
             : null,
           lowerBoundTotal
-            ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.lowerBound'))
+            ? h('span', { className: 'dsh-cleanup-muted' },
+              unknownSizeCount > 0
+                ? plural(t, 'sessions.wizard.unknownSizes', unknownSizeCount)
+                : t('sessions.wizard.lowerBound'))
+            : null,
+          activityFilterOn && activity && activity.unknown > 0
+            ? h('span', { className: 'dsh-cleanup-wizard-warn' }, plural(t, 'sessions.wizard.activityUnknown', activity.unknown))
+            : null,
+          activityFilterOn && activity && activity.truncated === true
+            ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.activityTruncated'))
             : null,
         )
         : null
@@ -155,6 +181,7 @@
               const blocked = candidate.deletable !== true
               const blockerText = candidate.blockerCodes.map(function (code) { return sessionCodeLabel(t, code) }).join('; ')
               const age = sessionAgeDays(candidate.createdAt)
+              const activityAge = candidate.activityAt === null ? null : sessionAgeDays(candidate.activityAt)
               return h('div', {
                 className: 'dsh-cleanup-wizard-row' + (blocked ? ' dsh-cleanup-wizard-row-blocked' : ''),
                 key: candidate.id,
@@ -176,6 +203,7 @@
                     // available on hover and in the checkbox's accessible name.
                     h('span', { className: 'dsh-cleanup-item-title', title: candidate.id }, middleEllipsis(title, 46)),
                     candidate.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
+                    candidate.pinned === true ? h(Badge, { tone: 'idle' }, t('sessions.wizard.badge.pinned')) : null,
                     candidate.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
                     candidate.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
                     blocked ? h(Badge, { tone: 'error' }, t('badge.notDeletable')) : null,
@@ -183,7 +211,17 @@
                   h('div', { className: 'dsh-cleanup-item-meta' },
                     h('span', { key: 'workspace', title: candidate.workspaceId || '' }, workspaceLabelFor(inventory, candidate.workspaceId, t)),
                     h(Sep, { key: 'sep-age' }),
-                    h('span', { key: 'age' }, plural(t, 'sessions.wizard.age', age, { days: formatNumber(age) })),
+                    // With a real write time, label creation explicitly so the two ages cannot be
+                    // confused; without one, the old single-age copy is unchanged.
+                    h('span', { key: 'age' }, plural(t, activityAge === null ? 'sessions.wizard.age' : 'sessions.wizard.createdAge', age, { days: formatNumber(age) })),
+                    activityAge === null ? null : h(Sep, { key: 'sep-activity' }),
+                    activityAge === null
+                      ? null
+                      : h('span', {
+                        key: 'activity',
+                        className: 'dsh-cleanup-wizard-activity',
+                        title: candidate.activitySource ? t('sessions.wizard.activitySource', { source: candidate.activitySource }) : undefined,
+                      }, plural(t, 'sessions.wizard.activityAge', activityAge, { days: formatNumber(activityAge) })),
                     h(Sep, { key: 'sep-size' }),
                     candidate.sizeBytes === null
                       ? h('span', { key: 'size' }, t('measure.unmeasured'))
@@ -195,6 +233,25 @@
                 ),
               )
             }),
+          ),
+          h('div', { className: 'dsh-cleanup-wizard-pager' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              disabled: pageOffset <= 0,
+              onClick: function () { store.setWizardPage(Math.max(0, pageOffset - WIZARD_PREVIEW_LIMIT)) },
+            }, t('sessions.wizard.prevPage')),
+            h('span', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.pageRange', {
+              from: formatNumber(pageOffset + 1),
+              to: formatNumber(pageOffset + candidates.length),
+              total: formatNumber(total),
+            })),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              disabled: nextOffset === null,
+              onClick: function () { if (nextOffset !== null) store.setWizardPage(nextOffset) },
+            }, t('sessions.wizard.nextPage')),
           ),
         )
         : null
@@ -222,7 +279,21 @@
         ),
         h('fieldset', { className: 'dsh-cleanup-wizard-filters' },
           h('legend', { className: 'dsh-cleanup-wizard-legend' }, t('sessions.wizard.legend')),
+          h('div', { className: 'dsh-cleanup-wizard-quick', role: 'group', 'aria-label': t('sessions.wizard.quick') },
+            h('span', { className: 'dsh-cleanup-wizard-quick-label' }, t('sessions.wizard.quick')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.applyWizardQuickRule('archivedInactive') },
+            }, t('sessions.wizard.quick.archivedInactive')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.applyWizardQuickRule('largeUnpinned') },
+            }, t('sessions.wizard.quick.largeUnpinned')),
+          ),
           filterNumberRow(olderId, 'olderThanDays', 'sessions.wizard.olderThanDays', 'sessions.wizard.olderThanDaysHint', 0, WIZARD_MAX_OLDER_DAYS, 1),
+          filterNumberRow(inactiveId, 'inactiveForDays', 'sessions.wizard.inactiveForDays', 'sessions.wizard.inactiveForDaysHint', 0, WIZARD_MAX_OLDER_DAYS, 1),
           filterSelectRow(archivedId, 'archived', 'sessions.wizard.archived', filters.archived === 'only' || filters.archived === 'exclude' ? filters.archived : 'all', [
             { value: 'all', labelKey: 'sessions.wizard.archived.all' },
             { value: 'only', labelKey: 'sessions.wizard.archived.only' },
@@ -248,6 +319,16 @@
               onChange: function (event) { store.setWizardFilter('requireDeletable', event.target.checked) },
             }),
             h('span', null, t('sessions.wizard.requireDeletable')),
+          ),
+          h('label', { className: 'dsh-cleanup-wizard-toggle', htmlFor: excludePinnedId },
+            h('input', {
+              id: excludePinnedId,
+              className: 'dsh-cleanup-check',
+              type: 'checkbox',
+              checked: filters.excludePinned === true,
+              onChange: function (event) { store.setWizardFilter('excludePinned', event.target.checked) },
+            }),
+            h('span', null, t('sessions.wizard.excludePinned')),
           ),
           h('div', { className: 'dsh-cleanup-wizard-field', key: 'sort' },
             h('label', { className: 'dsh-cleanup-wizard-field-label', htmlFor: sortId }, t('sessions.wizard.sort')),
@@ -296,4 +377,3 @@
         ),
       )
     }
-

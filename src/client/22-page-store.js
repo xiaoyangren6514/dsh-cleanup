@@ -385,6 +385,14 @@
       let wizardRequestKey = null
       let wizardNoticeSeq = 0
       let wizardFocusSeq = 0
+      /**
+       * One-click common rules (0.6.5). They are presets, not cumulative tweaks: applying one
+       * resets the other candidate filters so the result is what the label promises.
+       */
+      const WIZARD_QUICK_RULES = {
+        archivedInactive: { archived: 'only', inactiveForDays: '90' },
+        largeUnpinned: { minBytesMb: '100', excludePinned: true },
+      }
 
       function clearWizardDebounce() {
         if (wizardDebounceTimer !== null) {
@@ -399,6 +407,21 @@
         requests.end(handle)
       }
 
+      /**
+       * A rule or page change must never leave the previous page confirmable: drop the rows and the
+       * page-scoped selection at once, before the debounce elapses or a slow request answers.
+       */
+      function invalidateWizardPreview() {
+        clearWizardDebounce()
+        abortWizardPreview()
+        pageStore.setState(function (current) {
+          return Object.assign({}, current, {
+            wizardPreview: Object.assign(initialWizardPreview(), { status: 'loading' }),
+            wizardSelected: [],
+          })
+        })
+      }
+
       /** Open the inline wizard with fresh rules; the first preview is immediate. */
       function openWizard() {
         clearWizardDebounce()
@@ -408,6 +431,7 @@
           wizardOpen: true,
           wizardFilters: defaultWizardFilters(),
           wizardSort: 'oldest',
+          wizardOffset: 0,
           wizardSelected: [],
           wizardPreview: initialWizardPreview(),
           wizardNotice: null,
@@ -423,6 +447,7 @@
         wizardFocusSeq += 1
         pageStore.setState({
           wizardOpen: false,
+          wizardOffset: 0,
           wizardSelected: [],
           wizardPreview: initialWizardPreview(),
           wizardNotice: null,
@@ -439,11 +464,14 @@
       function setWizardFilter(field, value) {
         const state = pageStore.getSnapshot()
         if (!state.wizardFilters || !Object.prototype.hasOwnProperty.call(state.wizardFilters, field)) return
+        if (state.wizardFilters[field] === value) return Promise.resolve()
         pageStore.setState(function (current) {
           const filters = Object.assign({}, current.wizardFilters)
           filters[field] = value
-          return Object.assign({}, current, { wizardFilters: filters, wizardNotice: null })
+          // Any rule change starts a new result set at its first page.
+          return Object.assign({}, current, { wizardFilters: filters, wizardOffset: 0, wizardNotice: null })
         })
+        invalidateWizardPreview()
         scheduleWizardPreview()
         return Promise.resolve()
       }
@@ -451,8 +479,37 @@
       function setWizardSort(sort) {
         if (sort !== 'oldest' && sort !== 'largest') return
         if (pageStore.getSnapshot().wizardSort === sort) return
-        pageStore.setState({ wizardSort: sort, wizardNotice: null })
+        pageStore.setState({ wizardSort: sort, wizardOffset: 0, wizardNotice: null })
+        invalidateWizardPreview()
         scheduleWizardPreview()
+        return Promise.resolve()
+      }
+
+      /** Apply one of the common rules as a complete preset. */
+      function applyWizardQuickRule(rule) {
+        const patch = WIZARD_QUICK_RULES[rule]
+        if (!patch) return Promise.resolve()
+        pageStore.setState(function (current) {
+          return Object.assign({}, current, {
+            wizardFilters: Object.assign(defaultWizardFilters(), patch),
+            wizardOffset: 0,
+            wizardNotice: null,
+          })
+        })
+        invalidateWizardPreview()
+        scheduleWizardPreview()
+        return Promise.resolve()
+      }
+
+      /** Fetch one page of the current result set; a page change is immediate, not debounced. */
+      function setWizardPage(offset) {
+        const state = pageStore.getSnapshot()
+        if (state.wizardOpen !== true) return Promise.resolve()
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return Promise.resolve()
+        if (offset === (typeof state.wizardOffset === 'number' ? state.wizardOffset : 0)) return Promise.resolve()
+        pageStore.setState({ wizardOffset: offset, wizardNotice: null })
+        invalidateWizardPreview()
+        scheduleWizardPreview(0)
         return Promise.resolve()
       }
 
@@ -470,14 +527,18 @@
         if (disposed) return Promise.resolve()
         const state = pageStore.getSnapshot()
         if (state.wizardOpen !== true) return Promise.resolve()
-        const validation = validateWizardForm(t, state.wizardFilters, state.wizardSort, state.inventory)
+        const requestedOffset = typeof state.wizardOffset === 'number' && Number.isSafeInteger(state.wizardOffset) && state.wizardOffset > 0
+          ? state.wizardOffset
+          : 0
+        const validation = validateWizardForm(t, state.wizardFilters, state.wizardSort, state.inventory, requestedOffset)
         if (validation.ok !== true) {
           wizardRequestKey = null
           pageStore.setState({
             wizardPreview: Object.assign(initialWizardPreview(), {
               status: 'error',
               fieldErrors: validation.fieldErrors,
-            })
+            }),
+            wizardSelected: [],
           })
           return Promise.resolve()
         }
@@ -495,7 +556,10 @@
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport) {
-            pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: envelope.transport } }) })
+            pageStore.setState({
+              wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: envelope.transport } }),
+              wizardSelected: [],
+            })
             return
           }
           if (envelope.ok !== true) {
@@ -507,10 +571,16 @@
               const formField = field === 'minBytes' ? 'minBytesMb' : field
               const fieldErrors = {}
               fieldErrors[formField] = settingsFieldError(t, error, field, wizardFieldLabel(t, field))
-              pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error, fieldErrors: fieldErrors }) })
+              pageStore.setState({
+                wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error, fieldErrors: fieldErrors }),
+                wizardSelected: [],
+              })
               return
             }
-            pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error }) })
+            pageStore.setState({
+              wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error }),
+              wizardSelected: [],
+            })
             return
           }
           const normalized = normalizeCandidates(envelope)
@@ -520,8 +590,12 @@
               status: 'ready',
               candidates: normalized.candidates,
               total: normalized.total,
+              // Older Hosts echo neither offset nor nextOffset; keep the requested page number.
+              offset: normalized.offset === null ? requestedOffset : normalized.offset,
+              nextOffset: normalized.nextOffset,
               truncated: normalized.truncated,
               totals: normalized.totals,
+              activity: normalized.activity,
               filters: normalized.filters,
               sort: normalized.sort,
               error: null,
@@ -533,7 +607,10 @@
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: 'network' } }) })
+          pageStore.setState({
+            wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: 'network' } }),
+            wizardSelected: [],
+          })
         })
       }
 
@@ -546,7 +623,8 @@
       function toggleWizardCandidate(sessionId) {
         const state = pageStore.getSnapshot()
         if (state.wizardOpen !== true || typeof sessionId !== 'string' || sessionId === '') return
-        const rows = state.wizardPreview.candidates
+        if (!state.wizardPreview || state.wizardPreview.status !== 'ready') return
+        const rows = Array.isArray(state.wizardPreview.candidates) ? state.wizardPreview.candidates : []
         let row = null
         for (let i = 0; i < rows.length; i += 1) {
           if (rows[i] && rows[i].id === sessionId) { row = rows[i]; break }
@@ -569,6 +647,7 @@
 
       function selectAllWizardCandidates() {
         const state = pageStore.getSnapshot()
+        if (!state.wizardPreview || state.wizardPreview.status !== 'ready') return
         pageStore.setState({ wizardSelected: wizardDefaultSelection(state.wizardPreview.candidates) })
       }
 
@@ -579,7 +658,9 @@
       /** Choice → plan targets, in the preview's list order (never a direct delete). */
       function wizardTargets() {
         const state = pageStore.getSnapshot()
-        const rows = state.wizardPreview.candidates
+        const preview = state.wizardPreview
+        if (!preview || preview.status !== 'ready') return []
+        const rows = Array.isArray(preview.candidates) ? preview.candidates : []
         const selected = state.wizardSelected
         const chosen = {}
         for (let i = 0; i < selected.length; i += 1) chosen[selected[i]] = true
@@ -1841,7 +1922,9 @@
         openWizard: openWizard,
         closeWizard: closeWizard,
         setWizardFilter: setWizardFilter,
+        applyWizardQuickRule: applyWizardQuickRule,
         setWizardSort: setWizardSort,
+        setWizardPage: setWizardPage,
         retryWizardPreview: retryWizardPreview,
         toggleWizardCandidate: toggleWizardCandidate,
         selectAllWizardCandidates: selectAllWizardCandidates,

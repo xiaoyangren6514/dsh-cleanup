@@ -4546,3 +4546,205 @@ test('0.6.5: capped audit lists render "N of M" and BUSY has a retry message', (
   assert.match(source, /itemsTotal: typeof value\.itemsTotal === 'number'/)
   assert.match(source, /'error\.BUSY':/)
 })
+
+// ---------------------------------------------------------------------------------------------
+// 0.6.5 rule selection: quick rules, independent inactivity/pin filters, pagination and capacity.
+// ---------------------------------------------------------------------------------------------
+
+/** A candidates page in the 0.6.5 wire shape (offset/nextOffset/totals completeness/activity). */
+function candidatePage(rows, overrides) {
+  return Object.assign({
+    ok: true,
+    candidates: rows,
+    total: rows.length,
+    offset: 0,
+    nextOffset: null,
+    truncated: false,
+    totals: { count: rows.length, bytes: 0, bytesComplete: true, unknownSizeCount: 0 },
+  }, overrides || {})
+}
+
+test('wizard: quick rules set independent inactivity/pin filters and keep the old wire when unused', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const bodies = []
+  world.setCandidatesResponse((body) => {
+    bodies.push(body)
+    return candidatePage([])
+  })
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  store.setTab('sessions')
+  await store.openWizard()
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'first preview')
+
+  // An untouched rule set is a request an older Host already accepts: no new filter keys.
+  assert.equal(bodies[0].filters.inactiveForDays, undefined, 'inactiveForDays is opt-in on the wire')
+  assert.equal(bodies[0].filters.excludePinned, undefined, 'excludePinned is opt-in on the wire')
+
+  // "Archived and no log activity for 90 days" is one preset, not a cumulative tweak.
+  store.applyWizardQuickRule('archivedInactive')
+  assert.equal(store.getSnapshot().wizardFilters.archived, 'only')
+  assert.equal(store.getSnapshot().wizardFilters.inactiveForDays, '90')
+  await waitFor(() => bodies.length === 2 && bodies[1].filters.inactiveForDays === 90, 'archived quick rule')
+  assert.equal(bodies[1].filters.archived, 'only')
+  assert.equal(bodies[1].filters.excludePinned, undefined)
+
+  // "At least 100 MB and not pinned" is the other preset; it replaces the first one.
+  store.applyWizardQuickRule('largeUnpinned')
+  assert.equal(store.getSnapshot().wizardFilters.minBytesMb, '100')
+  assert.equal(store.getSnapshot().wizardFilters.excludePinned, true)
+  assert.equal(store.getSnapshot().wizardFilters.inactiveForDays, '0', 'quick rules are presets, not cumulative')
+  await waitFor(() => bodies.length === 3 && bodies[2].filters.excludePinned === true, 'large quick rule')
+  assert.equal(bodies[2].filters.minBytes, 100 * 1024 * 1024)
+  assert.equal(bodies[2].filters.inactiveForDays, undefined)
+  store.dispose()
+})
+
+test('wizard: real pagination requests by offset and never confirms the previous page', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const bodies = []
+  world.setCandidatesResponse((body) => {
+    bodies.push(body)
+    const offset = typeof body.offset === 'number' ? body.offset : 0
+    if (offset === 0) {
+      return candidatePage(candidateRows(3), {
+        total: 5,
+        offset: 0,
+        nextOffset: 3,
+        truncated: true,
+        totals: { count: 5, bytes: 30, bytesComplete: true, unknownSizeCount: 0 },
+      })
+    }
+    return candidatePage([
+      { id: 'session-3', cwd: '/tmp/proj-3', deletable: true },
+      { id: 'session-4', cwd: '/tmp/proj-4', deletable: true },
+    ], { total: 5, offset: 3, nextOffset: null, totals: { count: 5, bytes: 30, bytesComplete: true, unknownSizeCount: 0 } })
+  })
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  store.setTab('sessions')
+  await store.openWizard()
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'first page')
+  assert.equal(store.getSnapshot().wizardPreview.nextOffset, 3)
+  assert.deepEqual(store.wizardTargets().map((target) => target.id), ['session-0', 'session-1', 'session-2'])
+
+  store.setWizardPage(3)
+  const loading = store.getSnapshot()
+  assert.equal(loading.wizardPreview.status, 'loading', 'the old page leaves reviewable state immediately')
+  assert.deepEqual(loading.wizardSelected, [], 'the previous page selection cannot be confirmed')
+  assert.deepEqual(store.wizardTargets(), [], 'no review targets while the next page is loading')
+
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready' && store.getSnapshot().wizardPreview.offset === 3, 'second page')
+  assert.equal(bodies[bodies.length - 1].offset, 3)
+  assert.deepEqual(store.wizardTargets().map((target) => target.id), ['session-3', 'session-4'])
+  store.dispose()
+})
+
+test('wizard: a rule change drops an in-flight preview during the debounce window', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  let releaseStale = null
+  let calls = 0
+  world.setCandidatesResponse((body) => {
+    calls += 1
+    if (calls === 1) {
+      return new Promise((resolve) => {
+        releaseStale = () => resolve(candidatePage(candidateRows(3), { total: 3 }))
+      })
+    }
+    return candidatePage([{ id: 'fresh-1', cwd: '/tmp/fresh-1', deletable: true }], { total: 1 })
+  })
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  store.setTab('sessions')
+  await store.openWizard()
+  await waitFor(() => typeof releaseStale === 'function', 'first request in flight')
+
+  store.setWizardFilter('archived', 'only')
+  assert.equal(store.getSnapshot().wizardPreview.status, 'loading')
+  assert.deepEqual(store.wizardTargets(), [], 'a debounced rule change leaves nothing reviewable')
+  releaseStale()
+  await sleep(50)
+  assert.deepEqual(store.getSnapshot().wizardPreview.candidates, [], 'the superseded response is ignored')
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'fresh preview')
+  assert.deepEqual(store.getSnapshot().wizardPreview.candidates.map((row) => row.id), ['fresh-1'])
+  store.dispose()
+})
+
+test('wizard: capacity is a lower bound and activity time is shown apart from creation', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const createdAt = Date.now() - 5 * 86400000
+  const activityAt = Date.now() - 2 * 86400000
+  world.setCandidatesResponse(() => ({
+    ok: true,
+    candidates: [{
+      id: 'session-idle',
+      cwd: '/tmp/idle',
+      createdAt: createdAt,
+      sizeBytes: null,
+      activityAt: activityAt,
+      activitySource: 'jsonl-mtime',
+      archived: true,
+      pinned: false,
+      deletable: true,
+    }],
+    total: 3,
+    offset: 0,
+    nextOffset: null,
+    truncated: false,
+    totals: { count: 3, bytes: 1024, bytesComplete: false, unknownSizeCount: 2 },
+    activity: { source: 'jsonl-mtime', scanned: 3, known: 1, unknown: 2, truncated: false },
+  }))
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  store.setTab('sessions')
+  await store.openWizard()
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'preview')
+  store.setWizardFilter('inactiveForDays', '90')
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'filtered preview')
+  const preview = store.getSnapshot().wizardPreview
+  assert.equal(preview.totals.bytesComplete, false)
+  assert.equal(preview.totals.unknownSizeCount, 2)
+  assert.equal(preview.activity.unknown, 2)
+  assert.equal(preview.candidates[0].activitySource, 'jsonl-mtime')
+
+  api.createPageStore = () => store
+  const section = world.registrations.find((entry) => entry.options.name === 'settings.section')
+  const text = collectText(renderDeep(section.component({ api, t: api.t })))
+  assert.match(text, /其中 2 项未测量大小/, 'the capacity total is marked as a lower bound')
+  assert.match(text, /有 2 项日志活动时间未知/, 'unknown activity is not silently treated as inactive')
+  assert.match(text, /创建于 5 天前/, 'creation time keeps its own label')
+  assert.match(text, /最近日志写入 2 天前/, 'activity time is shown separately')
+  store.dispose()
+})
+
+test('workspace clear: candidates are ordered deletable-first with an oldest fallback for old Hosts', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse((body) => {
+    if (body.sort === 'deletable') {
+      return { ok: false, error: { code: 'BAD_REQUEST', message: 'Unknown sort.', details: { field: 'sort' } } }
+    }
+    return candidatePage(candidateRows(2), { totals: { count: 2, bytes: 0 } })
+  })
+  clearMenuAction(world).run()
+  const api = slotApi(world, 'shell.overlay')
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review after fallback')
+  const candidateCalls = world.calls.filter((call) => call.url.endsWith('cleanup.candidates'))
+  assert.equal(candidateCalls[0].body.sort, 'deletable', 'the first page asks the Host to hide blockers')
+  assert.equal(candidateCalls[1].body.sort, 'oldest', 'an older Host still clears with its only supported sort')
+  assert.equal(api.dialogStore.getSnapshot().clear.deletable, 2)
+  api.disposeDialog()
+})
