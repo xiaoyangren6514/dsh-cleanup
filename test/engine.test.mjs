@@ -3540,6 +3540,64 @@ describe('trash restore: workspace order and members', () => {
     assert.deepEqual(world.entities.get('restored-ws-1').sessionIds, ['s2', 's1'])
   })
 
+  test('a workspace past the order cap still records the anchor window around itself', async () => {
+    const workspaces = Array.from({ length: 502 }, (_, index) => ({
+      id: `ws-${String(index).padStart(3, '0')}`,
+      // Only the reviewed workspace needs a real directory; every other registration supplies order.
+      create: index === 500,
+    }))
+    const world = await makeWorld({ workspaces })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws-500' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const workspaceEntry = (await trashEntries(world)).find((entry) => entry.meta?.kind === 'workspace-dir')
+    assert.ok(workspaceEntry)
+    const recordedOrder = workspaceEntry.meta.workspaceState.workspaceOrder
+    assert.ok(recordedOrder.includes('ws-500'), 'the recorded window must name the deleted registration')
+    assert.ok(recordedOrder.length <= 500)
+
+    const restored = await engine.trashRestore({ entryId: workspaceEntry.entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(restored.orderRestored, true)
+    const order = [...world.entities.keys()]
+    assert.equal(order.indexOf('restored-ws-1'), order.indexOf('ws-499') + 1)
+    assert.equal(order.indexOf('ws-501'), order.indexOf('restored-ws-1') + 1)
+  })
+
+  test('a member snapshot beyond the cap reports the real total and the omitted count', async () => {
+    const members = Array.from({ length: 1001 }, (_, index) => `m-${index}`)
+    const world = await makeWorld({ workspaces: [{ id: 'ws-big', sessionIds: members }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws-big' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const workspaceEntry = (await trashEntries(world)).find((entry) => entry.meta?.kind === 'workspace-dir')
+    assert.ok(workspaceEntry)
+    assert.equal(workspaceEntry.meta.workspaceState.sessionIds.length, 1000)
+    assert.equal(workspaceEntry.meta.workspaceState.memberTotal, 1001)
+
+    const restored = await engine.trashRestore({ entryId: workspaceEntry.entryId })
+    assert.equal(restored.ok, true)
+    assert.deepEqual(restored.membersRestored, { total: 1001, omitted: 1, attached: 0, missing: 1000, failed: 0 })
+  })
+
+  test('a session outside the first 1000 members keeps its registry neighbours', async () => {
+    const members = Array.from({ length: 1002 }, (_, index) => `m-${index}`)
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws-big', sessionIds: members }],
+      sessions: [{ id: 'm-1001', content: 'tail\n' }],
+    })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'm-1001' }], mode: 'trash' }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const sessionEntry = (await trashEntries(world)).find((entry) => entry.meta?.kind === 'session')
+    assert.ok(sessionEntry)
+    assert.deepEqual(sessionEntry.meta.workspaceMemberState, {
+      workspacePath: world.dirOf('ws-big'),
+      before: 'm-1000',
+      after: null,
+    })
+  })
+
   test('an unavailable workspace ordering API restores the files and reports a structured warning', async () => {
     const world = await makeWorld({
       workspaces: [
