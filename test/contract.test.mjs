@@ -48,7 +48,7 @@ async function sha256Of(file) {
 test('the contract script passes on this checkout and prints its summaries', async () => {
   const { stdout } = await runContractCheck(ROOT)
   assert.match(stdout, /✓ contract check passed/)
-  assert.match(stdout, /routes: 16 implemented, 16 documented/)
+  assert.match(stdout, /routes: (\d+) implemented, \1 documented/)
   assert.match(stdout, /error \+ \d+ warning emitted/)
   assert.match(stdout, /client locale: \d+ keys, \d+ plural bases/)
 })

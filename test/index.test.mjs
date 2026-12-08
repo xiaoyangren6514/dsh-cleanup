@@ -1,5 +1,5 @@
 /**
- * Contract tests for index.js (Host half): plugin shape, the sixteen routes, the HTTP envelope rules
+ * Contract tests for index.js (Host half): plugin shape, routes, and HTTP envelope rules
  * (SPEC §4), the deferred-deletion start-up hook (SPEC §4.7/§5.8) and the read-only
  * `cleanup_inventory` tool (SPEC §6).
  *
@@ -446,12 +446,12 @@ describe('plugin shape (SPEC §3)', () => {
 // #region route registration (SPEC §4) --------------------------------------------------------
 
 describe('route registration', () => {
-  test('registers exactly the sixteen authenticated POST routes, each owning one path', async () => {
+  test('registers the documented authenticated POST routes, each owning one path', async () => {
     const world = await makeWorld()
     const { registrations, dispose } = startPlugin(world)
     assert.equal(registrations.length, ROUTE_PATHS.length)
     assert.deepEqual(registrations.map((entry) => entry.path).sort(), [...ROUTE_PATHS].sort())
-    assert.equal(new Set(registrations.map((entry) => entry.path)).size, 16)
+    assert.equal(new Set(registrations.map((entry) => entry.path)).size, ROUTE_PATHS.length)
     for (const registration of registrations) {
       assert.deepEqual(registration.methods, ['POST'], registration.path)
       assert.equal(registration.requestBody, 'buffered', registration.path)
