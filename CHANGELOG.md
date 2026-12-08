@@ -14,6 +14,8 @@ runtime dependencies were added; trash metadata v1/v2 and every existing route s
 
 - Bind immediate plans to filesystem identities and recheck them before each mutation. Keep an
   active Host's cross-process lock for the duration of its work, and report unavailable locks.
+- Keep a running queue entry protected from cancellation or replacement while its Host is alive.
+  Queue edits made during start-up become eligible on the next start.
 - Review the exact set before emptying the trash on a dedicated route. Preserve incomplete entries
   for retry and report the applied, missing and failed entries. Restore known workspace memberships
   and relative order.

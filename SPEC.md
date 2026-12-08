@@ -997,8 +997,9 @@ are reported in the run summary's `reason`/`retainedTargets` (§4.7).
 the trash under `trashMaxBytes`, at most 50). The UI may offer one click to purge exactly those entries;
 nothing is ever deleted automatically.
 
-The start-up run claims one queue entry at a time (`inFlight` marker under the queue lock) so a long run
-does not block `defer`/`cancel`; an entry whose claim is older than 10 minutes is retried.
+The start-up run claims one entry at a time under the queue lock. A fresh claim, or an older claim
+whose start-up process is still alive, refuses cancellation and replacement with `DEFERRED_BUSY`.
+Other entries remain editable while the claimed entry runs.
 
 `deferred.requeue` refuses with `DEFERRED_FULL` when putting the selected retained entries back would
 exceed the 100-entry active-queue cap; it never evicts an already-queued deletion to make room. Only entries
@@ -1016,10 +1017,9 @@ are written back into the same queue entry and retried at the next start. A root
 blocker on a swept-in item (a subagent log, a session pulled in by `includeSessions`, a cross-process
 write claim on a non-root item) cannot be isolated without changing what the user reviewed, so such
 an entry is not split at all: nothing runs and it is recorded `skipped`.
-Eligibility for a run is the **set of entry ids present when that run claimed the queue**, not a
-wall-clock comparison: the same run cannot claim its own remainder again, an entry queued mid-run
-waits for the next start, and a clock rollback can neither hide an old entry nor leave a remainder
-unclaimed.
+The run snapshots eligible entry IDs and their reviewed options. New entries and replacements made
+during the run wait for the next start, even if a replacement retains the same queue ID. The run
+cannot claim its own remainder again. A wall-clock rollback does not change eligibility.
 A result whose queue write failed carries `persistenceError`: the entry's in-flight marker is cleared
 best-effort so the next start retries it instead of waiting out the 10-minute stale window.
 
