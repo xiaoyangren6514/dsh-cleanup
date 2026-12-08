@@ -77,6 +77,7 @@
       // so `retryAction` re-runs through `runAction` (busy flag, abort handle,
       // one in-flight request, reload on success) instead of a bare fetch.
       let lastAction = null
+      let trashQueryTimer = null
       // Session usage (SPEC §10 "Usage (0.6.0)"): ids waiting for a chunk, one in-flight request
       // at a time, plus the ids of the last failed chunk so the retry re-asks exactly those.
       let usageQueue = []
@@ -250,10 +251,16 @@
       }
 
       function loadTrash() {
+        if (trashQueryTimer !== null) {
+          clearTimeout(trashQueryTimer)
+          trashQueryTimer = null
+        }
         const handle = requests.begin('trash')
         const controller = handle.controller
+        const state = pageStore.getSnapshot()
+        const query = { offset: state.trashOffset, limit: TRASH_PAGE_SIZE, sort: state.trashSort, query: state.trashQuery.trim() }
         pageStore.setState({ trashLoading: true, trashError: null })
-        return request(ROUTE.trashList, {}, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
+        return request(ROUTE.trashList, query, controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport || envelope.ok !== true) {
@@ -261,11 +268,16 @@
             return
           }
           const trash = normalizeTrash(envelope)
+          const total = trash.totals.entries
+          if (query.offset > 0 && trash.entries.length === 0 && Number.isSafeInteger(total) && total <= query.offset) {
+            pageStore.setState({ trashOffset: Math.floor(Math.max(0, total - 1) / TRASH_PAGE_SIZE) * TRASH_PAGE_SIZE })
+            return loadTrash()
+          }
           pageStore.setState(function (current) {
             // If the armed entry disappeared (restored elsewhere / refreshed
             // away), disarm instead of leaving an invisible pending confirmation.
             let confirmPurge = current.confirmPurge
-            if (confirmPurge !== null && confirmPurge !== 'all') {
+            if (confirmPurge !== null && confirmPurge !== 'all' && confirmPurge !== 'suggest') {
               const entries = Array.isArray(trash.entries) ? trash.entries : []
               let found = false
               for (let i = 0; i < entries.length; i += 1) {
@@ -289,6 +301,31 @@
           requests.end(handle)
           pageStore.setState({ trashLoading: false, trashError: { transport: 'network' } })
         })
+      }
+
+      function setTrashQuery(value) {
+        const query = String(value || '').slice(0, SESSION_SEARCH_MAX)
+        if (query === pageStore.getSnapshot().trashQuery) return
+        setConfirmPurge(null)
+        requests.end(requests.begin('trash'))
+        pageStore.setState({ trashQuery: query, trashOffset: 0, trashLoading: true, trashError: null })
+        if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
+        trashQueryTimer = setTimeout(loadTrash, TRASH_QUERY_DEBOUNCE_MS)
+      }
+
+      function setTrashSort(sort) {
+        if (!['newest', 'oldest', 'largest', 'title'].includes(sort) || pageStore.getSnapshot().trashSort === sort) return
+        setConfirmPurge(null)
+        pageStore.setState({ trashSort: sort, trashOffset: 0 })
+        return loadTrash()
+      }
+
+      function setTrashOffset(offset) {
+        const state = pageStore.getSnapshot()
+        if (state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
+        setConfirmPurge(null)
+        pageStore.setState({ trashOffset: offset })
+        return loadTrash()
       }
 
       /** Load the queued-deletion entries (lazy: only when the notice is expanded). */
@@ -842,15 +879,16 @@
       /** Arm then purge exactly the entries the Host suggested for the capacity warning. */
       function requestPurgeSuggested() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading) return Promise.resolve()
+        if (state.confirmPurge === 'suggest') {
+          if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
+          return runPurge({ entryIds: state.purgeSuggestedIds })
+        }
         const trash = trashOf(state.inventory)
         const ids = trash && Array.isArray(trash.suggestedEntryIds) ? trash.suggestedEntryIds : []
         if (ids.length === 0) return Promise.resolve()
-        if (state.confirmPurge === 'suggest') {
-          if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge(ids)
-        }
         setConfirmPurge('suggest')
+        pageStore.setState({ purgeSuggestedIds: ids.slice() })
         return Promise.resolve()
       }
 
@@ -1387,10 +1425,9 @@
         if (state.tab === tab) return
         // Switching tabs disarms a pending permanent-delete confirmation and
         // drops an announcement from a previous action so a remount cannot repeat it.
+        setConfirmPurge(null)
         pageStore.setState({
           tab: tab,
-          confirmPurge: null,
-          confirmPurgeAt: 0,
           actionError: null,
           actionNotice: null,
           // The inline open error belongs to the tab the user was on; leaving it clears the banner.
@@ -1511,9 +1548,13 @@
 
       function setConfirmPurge(value) {
         const next = value === undefined ? null : value
+        requests.end(requests.begin('purge-preview'))
         pageStore.setState({
           confirmPurge: next,
           confirmPurgeAt: next === null ? 0 : Date.now(),
+          purgePreviewLoading: false,
+          purgeReview: null,
+          purgeSuggestedIds: [],
         })
       }
 
@@ -1561,15 +1602,25 @@
             kind: 'restored',
             title: title,
             restoredTo: restoredTo,
-            reRegistered: !!(envelope && envelope.reRegistered === true),
-            stateRestored: stateRestored,
-            warnings: warnings,
-          }
-        }
+             reRegistered: !!(envelope && envelope.reRegistered === true),
+             stateRestored: stateRestored,
+             orderRestored: envelope.orderRestored === true || envelope.memberOrderRestored === true,
+             membersRestored: envelope.membersRestored ?? null,
+             workspaceAttached: envelope.workspaceAttached === true,
+             warnings: warnings,
+           }
+         }
         const count = envelope && typeof envelope.purged === 'number' && isFinite(envelope.purged)
           ? envelope.purged
           : (entryId === 'all' ? 0 : 1)
-        return { seq: actionNoticeSeq, kind: 'purged', count: count }
+        const failures = Array.isArray(envelope.results)
+          ? envelope.results.filter(function (row) { return row && row.status === 'failed' && typeof row.id === 'string' })
+          : []
+        return {
+          seq: actionNoticeSeq, kind: 'purged', count: count, failures: failures,
+          missing: boundedCount(envelope.missing, 0),
+          purgePlanId: envelope.retryable === true && typeof envelope.purgePlanId === 'string' ? envelope.purgePlanId : null,
+        }
       }
 
       function runAction(kind, entryId, operation) {
@@ -1577,8 +1628,10 @@
         lastAction = { kind: kind, entryId: entryId, operation: operation }
         const handle = requests.begin('action')
         const controller = handle.controller
+        setConfirmPurge(null)
         pageStore.setState({ actionBusy: { kind: kind, entryId: entryId }, actionError: null, actionNotice: null })
         return operation(controller.signal).then(function (envelope) {
+          if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope && envelope.transport) {
             pageStore.setState({
@@ -1614,8 +1667,8 @@
           // follow-up refresh after it settles makes sure the restored row appears without reload.
           if (kind === 'restore' && scheduleRestoreRefresh !== null) scheduleRestoreRefresh(refreshPending)
         }).catch(function (error) {
+          if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          if (isAbortError(error)) return
           pageStore.setState({
             actionBusy: null,
             actionError: { transport: 'network' },
@@ -1639,22 +1692,20 @@
         })
       }
 
-      function runPurge(entryIds) {
-        return runAction('purge', entryIds === null ? 'all' : entryIds[0], function (signal) {
-          // SPEC §4.5: emptying the trash is explicit `{ all: true }`, never an
-          // omission; the single-entry form keeps its request body on retry.
-          const payload = entryIds === null ? { all: true } : { entryIds: entryIds }
-          return request(ROUTE.trashPurge, payload, signal, REQUEST_TIMEOUT_MS)
+      function runPurge(payload) {
+        return runAction('purge', payload.all === true ? 'all' : payload.entryIds[0], function (signal) {
+          return request(ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
         })
       }
 
       function requestPurge(entryId) {
         const state = pageStore.getSnapshot()
+        if (state.actionBusy || state.trashLoading) return Promise.resolve()
         if (state.confirmPurge === entryId) {
           // The second click of a double click cannot complete the
           // irreversible action; the confirmation only counts after the cooldown.
           if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge([entryId])
+          return runPurge({ entryIds: [entryId] })
         }
         setConfirmPurge(entryId)
         return Promise.resolve()
@@ -1662,16 +1713,48 @@
 
       function requestPurgeAll() {
         const state = pageStore.getSnapshot()
-        if (state.confirmPurge === 'all') {
-          if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge(null)
+        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
+        if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
+          if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
+          return runPurge({ all: true, purgePlanId: state.purgeReview.purgePlanId })
         }
-        setConfirmPurge('all')
-        return Promise.resolve()
+        lastAction = { kind: 'purge-preview' }
+        const handle = requests.begin('purge-preview')
+        pageStore.setState({
+          confirmPurge: 'all', confirmPurgeAt: 0, purgePreviewLoading: true,
+          purgeReview: null, purgeSuggestedIds: [], actionError: null,
+        })
+        return request(ROUTE.trashPurge, { all: true, preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (requests.stale(handle)) return
+          requests.end(handle)
+          if (envelope.ok !== true || typeof envelope.purgePlanId !== 'string' || envelope.purgePlanId === ''
+            || !Number.isSafeInteger(envelope.entries) || envelope.entries < 0
+            || !Number.isFinite(envelope.expiresAt) || !Number.isFinite(envelope.bytes) || envelope.bytes < 0) {
+            setConfirmPurge(null)
+            pageStore.setState({ actionError: envelope.ok === true ? { transport: 'badResponse' } : toApiError(envelope) })
+            return
+          }
+          pageStore.setState({ purgePreviewLoading: false, purgeReview: envelope, confirmPurgeAt: Date.now() })
+        }).catch(function (error) {
+          if (isAbortError(error) || requests.stale(handle)) return
+          setConfirmPurge(null)
+          pageStore.setState({ actionError: { transport: 'network' } })
+        })
+      }
+
+      function retryPurgeFailures() {
+        const notice = pageStore.getSnapshot().actionNotice
+        if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        return runPurge(notice.purgePlanId !== null
+          ? { all: true, purgePlanId: notice.purgePlanId }
+          : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 
       function retryAction() {
         const action = lastAction
+        if (action?.kind === 'purge-preview') return requestPurgeAll()
+        if (action?.kind === 'purge' && action.entryId === 'all'
+          && ['PLAN_EXPIRED', 'PLAN_UNKNOWN', 'STATE_CHANGED'].includes(pageStore.getSnapshot().actionError?.code)) return requestPurgeAll()
         if (!action || typeof action.operation !== 'function') return Promise.resolve()
         return runAction(action.kind, action.entryId, action.operation)
       }
@@ -1688,6 +1771,7 @@
       function disposePage() {
         disposed = true
         clearWizardDebounce()
+        if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
         requests.dispose()
         usageGeneration += 1
         usageQueue = []
@@ -1705,6 +1789,9 @@
         subscribe: pageStore.subscribe,
         loadInventory: loadInventory,
         loadTrash: loadTrash,
+        setTrashQuery: setTrashQuery,
+        setTrashSort: setTrashSort,
+        setTrashOffset: setTrashOffset,
         measure: measure,
         measureUnmeasured: measureUnmeasured,
         stopMeasure: stopMeasure,
@@ -1736,6 +1823,7 @@
         requestPurge: requestPurge,
         requestPurgeAll: requestPurgeAll,
         requestPurgeSuggested: requestPurgeSuggested,
+        retryPurgeFailures: retryPurgeFailures,
         retryAction: retryAction,
         loadSettings: loadSettings,
         ensureSettingsLoaded: ensureSettingsLoaded,
@@ -1764,4 +1852,3 @@
         dispose: disposePage,
       }
     }
-

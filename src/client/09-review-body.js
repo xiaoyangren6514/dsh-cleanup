@@ -178,11 +178,15 @@
           ? h('div', { className: 'dsh-cleanup-muted', key: 'totals-refreshing' }, t('dialog.totalsRefreshing'))
           : (plan === null
             ? null
-            : h('div', { className: 'dsh-cleanup-totals' }, t('dialog.totals', {
-              size: formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
-              files: plural(t, 'count.file', totals.files),
-              dirs: plural(t, 'count.dir', totals.dirs),
-            }))),
+            : h('div', { className: 'dsh-cleanup-totals' },
+              h('div', null, t('dialog.totals', {
+                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true }) ? '≥ ' : '')
+                  + formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
+                files: plural(t, 'count.file', totals.files),
+                dirs: plural(t, 'count.dir', totals.dirs),
+              })),
+              h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.space.permanent' : 'dialog.space.trash')),
+            )),
         plan !== null && typeof plan.expiresAt === 'number'
           ? h('div', { className: 'dsh-cleanup-muted' }, t('dialog.expires', { time: formatTime(plan.expiresAt) || t('common.none') }))
           : null,
@@ -201,23 +205,47 @@
       }
 
       if (blockers.length > 0) {
+        const itemLabels = new Map()
+        for (const item of items) {
+          if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
+        }
+        for (const target of state.targets) {
+          if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
+        }
+        const reasons = new Map()
+        for (const blocker of blockers) {
+          const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
+          const text = deferrability.canDefer && code === 'SESSION_LIVE'
+            ? t('dialog.blocker.sessionHeld.liveItem')
+            : (deferrability.canDefer && code === 'SESSION_RUNNING'
+              ? t('dialog.blocker.sessionHeld.runningItem')
+              : (deferrability.canDefer && code === 'WORKSPACE_HAS_LIVE_SESSIONS'
+                ? t('dialog.blocker.sessionHeld.workspaceItem')
+                : localizedCode(t, 'error', code, blocker && blocker.message)))
+          const key = code + '\n' + text
+          if (!reasons.has(key)) reasons.set(key, { text: text, count: 0, targets: new Map() })
+          const reason = reasons.get(key)
+          reason.count += 1
+          const sessionId = blocker?.sessionId ?? (blocker?.target?.kind === 'session' ? blocker.target.id : null)
+          const workspaceId = blocker?.workspaceId ?? (blocker?.target?.kind === 'workspace' ? blocker.target.id : null)
+          const id = sessionId ?? workspaceId
+          if (typeof id === 'string' && id !== '') {
+            const title = itemLabels.get(id) || (sessionId ? resolveSessionLabel(t, catalog, { id: id }) : shortId(id))
+            reason.targets.set(id, title)
+          }
+        }
         children.push(h('div', { className: 'dsh-cleanup-section', key: 'blockers' },
           h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error' }, t('dialog.section.blockers')),
-          h('ul', { className: 'dsh-cleanup-notices' }, blockers.map(function (blocker, index) {
-            const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
-            // task-9: for a queueable plan, describe the cause instead of the old
-            // "restart and retry" dead end. The generic `error.SESSION_*` copies stay
-            // as the fallback for every other context (e.g. a failed delete).
-            const text = deferrability.canDefer && code === 'SESSION_LIVE'
-              ? t('dialog.blocker.sessionHeld.liveItem')
-              : (deferrability.canDefer && code === 'SESSION_RUNNING'
-                ? t('dialog.blocker.sessionHeld.runningItem')
-                : (deferrability.canDefer && code === 'WORKSPACE_HAS_LIVE_SESSIONS'
-                  ? t('dialog.blocker.sessionHeld.workspaceItem')
-                  : localizedCode(t, 'error', code, blocker && blocker.message)))
-            return h('li', { key: 'blocker-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-error', role: 'alert' },
+          h('ul', { className: 'dsh-cleanup-notices' }, Array.from(reasons, function ([key, reason]) {
+            const affected = reason.targets.size > 0
+              ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+                h('summary', null, t('dialog.blocker.affected', { count: formatNumber(reason.targets.size) })),
+                h('ul', null, Array.from(reason.targets, function ([id, title]) { return h('li', { key: id }, title) })),
+              )
+              : (reason.count > 1 ? h('div', null, t('dialog.blocker.affected', { count: formatNumber(reason.count) })) : null)
+            return h('li', { key: key, className: 'dsh-cleanup-notice dsh-cleanup-notice-error' },
               h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
-              h('span', null, text),
+              h('div', { className: 'dsh-cleanup-banner-text' }, h('div', { role: 'status' }, reason.text), affected),
             )
           })),
           deferrability.canDefer
@@ -719,4 +747,3 @@
       }
       return dialogSubText(t, targets, state, catalog)
     }
-

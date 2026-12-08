@@ -331,23 +331,29 @@
 
       function renderSessionRow(session) {
         const title = resolveSessionLabel(t, catalog, { id: session.id, cwd: session.cwd })
-        const measuredBytes = sessionMeasuredBytes(state, session)
-        const sizeKnown = measuredBytes !== null
-          ? measuredBytes
-          : (typeof session.sizeBytes === 'number' ? session.sizeBytes : null)
+        const sizeKnown = sessionSizeBytes(state, session)
+        const measurement = state.measured.sessions[session.id]
+        const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
+        const sizeHint = usedMeasurement
+          ? (measurement.truncated === true ? t('measure.truncated') : undefined)
+          : t('measure.logSnapshot')
         const sessionBlocked = Array.isArray(session.blockerCodes) && session.blockerCodes.length > 0
+        const blocked = session.deletable === false || sessionBlocked
+        const actionLabel = t(blocked ? 'action.viewBlockers' : 'action.delete')
         const sessionBlockedTitle = sessionBlocked
           ? session.blockerCodes.map(function (code) { return localizedCode(t, 'error', code, null) }).join('\n')
           : undefined
         const cwd = typeof session.cwd === 'string' ? session.cwd : ''
         return h('div', { className: 'dsh-cleanup-item', key: session.id },
-          h('input', {
-            className: 'dsh-cleanup-check',
-            type: 'checkbox',
-            checked: selectedSet[session.id] === true,
-            'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
-            onChange: function () { store.toggleSessionSelect(session.id) },
-          }),
+          h('label', { className: 'dsh-cleanup-row-select' },
+            h('input', {
+              className: 'dsh-cleanup-check',
+              type: 'checkbox',
+              checked: selectedSet[session.id] === true,
+              'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
+              onChange: function () { store.toggleSessionSelect(session.id) },
+            }),
+          ),
           h('div', { className: 'dsh-cleanup-item-main' },
             h('div', { className: 'dsh-cleanup-item-head' },
               h('span', { className: 'dsh-cleanup-item-title', title: title }, title),
@@ -355,7 +361,7 @@
               session.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
               session.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
               session.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
-              session.deletable === false || sessionBlocked
+              blocked
                 ? h(Badge, { tone: 'error', title: sessionBlockedTitle }, t('badge.notDeletable'))
                 : null,
             ),
@@ -373,7 +379,8 @@
               h(Sep, null),
               sizeKnown === null
                 ? h('span', null, t('measure.unmeasured'))
-                : h('span', { className: 'dsh-cleanup-size' }, formatBytes(sizeKnown)),
+                : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
+                  (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
             ),
           ),
@@ -401,11 +408,11 @@
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'aria-label': t('a11y.rowAction', { action: t('action.delete'), title: title }),
+              'aria-label': t('a11y.rowAction', { action: actionLabel, title: title }),
               onClick: function () {
                 onDelete([{ kind: 'session', id: session.id, title: title, cwd: session.cwd }])
               },
-            }, t('action.delete')),
+            }, actionLabel),
           ),
         )
       }
@@ -489,4 +496,3 @@
           : null,
       )
     }
-

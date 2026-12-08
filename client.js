@@ -80,6 +80,8 @@ window.__ModuleLoader__.load({
     const DEFERRED_TARGETS_MAX = 4
     /** Host restore warnings shown under the Trash tab before the rest is dropped (SPEC §4.5). */
     const TRASH_RESTORE_WARNINGS_MAX = 3
+    const TRASH_PAGE_SIZE = 100
+    const TRASH_QUERY_DEBOUNCE_MS = 250
     /** Cleanup-wizard preview cap (SPEC §4.9 limit) and the plan's target cap. */
     const WIZARD_PREVIEW_LIMIT = 100
     const WIZARD_TARGET_MAX = 64
@@ -161,7 +163,6 @@ window.__ModuleLoader__.load({
     /** Editable settings in display order; `trashRoot` is read-only and not saved. */
     const SETTINGS_BOOLEAN_FIELDS = ['allowPermanentDeletion', 'auditEnabled', 'gitSafetyCheck']
     const SETTINGS_ADVANCED_FIELDS = ['maxScanEntries', 'scanTimeoutMs', 'planTtlMs', 'maxPlans']
-
     // ------------------------------------------------------------------ copy
 
     const zh = {
@@ -181,6 +182,9 @@ window.__ModuleLoader__.load({
       'page.loading': '正在加载…',
       'page.error': '加载失败',
       'page.empty.workspaces': '还没有已注册的工作区。',
+      'workspace.search': '搜索工作区',
+      'workspace.noMatches': '没有匹配的工作区。',
+      'workspace.sort.registry': '工作区顺序',
       'page.empty.sessions': '还没有会话记录。',
       'page.empty.sessionsFiltered': '没有符合当前筛选条件的会话。',
       'page.empty.trash': '回收站是空的。',
@@ -319,6 +323,7 @@ window.__ModuleLoader__.load({
       'badge.notDeletable': '不可删除',
       'session.untitled': '未命名会话',
       'action.delete': '删除…',
+      'action.viewBlockers': '查看阻塞原因',
       'action.deleteSelected_one': '删除选中 ({count})',
       'action.deleteSelected_other': '删除选中 ({count})',
       'action.clearSelection': '取消选择',
@@ -343,6 +348,32 @@ window.__ModuleLoader__.load({
       'trash.summary_one': '共 {count} 项 · {size}',
       'trash.summary_other': '共 {count} 项 · {size}',
       'trash.movedAt': '移入时间',
+      'trash.search': '搜索回收站',
+      'trash.sort.newest': '最近移入',
+      'trash.sort.oldest': '最早移入',
+      'trash.sort.title': '名称',
+      'trash.noMatches': '没有匹配的回收站条目。',
+      'trash.listTruncated': '还有条目未显示。',
+      'trash.pagination': '回收站分页',
+      'trash.previousPage': '上一页',
+      'trash.nextPage': '下一页',
+      'trash.pageRange': '第 {first}–{last} 项，共 {total} 项',
+      'trash.purgePreviewLoading': '正在统计本次清空的条目…',
+      'trash.purgeReviewed': '将彻底删除本次预览中的 {count} 项，已知大小 {size}。此操作无法撤销。',
+      'trash.purgeMissing': '{count} 项已不存在或发生变化',
+      'trash.purgeFailed': '{count} 项清理失败',
+      'trash.purgeFailureDetails': '查看清理失败项',
+      'trash.purgeRetryFailed': '重试清理失败项',
+      'trash.partialPurge': '彻底删除未完成。可继续清理残留文件。',
+      'trash.restored.workspaceAttached': '已恢复会话的工作区归属',
+      'trash.restored.order': '已恢复相对顺序',
+      'trash.restored.members': '已恢复 {attached} / {total} 个会话的工作区归属',
+      'warn.RESTORE_ORDER_UNSUPPORTED': '此宿主无法恢复工作区的排列顺序。',
+      'warn.RESTORE_ORDER_FAILED': '工作区的排列顺序未能恢复。',
+      'warn.RESTORE_ORDER_ANCHOR_MISSING': '原相邻工作区已不存在，无法还原原来的顺序。',
+      'warn.RESTORE_MEMBER_ATTACH_FAILED': '部分会话未能恢复到原工作区。',
+      'warn.RESTORE_MEMBER_ORDER_UNSUPPORTED': '此宿主无法恢复工作区内的会话顺序。',
+      'warn.RESTORE_MEMBER_ORDER_FAILED': '部分会话的原顺序未能恢复。',
       'trash.parentSession': '父会话 {id}',
       'trash.restored.reRegistered': '已重新注册工作区',
       'trash.restored.statePinned': '置顶状态已恢复',
@@ -408,7 +439,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.oldest': '最旧更新',
       'sessions.sort.largest': '已测量大小',
       'sessions.sort.inactive': '最久未活动',
-      'sessions.sort.largestHint': '按已测量的大小从大到小排序；未测量的会话排在最后。',
+      'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
+      'measure.logSnapshot': '会话日志文件大小',
       'sessions.filter.label': '归档状态',
       'sessions.filter.all': '全部会话',
       'sessions.filter.archived': '仅归档会话',
@@ -526,15 +558,18 @@ window.__ModuleLoader__.load({
       'dialog.item.meta': '{size} · {files} · {dirs}',
       'dialog.item.metaFiles': '{size} · {files}',
       'dialog.totals': '合计 {size} · {files} · {dirs}',
+      'dialog.space.trash': '移入回收站的内容会继续占用磁盘空间。',
+      'dialog.space.permanent': '预计释放空间按已知文件大小估算。',
       'dialog.totalsRefreshing': '正在重新计算复核结果…',
       'dialog.expires': '本次检查结果在 {time} 前有效',
       'dialog.blocker.hint': '请先处理上面的问题，然后重试。',
+      'dialog.blocker.affected': '涉及 {count} 项',
       'dialog.blocker.sessionHeld.title': '本次启动内无法删除',
       'dialog.blocker.sessionHeld.liveItem': '该会话已在本次启动中打开；DSH 会持有它的写入句柄，直到进程退出。',
       'dialog.blocker.sessionHeld.runningItem': '该会话正在运行；DSH 会持有它的写入句柄，直到进程退出。',
       'dialog.blocker.sessionHeld.workspaceItem': '该目录中有在本次启动中打开的会话；DSH 会持有它们的写入句柄，直到进程退出。',
       'dialog.blocker.sessionHeld.body': '所以本次启动内无法删除它。可以选择“{schedule}”，或“{cancel}”本次不处理。',
-      'dialog.defer.action': '安排删除（本次启动结束后自动执行）',
+      'dialog.defer.action': '安排下次启动删除',
       'dialog.defer.actionShort': '安排下次启动删除',
       'dialog.defer.unavailable': '还有其他类型的阻塞不会因重启而消失，因此不能安排到下次启动处理。',
       'dialog.deferring': '正在安排…',
@@ -717,6 +752,9 @@ window.__ModuleLoader__.load({
       'page.loading': 'Loading…',
       'page.error': 'Could not load',
       'page.empty.workspaces': 'No registered workspaces yet.',
+      'workspace.search': 'Search workspaces',
+      'workspace.noMatches': 'No matching workspaces.',
+      'workspace.sort.registry': 'Workspace order',
       'page.empty.sessions': 'No sessions yet.',
       'page.empty.sessionsFiltered': 'No sessions match the current filter.',
       'page.empty.trash': 'The trash is empty.',
@@ -855,6 +893,7 @@ window.__ModuleLoader__.load({
       'badge.notDeletable': 'Not deletable',
       'session.untitled': 'Untitled session',
       'action.delete': 'Delete…',
+      'action.viewBlockers': 'View reason',
       'action.deleteSelected_one': 'Delete selected ({count})',
       'action.deleteSelected_other': 'Delete selected ({count})',
       'action.clearSelection': 'Clear selection',
@@ -879,6 +918,32 @@ window.__ModuleLoader__.load({
       'trash.summary_one': '{count} item · {size}',
       'trash.summary_other': '{count} items · {size}',
       'trash.movedAt': 'Moved',
+      'trash.search': 'Search trash',
+      'trash.sort.newest': 'Recently moved',
+      'trash.sort.oldest': 'Oldest first',
+      'trash.sort.title': 'Name',
+      'trash.noMatches': 'No matching trash entries.',
+      'trash.listTruncated': 'More entries are outside this list.',
+      'trash.pagination': 'Trash pages',
+      'trash.previousPage': 'Previous page',
+      'trash.nextPage': 'Next page',
+      'trash.pageRange': '{first}–{last} of {total} entries',
+      'trash.purgePreviewLoading': 'Preparing the entries to delete permanently…',
+      'trash.purgeReviewed': 'Permanently delete the {count} reviewed entries, with a known size of {size}. This cannot be undone.',
+      'trash.purgeMissing': '{count} entries changed or are already gone',
+      'trash.purgeFailed': '{count} entries could not be cleared',
+      'trash.purgeFailureDetails': 'View failed entries',
+      'trash.purgeRetryFailed': 'Retry failed entries',
+      'trash.partialPurge': 'Permanent deletion was interrupted. You can finish clearing the remaining files.',
+      'trash.restored.workspaceAttached': 'Session returned to its workspace',
+      'trash.restored.order': 'Relative order restored',
+      'trash.restored.members': 'Restored workspace membership for {attached} of {total} sessions',
+      'warn.RESTORE_ORDER_UNSUPPORTED': 'This Host cannot restore workspace order.',
+      'warn.RESTORE_ORDER_FAILED': 'Workspace order could not be restored.',
+      'warn.RESTORE_ORDER_ANCHOR_MISSING': 'The neighboring workspace is gone, so the old position could not be restored.',
+      'warn.RESTORE_MEMBER_ATTACH_FAILED': 'Some sessions could not be returned to their original workspace.',
+      'warn.RESTORE_MEMBER_ORDER_UNSUPPORTED': 'This Host cannot restore the order of sessions in a workspace.',
+      'warn.RESTORE_MEMBER_ORDER_FAILED': 'Some sessions could not be returned to their previous positions.',
       'trash.parentSession': 'Parent {id}',
       'trash.restored.reRegistered': 'workspace re-registered',
       'trash.restored.statePinned': 'pinned state restored',
@@ -944,7 +1009,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.oldest': 'Oldest first',
       'sessions.sort.largest': 'Largest measured',
       'sessions.sort.inactive': 'Longest inactive',
-      'sessions.sort.largestHint': 'Sorts by measured size, largest first; sessions without a measurement come last.',
+      'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
+      'measure.logSnapshot': 'Session log file size',
       'sessions.filter.label': 'Archive status',
       'sessions.filter.all': 'All sessions',
       'sessions.filter.archived': 'Archived only',
@@ -1062,15 +1128,18 @@ window.__ModuleLoader__.load({
       'dialog.item.meta': '{size} · {files} · {dirs}',
       'dialog.item.metaFiles': '{size} · {files}',
       'dialog.totals': 'Total {size} · {files} · {dirs}',
+      'dialog.space.trash': 'Items moved to Trash continue to use disk space.',
+      'dialog.space.permanent': 'Space to reclaim is estimated from known file sizes.',
       'dialog.totalsRefreshing': 'Recalculating the review…',
       'dialog.expires': 'This check is valid until {time}',
       'dialog.blocker.hint': 'Resolve the issues above, then try again.',
+      'dialog.blocker.affected': 'Affected items ({count})',
       'dialog.blocker.sessionHeld.title': 'Cannot be deleted in this app run',
       'dialog.blocker.sessionHeld.liveItem': 'This session was opened in this app run; DSH holds its write handle until the process exits.',
       'dialog.blocker.sessionHeld.runningItem': 'This session is running; DSH holds its write handle until the process exits.',
       'dialog.blocker.sessionHeld.workspaceItem': 'Sessions in this folder were opened in this app run; DSH holds their write handles until the process exits.',
       'dialog.blocker.sessionHeld.body': 'So it cannot be deleted now. Choose “{schedule}”, or “{cancel}” to leave it for now.',
-      'dialog.defer.action': 'Schedule deletion (runs automatically after this app exits)',
+      'dialog.defer.action': 'Schedule deletion for the next start',
       'dialog.defer.actionShort': 'Schedule for the next start',
       'dialog.defer.unavailable': 'Some blockers would not clear on a restart, so this plan cannot be scheduled for the next start.',
       'dialog.deferring': 'Scheduling…',
@@ -1246,7 +1315,6 @@ window.__ModuleLoader__.load({
       // LOCALE_DICTIONARIES_START
       // LOCALE_DICTIONARIES_END
     }
-
     function hasKey(key) {
       return Object.prototype.hasOwnProperty.call(en, key)
     }
@@ -1955,6 +2023,9 @@ window.__ModuleLoader__.load({
         totals: payload.totals && typeof payload.totals === 'object'
           ? payload.totals
           : { entries: 0, bytes: 0 },
+        offset: Number.isSafeInteger(payload.offset) && payload.offset >= 0 ? payload.offset : 0,
+        nextOffset: Number.isSafeInteger(payload.nextOffset) && payload.nextOffset > 0 ? payload.nextOffset : null,
+        truncated: payload.truncated === true,
       }
     }
 
@@ -1975,6 +2046,7 @@ window.__ModuleLoader__.load({
           : null,
         overRetention: value.overRetention === true,
         overCapacity: value.overCapacity === true,
+        truncated: value.truncated === true,
         suggestedEntryIds: suggested,
       }
     }
@@ -2477,7 +2549,6 @@ window.__ModuleLoader__.load({
       if (hidden > 0) parts.push(plural(t, 'deferred.moreTargets', hidden))
       return parts.join(' · ')
     }
-
     // ------------------------------------------------------------------- HTTP
 
     /**
@@ -2653,7 +2724,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-summary-chip-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent)}',
       '.dsh-cleanup-page-actions{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}',
       '.dsh-cleanup-page-foot{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:10px}',
-      '.dsh-cleanup-tabs{display:flex;gap:2px;border-bottom:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-tabs{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-cleanup-tab{appearance:none;border:0;background:transparent;font:inherit;font-size:13px;line-height:20px;padding:6px 10px;margin-bottom:-1px;color:var(--dsw-alias-label-secondary);border-bottom:2px solid transparent;cursor:pointer;border-radius:6px 6px 0 0}',
       '.dsh-cleanup-tab:hover{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent)}',
       '.dsh-cleanup-tab[aria-selected="true"]{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:500}',
@@ -2677,6 +2748,8 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-badge-brand{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,transparent)}',
       '.dsh-cleanup-badge-idle{color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-check{accent-color:var(--dsw-alias-brand-primary);flex:none;margin:0;width:14px;height:14px;cursor:pointer}',
+      '.dsh-cleanup-row-select{display:inline-grid;place-items:center;flex:none;min-width:28px;min-height:28px;cursor:pointer;border-radius:6px}',
+      '.dsh-cleanup-row-select:has(:focus-visible){outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
       '.dsh-cleanup-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit;font-size:12.5px;line-height:18px;padding:5px 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}',
       '.dsh-cleanup-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}',
       '.dsh-cleanup-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
@@ -2695,11 +2768,11 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-state{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
       '.dsh-cleanup-state-title{color:var(--dsw-alias-label-primary);font-weight:500}',
       '.dsh-cleanup-empty{padding:18px;text-align:center;color:var(--dsw-alias-label-secondary);font-size:12px;border:1px dashed var(--dsw-alias-border-l1);border-radius:10px}',
-      '.dsh-cleanup-batchbar{display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:12px;flex-wrap:wrap}',
+      '.dsh-cleanup-batchbar{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:8px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);font-size:12px;flex-wrap:wrap}',
       '.dsh-cleanup-batchbar-text{flex:1;color:var(--dsw-alias-label-secondary);min-width:0}',
       '.dsh-cleanup-selection-cap{flex-basis:100%;margin:0}',
       '.dsh-cleanup-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
-      '.dsh-cleanup-toolbar-field{display:flex;align-items:center;gap:5px}',
+      '.dsh-cleanup-toolbar-field{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}',
       '.dsh-cleanup-select{font:inherit;font-size:12.5px;line-height:18px;padding:4px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}',
       '.dsh-cleanup-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
       '.dsh-cleanup-deferred{display:flex;flex-direction:column;gap:8px}',
@@ -2741,6 +2814,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-notice{display:flex;align-items:flex-start;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}',
       '.dsh-cleanup-notice-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,transparent)}',
       '.dsh-cleanup-notice-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,transparent)}',
+      '.dsh-cleanup-blocker-targets{margin-top:3px;overflow-wrap:anywhere}.dsh-cleanup-blocker-targets summary{cursor:pointer}.dsh-cleanup-blocker-targets ul{margin:3px 0;padding-inline-start:20px}',
       '.dsh-cleanup-notice-mark{flex:none;width:14px;text-align:center;font-weight:600}',
       '.dsh-cleanup-totals{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}',
       '.dsh-cleanup-muted{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}',
@@ -2854,7 +2928,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-tab:focus-visible,.dsh-cleanup-inline-action:focus-visible,.dsh-cleanup-target-more:focus-visible,.dsh-cleanup-open:focus-visible,.dsh-cleanup-usage-toggle input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
       '.dsh-cleanup-tree-node:focus-within,.dsh-cleanup-checkrow:focus-within,.dsh-cleanup-target:focus-within{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-radius:8px}',
       '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}}',
-      '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-page-head{flex-direction:column;align-items:stretch}}',
+      '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-page-head{flex-direction:column;align-items:stretch}.dsh-cleanup-item{flex-wrap:wrap}.dsh-cleanup-item-actions{justify-content:flex-start;flex-wrap:wrap}.dsh-cleanup-toolbar-field:has(input[type="search"]){flex:1 1 100%}.dsh-cleanup-search-input{width:100%;min-width:0}.dsh-cleanup-row-select{min-width:40px;min-height:40px}.dsh-cleanup-batchbar{position:static}}',
     ].join('')
 
     /**
@@ -2875,7 +2949,6 @@ window.__ModuleLoader__.load({
         if (style.parentNode) style.parentNode.removeChild(style)
       }
     }
-
     // -------------------------------------------------------------- primitives
 
     function Spinner() {
@@ -2975,16 +3048,18 @@ window.__ModuleLoader__.load({
       return session && typeof session.createdAt === 'number' && isFinite(session.createdAt) ? session.createdAt : 0
     }
 
-    /** Measured size for a session row, or null while unmeasured. */
-    function sessionMeasuredBytes(state, session) {
-      if (!state || !state.measured || !state.measured.sessions) return null
-      const measured = state.measured.sessions[session && session.id]
-      return measured && typeof measured.bytes === 'number' && isFinite(measured.bytes) ? measured.bytes : null
+    /** Use the same known session size for sorting and display. */
+    function sessionSizeBytes(state, session) {
+      const measured = state?.measured?.sessions?.[session.id]
+      if (measured && !measured.unmeasured && measured.missing !== true && Number.isFinite(measured.bytes)) {
+        return measured.bytes
+      }
+      return Number.isFinite(session.sizeBytes) ? session.sizeBytes : null
     }
 
     /**
      * Sessions-tab comparator. Newest/oldest use the same key the page has
-     * always shown; largest sorts measured sizes first and leaves unmeasured rows
+     * always shown; largest sorts known sizes first and leaves unknown sizes
      * last (they are not comparable), newest-first among themselves. The opt-in
      * `usage` sort ranks by the Session's own total tokens and leaves rows whose
      * usage is not known last (a dash is not a zero).
@@ -3023,8 +3098,8 @@ window.__ModuleLoader__.load({
         if (leftKnown && leftTokens !== rightTokens) return rightTokens - leftTokens
         return compareSessionRows(catalog, state, 'newest', left, right)
       }
-      const leftBytes = sessionMeasuredBytes(state, left)
-      const rightBytes = sessionMeasuredBytes(state, right)
+      const leftBytes = sessionSizeBytes(state, left)
+      const rightBytes = sessionSizeBytes(state, right)
       const leftKnown = leftBytes !== null
       const rightKnown = rightBytes !== null
       if (leftKnown !== rightKnown) return leftKnown ? -1 : 1
@@ -3601,7 +3676,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
     function renderReviewBody(context) {
       const t = context.t
       const state = context.state
@@ -3782,11 +3856,15 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dsh-cleanup-muted', key: 'totals-refreshing' }, t('dialog.totalsRefreshing'))
           : (plan === null
             ? null
-            : h('div', { className: 'dsh-cleanup-totals' }, t('dialog.totals', {
-              size: formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
-              files: plural(t, 'count.file', totals.files),
-              dirs: plural(t, 'count.dir', totals.dirs),
-            }))),
+            : h('div', { className: 'dsh-cleanup-totals' },
+              h('div', null, t('dialog.totals', {
+                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true }) ? '≥ ' : '')
+                  + formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
+                files: plural(t, 'count.file', totals.files),
+                dirs: plural(t, 'count.dir', totals.dirs),
+              })),
+              h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.space.permanent' : 'dialog.space.trash')),
+            )),
         plan !== null && typeof plan.expiresAt === 'number'
           ? h('div', { className: 'dsh-cleanup-muted' }, t('dialog.expires', { time: formatTime(plan.expiresAt) || t('common.none') }))
           : null,
@@ -3805,23 +3883,47 @@ window.__ModuleLoader__.load({
       }
 
       if (blockers.length > 0) {
+        const itemLabels = new Map()
+        for (const item of items) {
+          if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
+        }
+        for (const target of state.targets) {
+          if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
+        }
+        const reasons = new Map()
+        for (const blocker of blockers) {
+          const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
+          const text = deferrability.canDefer && code === 'SESSION_LIVE'
+            ? t('dialog.blocker.sessionHeld.liveItem')
+            : (deferrability.canDefer && code === 'SESSION_RUNNING'
+              ? t('dialog.blocker.sessionHeld.runningItem')
+              : (deferrability.canDefer && code === 'WORKSPACE_HAS_LIVE_SESSIONS'
+                ? t('dialog.blocker.sessionHeld.workspaceItem')
+                : localizedCode(t, 'error', code, blocker && blocker.message)))
+          const key = code + '\n' + text
+          if (!reasons.has(key)) reasons.set(key, { text: text, count: 0, targets: new Map() })
+          const reason = reasons.get(key)
+          reason.count += 1
+          const sessionId = blocker?.sessionId ?? (blocker?.target?.kind === 'session' ? blocker.target.id : null)
+          const workspaceId = blocker?.workspaceId ?? (blocker?.target?.kind === 'workspace' ? blocker.target.id : null)
+          const id = sessionId ?? workspaceId
+          if (typeof id === 'string' && id !== '') {
+            const title = itemLabels.get(id) || (sessionId ? resolveSessionLabel(t, catalog, { id: id }) : shortId(id))
+            reason.targets.set(id, title)
+          }
+        }
         children.push(h('div', { className: 'dsh-cleanup-section', key: 'blockers' },
           h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error' }, t('dialog.section.blockers')),
-          h('ul', { className: 'dsh-cleanup-notices' }, blockers.map(function (blocker, index) {
-            const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
-            // task-9: for a queueable plan, describe the cause instead of the old
-            // "restart and retry" dead end. The generic `error.SESSION_*` copies stay
-            // as the fallback for every other context (e.g. a failed delete).
-            const text = deferrability.canDefer && code === 'SESSION_LIVE'
-              ? t('dialog.blocker.sessionHeld.liveItem')
-              : (deferrability.canDefer && code === 'SESSION_RUNNING'
-                ? t('dialog.blocker.sessionHeld.runningItem')
-                : (deferrability.canDefer && code === 'WORKSPACE_HAS_LIVE_SESSIONS'
-                  ? t('dialog.blocker.sessionHeld.workspaceItem')
-                  : localizedCode(t, 'error', code, blocker && blocker.message)))
-            return h('li', { key: 'blocker-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-error', role: 'alert' },
+          h('ul', { className: 'dsh-cleanup-notices' }, Array.from(reasons, function ([key, reason]) {
+            const affected = reason.targets.size > 0
+              ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+                h('summary', null, t('dialog.blocker.affected', { count: formatNumber(reason.targets.size) })),
+                h('ul', null, Array.from(reason.targets, function ([id, title]) { return h('li', { key: id }, title) })),
+              )
+              : (reason.count > 1 ? h('div', null, t('dialog.blocker.affected', { count: formatNumber(reason.count) })) : null)
+            return h('li', { key: key, className: 'dsh-cleanup-notice dsh-cleanup-notice-error' },
               h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
-              h('span', null, text),
+              h('div', { className: 'dsh-cleanup-banner-text' }, h('div', { role: 'status' }, reason.text), affected),
             )
           })),
           deferrability.canDefer
@@ -4323,7 +4425,6 @@ window.__ModuleLoader__.load({
       }
       return dialogSubText(t, targets, state, catalog)
     }
-
     // ------------------------------------------------------------------ dialog
 
     /**
@@ -4811,6 +4912,8 @@ window.__ModuleLoader__.load({
       const store = props.store
       const onDelete = props.onDelete
       const inventory = state.inventory
+      const [search, setSearch] = useState('')
+      const [sort, setSort] = useState('registry')
 
       if (!inventory) {
         if (state.inventoryError) return renderErrorBlock(t, state.inventoryError, function () { store.loadInventory() })
@@ -4827,10 +4930,46 @@ window.__ModuleLoader__.load({
       // 0.6.0 "Open": only offered when the Host has a platform folder opener. The payload is the
       // workspace id; the Host resolves the canonical directory itself (SPEC §4.11).
       const openPath = !!(inventory.capabilities && inventory.capabilities.openPath === true)
+      const query = search.trim().toLocaleLowerCase()
+      const visible = workspaces.filter(function (row) {
+        return query === '' || [rowTitle(t, row), row.path].some(function (value) {
+          return typeof value === 'string' && value.toLocaleLowerCase().includes(query)
+        })
+      })
+      if (sort === 'largest') {
+        visible.sort(function (left, right) {
+          return (state.measured.workspaces[right.id]?.bytes ?? -1) - (state.measured.workspaces[left.id]?.bytes ?? -1)
+        })
+      }
+      const visibleIds = new Set(visible.map(function (row) { return row.id }))
+      const selected = state.selected.filter(function (id) { return visibleIds.has(id) })
+      function setWorkspaceSearch(value) {
+        setSearch(value)
+        store.clearSelection()
+      }
+      const toolbar = h('div', { className: 'dsh-cleanup-toolbar' },
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('workspace.search')),
+          h('input', {
+            type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
+            value: search, onChange: function (event) { setWorkspaceSearch(event.target.value) },
+          }),
+        ),
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('sessions.sort.label')),
+          h('select', {
+            className: 'dsh-cleanup-select', value: sort,
+            onChange: function (event) { setSort(event.target.value) },
+          },
+            h('option', { value: 'registry' }, t('workspace.sort.registry')),
+            h('option', { value: 'largest' }, t('sessions.sort.largest')),
+          ),
+        ),
+      )
 
-      const batch = state.selected.length > 0
+      const batch = selected.length > 0
         ? h('div', { className: 'dsh-cleanup-batchbar' },
-          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', state.selected.length)),
+          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', selected.length)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn',
@@ -4840,15 +4979,15 @@ window.__ModuleLoader__.load({
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger',
             onClick: function () {
-              const targets = state.selected.map(function (id) { return { kind: 'workspace', id: id } })
+              const targets = selected.map(function (id) { return { kind: 'workspace', id: id } })
               onDelete(targets)
             },
-          }, plural(t, 'action.deleteSelected', state.selected.length)),
+          }, plural(t, 'action.deleteSelected', selected.length)),
           state.selectionNotice === true ? renderSelectionCapNotice(t) : null,
         )
         : null
 
-      const rows = workspaces.map(function (row) {
+      const rows = visible.map(function (row) {
         const title = rowTitle(t, row)
         const measured = state.measured.workspaces[row.id]
         const missing = row.state === 'missing'
@@ -4858,13 +4997,15 @@ window.__ModuleLoader__.load({
           ? row.blockerCodes.map(function (code) { return localizedCode(t, 'error', code, null) }).join('\n')
           : undefined
         return h('div', { className: 'dsh-cleanup-item', key: row.id },
-          h('input', {
-            className: 'dsh-cleanup-check',
-            type: 'checkbox',
-            checked: state.selected.indexOf(row.id) !== -1,
-            'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
-            onChange: function () { store.toggleSelect(row.id) },
-          }),
+          h('label', { className: 'dsh-cleanup-row-select' },
+            h('input', {
+              className: 'dsh-cleanup-check',
+              type: 'checkbox',
+              checked: state.selected.includes(row.id),
+              'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
+              onChange: function () { store.toggleSelect(row.id) },
+            }),
+          ),
           h('div', { className: 'dsh-cleanup-item-main' },
             h('div', { className: 'dsh-cleanup-item-head' },
               h('span', { className: 'dsh-cleanup-item-title', title: title }, title),
@@ -4909,16 +5050,19 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'aria-label': t('a11y.rowAction', { action: t('action.delete'), title: title }),
+              'aria-label': t('a11y.rowAction', { action: t(blocked ? 'action.viewBlockers' : 'action.delete'), title: title }),
               onClick: function () { onDelete([{ kind: 'workspace', id: row.id, title: title, path: row.path }]) },
-            }, t('action.delete')),
+            }, t(blocked ? 'action.viewBlockers' : 'action.delete')),
           ),
         )
       })
 
-      return h('div', { className: 'dsh-cleanup-panel' }, batch, h('div', { className: 'dsh-cleanup-list' }, rows))
+      return h('div', { className: 'dsh-cleanup-panel' }, toolbar, batch,
+        rows.length > 0
+          ? h('div', { className: 'dsh-cleanup-list' }, rows)
+          : h('div', { className: 'dsh-cleanup-empty', role: 'status' }, t('workspace.noMatches')),
+      )
     }
-
     /**
      * Inline cleanup wizard for the Sessions tab (SPEC §4.9/§10).
      *
@@ -5551,23 +5695,29 @@ window.__ModuleLoader__.load({
 
       function renderSessionRow(session) {
         const title = resolveSessionLabel(t, catalog, { id: session.id, cwd: session.cwd })
-        const measuredBytes = sessionMeasuredBytes(state, session)
-        const sizeKnown = measuredBytes !== null
-          ? measuredBytes
-          : (typeof session.sizeBytes === 'number' ? session.sizeBytes : null)
+        const sizeKnown = sessionSizeBytes(state, session)
+        const measurement = state.measured.sessions[session.id]
+        const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
+        const sizeHint = usedMeasurement
+          ? (measurement.truncated === true ? t('measure.truncated') : undefined)
+          : t('measure.logSnapshot')
         const sessionBlocked = Array.isArray(session.blockerCodes) && session.blockerCodes.length > 0
+        const blocked = session.deletable === false || sessionBlocked
+        const actionLabel = t(blocked ? 'action.viewBlockers' : 'action.delete')
         const sessionBlockedTitle = sessionBlocked
           ? session.blockerCodes.map(function (code) { return localizedCode(t, 'error', code, null) }).join('\n')
           : undefined
         const cwd = typeof session.cwd === 'string' ? session.cwd : ''
         return h('div', { className: 'dsh-cleanup-item', key: session.id },
-          h('input', {
-            className: 'dsh-cleanup-check',
-            type: 'checkbox',
-            checked: selectedSet[session.id] === true,
-            'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
-            onChange: function () { store.toggleSessionSelect(session.id) },
-          }),
+          h('label', { className: 'dsh-cleanup-row-select' },
+            h('input', {
+              className: 'dsh-cleanup-check',
+              type: 'checkbox',
+              checked: selectedSet[session.id] === true,
+              'aria-label': t('a11y.rowAction', { action: t('page.select'), title: title }),
+              onChange: function () { store.toggleSessionSelect(session.id) },
+            }),
+          ),
           h('div', { className: 'dsh-cleanup-item-main' },
             h('div', { className: 'dsh-cleanup-item-head' },
               h('span', { className: 'dsh-cleanup-item-title', title: title }, title),
@@ -5575,7 +5725,7 @@ window.__ModuleLoader__.load({
               session.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
               session.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
               session.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
-              session.deletable === false || sessionBlocked
+              blocked
                 ? h(Badge, { tone: 'error', title: sessionBlockedTitle }, t('badge.notDeletable'))
                 : null,
             ),
@@ -5593,7 +5743,8 @@ window.__ModuleLoader__.load({
               h(Sep, null),
               sizeKnown === null
                 ? h('span', null, t('measure.unmeasured'))
-                : h('span', { className: 'dsh-cleanup-size' }, formatBytes(sizeKnown)),
+                : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
+                  (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
             ),
           ),
@@ -5621,11 +5772,11 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'aria-label': t('a11y.rowAction', { action: t('action.delete'), title: title }),
+              'aria-label': t('a11y.rowAction', { action: actionLabel, title: title }),
               onClick: function () {
                 onDelete([{ kind: 'session', id: session.id, title: title, cwd: session.cwd }])
               },
-            }, t('action.delete')),
+            }, actionLabel),
           ),
         )
       }
@@ -5709,7 +5860,6 @@ window.__ModuleLoader__.load({
           : null,
       )
     }
-
     function TrashPanel(props) {
       const t = props.t
       const state = props.state
@@ -5762,6 +5912,10 @@ window.__ModuleLoader__.load({
       const confirmAll = confirmPurge === 'all'
       const confirmSuggested = confirmPurge === 'suggest'
       const busy = state.actionBusy !== null && state.actionBusy !== undefined
+      const loading = state.trashLoading === true
+      const purgeReview = state.purgeReview
+      const preparing = state.purgePreviewLoading === true
+      const total = Number.isSafeInteger(totals.entries) ? totals.entries : entries.length
 
       // P1 item 2: lifecycle warnings from `inventory.trash` (never auto-deletes). The
       // configured limits come from the settings tab's fetch when it has landed.
@@ -5776,7 +5930,7 @@ window.__ModuleLoader__.load({
       const suggestedIds = inventoryTrash && Array.isArray(inventoryTrash.suggestedEntryIds)
         ? inventoryTrash.suggestedEntryIds
         : []
-      const suggestedCount = suggestedIds.length
+      const suggestedCount = confirmSuggested ? (state.purgeSuggestedIds?.length ?? 0) : suggestedIds.length
 
       function entryTitle(entry) {
         if (!entry) return ''
@@ -5790,11 +5944,34 @@ window.__ModuleLoader__.load({
       }
 
       const inventoryOpenPath = !!(state.inventory && state.inventory.capabilities && state.inventory.capabilities.openPath === true)
+      const showSearch = total > 0 || state.trashQuery !== '' || (inventoryTrash?.entries ?? 0) > 0
+      const canOfferEmpty = total > 0 || (inventoryTrash?.entries ?? 0) > 0
+      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar' },
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('trash.search')),
+          h('input', {
+            type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
+            value: state.trashQuery ?? '', onChange: function (event) { store.setTrashQuery(event.target.value) },
+          }),
+        ),
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('sessions.sort.label')),
+          h('select', {
+            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest',
+            onChange: function (event) { store.setTrashSort(event.target.value) },
+          },
+            h('option', { value: 'newest' }, t('trash.sort.newest')),
+            h('option', { value: 'oldest' }, t('trash.sort.oldest')),
+            h('option', { value: 'largest' }, t('sessions.sort.largest')),
+            h('option', { value: 'title' }, t('trash.sort.title')),
+          ),
+        ),
+      ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
-        h('span', null, plural(t, 'trash.summary', typeof totals.entries === 'number' ? totals.entries : entries.length, {
-          size: formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
+        h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
+          size: (trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
-        inventoryOpenPath || entries.length > 0 || confirmAll
+        inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },
             // 0.6.0 "Open": the Trash tab header opens the Host's projection-cache directory
             // (`kind: "cache"`, no id — the Host resolves it, never a path).
@@ -5814,22 +5991,28 @@ window.__ModuleLoader__.load({
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : null,
-            entries.length > 0 || confirmAll
+            canOfferEmpty || confirmAll
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-                disabled: busy,
+                disabled: busy || loading || preparing || purgeReview?.entries === 0,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
                 onClick: function () { store.requestPurgeAll() },
-              }, confirmAll ? t('action.emptyTrashConfirm') : t('action.emptyTrash'))
+              }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
               : null,
           )
           : null,
       )
 
-      const armedNotice = confirmAll
-        ? t('trash.purgeAllArmed')
-        : (confirmSuggested
+      const purgeReviewNotice = confirmAll
+        ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn', role: 'status', 'data-dsh-cleanup-confirm': 'all' },
+          h('div', { className: 'dsh-cleanup-banner-text' },
+            preparing ? t('trash.purgePreviewLoading')
+              : (purgeReview?.entries > 0 ? t('trash.purgeReviewed', {
+                count: formatNumber(purgeReview.entries), size: formatBytes(purgeReview.bytes),
+              }) : t('page.empty.trash'))))
+        : null
+      const armedNotice = confirmAll ? '' : (confirmSuggested
           ? plural(t, 'trash.retention.armed', suggestedCount)
           : (confirmPurge !== null ? t('trash.purgeArmed', { title: armedTitle || t('common.none') }) : ''))
       const actionNotice = state.actionNotice
@@ -5839,9 +6022,17 @@ window.__ModuleLoader__.load({
       // same facts for sighted users (the live region alone is invisible).
       const restoreExtras = []
       let restoreNoticeBlock = null
+      let purgeNoticeBlock = null
       if (actionNotice && actionNotice.kind === 'restored') {
         actionNoticeText = t('trash.announce.restored', { title: actionNotice.title || t('common.none') })
         if (actionNotice.reRegistered === true) restoreExtras.push(t('trash.restored.reRegistered'))
+        if (actionNotice.workspaceAttached === true) restoreExtras.push(t('trash.restored.workspaceAttached'))
+        if (actionNotice.orderRestored === true) restoreExtras.push(t('trash.restored.order'))
+        if (actionNotice.membersRestored && actionNotice.membersRestored.total > 0) {
+          restoreExtras.push(t('trash.restored.members', {
+            attached: formatNumber(actionNotice.membersRestored.attached), total: formatNumber(actionNotice.membersRestored.total),
+          }))
+        }
         // `stateRestored` reports the values that came back, so a false/false pair is a recorded
         // "was neither pinned nor archived" state, not a restored set: only mention what is true.
         const stateRestored = actionNotice.stateRestored && typeof actionNotice.stateRestored === 'object'
@@ -5876,6 +6067,26 @@ window.__ModuleLoader__.load({
         }, restoreLines)
       } else if (actionNotice && actionNotice.kind === 'purged') {
         actionNoticeText = plural(t, 'trash.announce.purged', actionNotice.count)
+        const failures = Array.isArray(actionNotice.failures) ? actionNotice.failures : []
+        const missing = actionNotice.missing || 0
+        if (missing > 0) actionNoticeText += ' · ' + t('trash.purgeMissing', { count: formatNumber(missing) })
+        if (failures.length > 0) actionNoticeText += ' · ' + t('trash.purgeFailed', { count: formatNumber(failures.length) })
+        purgeNoticeBlock = h('div', { className: failures.length > 0 ? 'dsh-cleanup-banner dsh-cleanup-banner-warn' : 'dsh-cleanup-restore-notice' },
+          h('div', { className: 'dsh-cleanup-banner-text' },
+            h('div', null, actionNoticeText),
+            failures.length > 0 ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+              h('summary', null, t('trash.purgeFailureDetails')),
+              h('ul', null, failures.map(function (row) {
+                const title = entryTitle(entries.find(function (entry) { return entry.id === row.id })) || row.id
+                return h('li', { key: row.id }, title, ' · ', localizedCode(t, 'error', row.code, row.message))
+              })),
+            ) : null,
+          ),
+          failures.length > 0 ? h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            onClick: function () { store.retryPurgeFailures() },
+          }, t('trash.purgeRetryFailed')) : null,
+        )
       }
       // Two sr-only polite live regions. The armed-region key changes
       // with the armed target so a repeated arming is announced again.
@@ -5935,7 +6146,7 @@ window.__ModuleLoader__.load({
             key: 'purge-suggested',
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-            disabled: busy,
+            disabled: busy || loading || confirmAll,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
@@ -5951,19 +6162,15 @@ window.__ModuleLoader__.load({
         )
       }
 
-      if (entries.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus, retentionBanner, head, restoreNoticeBlock, errorBanner,
-          h('div', { className: 'dsh-cleanup-empty' }, t('page.empty.trash')))
-      }
-
       const rows = entries.map(function (entry) {
         const id = String(entry.id)
         const confirming = confirmPurge === id
         const entryBusy = busy && state.actionBusy.entryId === id
-        const restorable = entry.restorable === true
+         const partial = entry.partialPurge === true
+         const restorable = entry.restorable === true && !partial
         // SPEC §4.5 (0.6.3): a workspace-dir entry whose original path came back can still be
         // restored next to it; a session entry never gets this route (the Host refuses it).
-        const canRestoreSibling = !restorable
+         const canRestoreSibling = !restorable && !partial
           && entry.kind === 'workspace-dir'
           && entry.restorableCode === 'RESTORE_ORIGINAL_EXISTS'
         // The restore control is either the ordinary one or the copy route; a session entry never
@@ -5980,7 +6187,7 @@ window.__ModuleLoader__.load({
         const originalPath = typeof entry.originalPath === 'string' ? entry.originalPath : ''
         // A copy-able workspace explains itself through the button; the "cannot be restored" reason
         // would contradict the control offered right next to it (SPEC §4.5).
-        const restoreNote = restorable || canRestoreSibling
+         const restoreNote = partial ? t('trash.partialPurge') : restorable || canRestoreSibling
           ? null
           : localizedCode(t, 'error', entry.restorableCode, t('trash.restoreUnavailable'))
         return h('div', { className: 'dsh-cleanup-item', key: id },
@@ -6020,7 +6227,7 @@ window.__ModuleLoader__.load({
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                disabled: busy,
+                   disabled: busy || loading,
                 'data-dsh-cleanup-confirm': id,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
@@ -6028,7 +6235,7 @@ window.__ModuleLoader__.load({
                 ? h('button', {
                   type: 'button',
                   className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                  disabled: busy,
+               disabled: busy || loading || confirmAll,
                   'aria-label': t('a11y.rowAction', { action: restoreLabel, title: title }),
                   onClick: function () { store.restoreEntry(id, restoreMode) },
                 }, entryBusy ? t('common.working') : restoreLabel)
@@ -6048,9 +6255,30 @@ window.__ModuleLoader__.load({
         )
       })
 
-      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus, retentionBanner, head, restoreNoticeBlock, errorBanner, h('div', { className: 'dsh-cleanup-list' }, rows))
+      const offset = trash.offset ?? 0
+      const paging = !loading && (offset > 0 || trash.nextOffset != null)
+        ? h('nav', { className: 'dsh-cleanup-toolbar', 'aria-label': t('trash.pagination') },
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-btn', disabled: busy || offset === 0,
+            onClick: function () { store.setTrashOffset(Math.max(0, offset - TRASH_PAGE_SIZE)) },
+          }, t('trash.previousPage')),
+          h('span', { className: 'dsh-cleanup-muted' }, t('trash.pageRange', {
+            first: formatNumber(offset + 1), last: formatNumber(offset + entries.length), total: formatNumber(total),
+          })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-btn', disabled: busy || trash.nextOffset == null,
+            onClick: function () { store.setTrashOffset(trash.nextOffset) },
+          }, t('trash.nextPage')),
+        ) : null
+      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
+        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanner, retentionBanner,
+        loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
+          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list' }, rows)
+            : h('div', { className: 'dsh-cleanup-empty' }, t(state.trashQuery ? 'trash.noMatches' : 'page.empty.trash'))),
+        trash.truncated && trash.nextOffset === null ? h('div', { className: 'dsh-cleanup-muted' }, t('trash.listTruncated')) : null,
+        paging,
+      )
     }
-
     /** One-line "last start processed N items (M failed)" summary. */
     /** Processed/skipped/failed counts plus the total item count of one lastRun (F3). */
     function deferredLastRunStats(lastRun) {
@@ -6205,20 +6433,30 @@ window.__ModuleLoader__.load({
         }
       }, [store])
 
-      if (count <= 0 && lastRunStats.count === 0 && retainedCount <= 0) return null
+      const startupNotice = props.startupNotice
+      if (count <= 0 && lastRunStats.count === 0 && retainedCount <= 0 && !startupNotice) return null
 
-      const showHead = count > 0 || retainedCount > 0
+      const showQueue = count > 0 || retainedCount > 0
+      const showHead = showQueue || startupNotice
       const headText = []
       if (count > 0) headText.push(h('span', { key: 'queued' }, plural(t, 'deferred.notice', count)))
       if (retainedCount > 0) {
         if (count > 0) headText.push(h(Sep, { key: 'retained-sep' }))
         headText.push(h('span', { key: 'retained', className: 'dsh-cleanup-deferred-listsum' }, plural(t, 'deferred.retainedNotice', retainedCount)))
       }
+      if (startupNotice) {
+        if (headText.length > 0) headText.push(h(Sep, { key: 'startup-sep' }))
+        headText.push(h('span', { key: 'startup' }, t('audit.notice.title'), ' ', t('audit.notice.body', {
+          applied: formatNumber(startupNotice.applied),
+          skipped: formatNumber(startupNotice.skipped),
+          failed: formatNumber(startupNotice.failed),
+        })))
+      }
       const head = showHead
         ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-deferred-banner', key: 'notice' },
           h('span', { className: 'dsh-cleanup-banner-text' }, headText),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            h('button', {
+            showQueue ? h('button', {
               key: 'toggle',
               ref: props.toggleRef,
               type: 'button',
@@ -6226,7 +6464,15 @@ window.__ModuleLoader__.load({
               'aria-expanded': expanded ? 'true' : 'false',
               'aria-controls': listId,
               onClick: function () { store.toggleDeferredExpanded() },
-            }, expanded ? t('deferred.hide') : t('deferred.show')),
+            }, expanded ? t('deferred.hide') : t('deferred.show')) : null,
+            startupNotice ? h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.setTab('settings') },
+            }, t('audit.notice.link')) : null,
+            startupNotice ? h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+              onClick: function () { store.dismissAuditNotice(startupNotice.at) },
+            }, t('audit.notice.dismiss')) : null,
             confirmAll
               ? h('button', {
                 key: 'disarm-all',
@@ -6280,9 +6526,10 @@ window.__ModuleLoader__.load({
           lineChildren.push(h(Sep, { key: 'sep-failed' }))
           lineChildren.push(h('span', { key: 'failed' }, plural(t, 'deferred.lastRunFailed', lastRunStats.failed)))
         }
-        const blockChildren = [
-          h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren),
-        ]
+        const blockChildren = []
+        if (!startupNotice && (!showQueue || expanded)) {
+          blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren))
+        }
         if (lastRun && typeof lastRun.persistenceError === 'string' && lastRun.persistenceError !== '') {
           blockChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'persistence' },
             t('deferred.persistenceError', { error: lastRun.persistenceError.slice(0, 160) })))
@@ -6335,7 +6582,7 @@ window.__ModuleLoader__.load({
             }),
           ))
         }
-        lastRunBlock = h('div', { className: 'dsh-cleanup-deferred-lastrun-block', key: 'last-run' }, blockChildren)
+        if (blockChildren.length > 0) lastRunBlock = h('div', { className: 'dsh-cleanup-deferred-lastrun-block', key: 'last-run' }, blockChildren)
       }
 
       let list = null
@@ -6524,7 +6771,6 @@ window.__ModuleLoader__.load({
         count > 0 || retainedCount > 0 ? h('div', { id: listId }, listSummary, list, retainedSection) : null,
       )
     }
-
     /**
      * One numeric settings row: label + hint on the left, validated input on the right.
      * Errors are rendered under the control and wired through aria-describedby.
@@ -6985,9 +7231,12 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'workspaces' },
             t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
-            t('summary.sessions', { count: formatNumber(summary.sessions) })),
+            t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
-            t('summary.trash', { count: formatNumber(summary.trashEntries), size: formatBytes(summary.trashBytes) })),
+            t('summary.trash', {
+              count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
+              size: (inventory.trash?.truncated ? '≥ ' : '') + formatBytes(summary.trashBytes),
+            })),
           summary.deferred > 0
             ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },
               t('summary.deferred', { count: formatNumber(summary.deferred) }))
@@ -7194,30 +7443,6 @@ window.__ModuleLoader__.load({
         state.measureNotice === 'stopped'
           ? h('div', { key: 'measure-stopped', className: 'dsh-cleanup-muted', role: 'status' }, t('measure.stopped'))
           : null,
-        showStartupNotice
-          ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-deferred-banner', key: 'startup-notice' },
-            h('span', { className: 'dsh-cleanup-banner-text' },
-              h('strong', { style: { display: 'block' } }, t('audit.notice.title')),
-              h('span', null, t('audit.notice.body', {
-                applied: formatNumber(startupNotice.applied),
-                skipped: formatNumber(startupNotice.skipped),
-                failed: formatNumber(startupNotice.failed),
-              })),
-            ),
-            h('div', { className: 'dsh-cleanup-item-actions' },
-              h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                onClick: function () { store.setTab('settings') },
-              }, t('audit.notice.link')),
-              h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                onClick: function () { store.dismissAuditNotice(startupNotice.at) },
-              }, t('audit.notice.dismiss')),
-            ),
-          )
-          : null,
         inventory && inventory.truncated
           ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn', role: 'status' },
             h('span', { className: 'dsh-cleanup-banner-text' },
@@ -7226,7 +7451,7 @@ window.__ModuleLoader__.load({
                 : t('page.truncated')))
           : null,
         banners.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, banners) : null,
-        inventory && inventory.deferred
+        inventory && (inventory.deferred || showStartupNotice)
           ? h(DeferredBanner, {
             t: t,
             state: state,
@@ -7234,6 +7459,7 @@ window.__ModuleLoader__.load({
             catalog: catalog,
             toggleRef: deferredToggleRef,
             retainedHeadingRef: retainedHeadingRef,
+            startupNotice: showStartupNotice ? startupNotice : null,
           })
           : null,
         h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
@@ -7260,7 +7486,6 @@ window.__ModuleLoader__.load({
         }),
       )
     }
-
     // ---------------------------------------------------- context-menu glyph
 
     /** 16px trash glyph rendered with `currentColor` (SPEC §7 item 4). */
@@ -9437,6 +9662,7 @@ window.__ModuleLoader__.load({
       // so `retryAction` re-runs through `runAction` (busy flag, abort handle,
       // one in-flight request, reload on success) instead of a bare fetch.
       let lastAction = null
+      let trashQueryTimer = null
       // Session usage (SPEC §10 "Usage (0.6.0)"): ids waiting for a chunk, one in-flight request
       // at a time, plus the ids of the last failed chunk so the retry re-asks exactly those.
       let usageQueue = []
@@ -9610,10 +9836,16 @@ window.__ModuleLoader__.load({
       }
 
       function loadTrash() {
+        if (trashQueryTimer !== null) {
+          clearTimeout(trashQueryTimer)
+          trashQueryTimer = null
+        }
         const handle = requests.begin('trash')
         const controller = handle.controller
+        const state = pageStore.getSnapshot()
+        const query = { offset: state.trashOffset, limit: TRASH_PAGE_SIZE, sort: state.trashSort, query: state.trashQuery.trim() }
         pageStore.setState({ trashLoading: true, trashError: null })
-        return request(ROUTE.trashList, {}, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
+        return request(ROUTE.trashList, query, controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport || envelope.ok !== true) {
@@ -9621,11 +9853,16 @@ window.__ModuleLoader__.load({
             return
           }
           const trash = normalizeTrash(envelope)
+          const total = trash.totals.entries
+          if (query.offset > 0 && trash.entries.length === 0 && Number.isSafeInteger(total) && total <= query.offset) {
+            pageStore.setState({ trashOffset: Math.floor(Math.max(0, total - 1) / TRASH_PAGE_SIZE) * TRASH_PAGE_SIZE })
+            return loadTrash()
+          }
           pageStore.setState(function (current) {
             // If the armed entry disappeared (restored elsewhere / refreshed
             // away), disarm instead of leaving an invisible pending confirmation.
             let confirmPurge = current.confirmPurge
-            if (confirmPurge !== null && confirmPurge !== 'all') {
+            if (confirmPurge !== null && confirmPurge !== 'all' && confirmPurge !== 'suggest') {
               const entries = Array.isArray(trash.entries) ? trash.entries : []
               let found = false
               for (let i = 0; i < entries.length; i += 1) {
@@ -9649,6 +9886,31 @@ window.__ModuleLoader__.load({
           requests.end(handle)
           pageStore.setState({ trashLoading: false, trashError: { transport: 'network' } })
         })
+      }
+
+      function setTrashQuery(value) {
+        const query = String(value || '').slice(0, SESSION_SEARCH_MAX)
+        if (query === pageStore.getSnapshot().trashQuery) return
+        setConfirmPurge(null)
+        requests.end(requests.begin('trash'))
+        pageStore.setState({ trashQuery: query, trashOffset: 0, trashLoading: true, trashError: null })
+        if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
+        trashQueryTimer = setTimeout(loadTrash, TRASH_QUERY_DEBOUNCE_MS)
+      }
+
+      function setTrashSort(sort) {
+        if (!['newest', 'oldest', 'largest', 'title'].includes(sort) || pageStore.getSnapshot().trashSort === sort) return
+        setConfirmPurge(null)
+        pageStore.setState({ trashSort: sort, trashOffset: 0 })
+        return loadTrash()
+      }
+
+      function setTrashOffset(offset) {
+        const state = pageStore.getSnapshot()
+        if (state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
+        setConfirmPurge(null)
+        pageStore.setState({ trashOffset: offset })
+        return loadTrash()
       }
 
       /** Load the queued-deletion entries (lazy: only when the notice is expanded). */
@@ -10202,15 +10464,16 @@ window.__ModuleLoader__.load({
       /** Arm then purge exactly the entries the Host suggested for the capacity warning. */
       function requestPurgeSuggested() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading) return Promise.resolve()
+        if (state.confirmPurge === 'suggest') {
+          if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
+          return runPurge({ entryIds: state.purgeSuggestedIds })
+        }
         const trash = trashOf(state.inventory)
         const ids = trash && Array.isArray(trash.suggestedEntryIds) ? trash.suggestedEntryIds : []
         if (ids.length === 0) return Promise.resolve()
-        if (state.confirmPurge === 'suggest') {
-          if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge(ids)
-        }
         setConfirmPurge('suggest')
+        pageStore.setState({ purgeSuggestedIds: ids.slice() })
         return Promise.resolve()
       }
 
@@ -10747,10 +11010,9 @@ window.__ModuleLoader__.load({
         if (state.tab === tab) return
         // Switching tabs disarms a pending permanent-delete confirmation and
         // drops an announcement from a previous action so a remount cannot repeat it.
+        setConfirmPurge(null)
         pageStore.setState({
           tab: tab,
-          confirmPurge: null,
-          confirmPurgeAt: 0,
           actionError: null,
           actionNotice: null,
           // The inline open error belongs to the tab the user was on; leaving it clears the banner.
@@ -10871,9 +11133,13 @@ window.__ModuleLoader__.load({
 
       function setConfirmPurge(value) {
         const next = value === undefined ? null : value
+        requests.end(requests.begin('purge-preview'))
         pageStore.setState({
           confirmPurge: next,
           confirmPurgeAt: next === null ? 0 : Date.now(),
+          purgePreviewLoading: false,
+          purgeReview: null,
+          purgeSuggestedIds: [],
         })
       }
 
@@ -10921,15 +11187,25 @@ window.__ModuleLoader__.load({
             kind: 'restored',
             title: title,
             restoredTo: restoredTo,
-            reRegistered: !!(envelope && envelope.reRegistered === true),
-            stateRestored: stateRestored,
-            warnings: warnings,
-          }
-        }
+             reRegistered: !!(envelope && envelope.reRegistered === true),
+             stateRestored: stateRestored,
+             orderRestored: envelope.orderRestored === true || envelope.memberOrderRestored === true,
+             membersRestored: envelope.membersRestored ?? null,
+             workspaceAttached: envelope.workspaceAttached === true,
+             warnings: warnings,
+           }
+         }
         const count = envelope && typeof envelope.purged === 'number' && isFinite(envelope.purged)
           ? envelope.purged
           : (entryId === 'all' ? 0 : 1)
-        return { seq: actionNoticeSeq, kind: 'purged', count: count }
+        const failures = Array.isArray(envelope.results)
+          ? envelope.results.filter(function (row) { return row && row.status === 'failed' && typeof row.id === 'string' })
+          : []
+        return {
+          seq: actionNoticeSeq, kind: 'purged', count: count, failures: failures,
+          missing: boundedCount(envelope.missing, 0),
+          purgePlanId: envelope.retryable === true && typeof envelope.purgePlanId === 'string' ? envelope.purgePlanId : null,
+        }
       }
 
       function runAction(kind, entryId, operation) {
@@ -10937,8 +11213,10 @@ window.__ModuleLoader__.load({
         lastAction = { kind: kind, entryId: entryId, operation: operation }
         const handle = requests.begin('action')
         const controller = handle.controller
+        setConfirmPurge(null)
         pageStore.setState({ actionBusy: { kind: kind, entryId: entryId }, actionError: null, actionNotice: null })
         return operation(controller.signal).then(function (envelope) {
+          if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope && envelope.transport) {
             pageStore.setState({
@@ -10974,8 +11252,8 @@ window.__ModuleLoader__.load({
           // follow-up refresh after it settles makes sure the restored row appears without reload.
           if (kind === 'restore' && scheduleRestoreRefresh !== null) scheduleRestoreRefresh(refreshPending)
         }).catch(function (error) {
+          if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          if (isAbortError(error)) return
           pageStore.setState({
             actionBusy: null,
             actionError: { transport: 'network' },
@@ -10999,22 +11277,20 @@ window.__ModuleLoader__.load({
         })
       }
 
-      function runPurge(entryIds) {
-        return runAction('purge', entryIds === null ? 'all' : entryIds[0], function (signal) {
-          // SPEC §4.5: emptying the trash is explicit `{ all: true }`, never an
-          // omission; the single-entry form keeps its request body on retry.
-          const payload = entryIds === null ? { all: true } : { entryIds: entryIds }
-          return request(ROUTE.trashPurge, payload, signal, REQUEST_TIMEOUT_MS)
+      function runPurge(payload) {
+        return runAction('purge', payload.all === true ? 'all' : payload.entryIds[0], function (signal) {
+          return request(ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
         })
       }
 
       function requestPurge(entryId) {
         const state = pageStore.getSnapshot()
+        if (state.actionBusy || state.trashLoading) return Promise.resolve()
         if (state.confirmPurge === entryId) {
           // The second click of a double click cannot complete the
           // irreversible action; the confirmation only counts after the cooldown.
           if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge([entryId])
+          return runPurge({ entryIds: [entryId] })
         }
         setConfirmPurge(entryId)
         return Promise.resolve()
@@ -11022,16 +11298,48 @@ window.__ModuleLoader__.load({
 
       function requestPurgeAll() {
         const state = pageStore.getSnapshot()
-        if (state.confirmPurge === 'all') {
-          if (Date.now() - (state.confirmPurgeAt || 0) < CONFIRM_COOLDOWN_MS) return Promise.resolve()
-          return runPurge(null)
+        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
+        if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
+          if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
+          return runPurge({ all: true, purgePlanId: state.purgeReview.purgePlanId })
         }
-        setConfirmPurge('all')
-        return Promise.resolve()
+        lastAction = { kind: 'purge-preview' }
+        const handle = requests.begin('purge-preview')
+        pageStore.setState({
+          confirmPurge: 'all', confirmPurgeAt: 0, purgePreviewLoading: true,
+          purgeReview: null, purgeSuggestedIds: [], actionError: null,
+        })
+        return request(ROUTE.trashPurge, { all: true, preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (requests.stale(handle)) return
+          requests.end(handle)
+          if (envelope.ok !== true || typeof envelope.purgePlanId !== 'string' || envelope.purgePlanId === ''
+            || !Number.isSafeInteger(envelope.entries) || envelope.entries < 0
+            || !Number.isFinite(envelope.expiresAt) || !Number.isFinite(envelope.bytes) || envelope.bytes < 0) {
+            setConfirmPurge(null)
+            pageStore.setState({ actionError: envelope.ok === true ? { transport: 'badResponse' } : toApiError(envelope) })
+            return
+          }
+          pageStore.setState({ purgePreviewLoading: false, purgeReview: envelope, confirmPurgeAt: Date.now() })
+        }).catch(function (error) {
+          if (isAbortError(error) || requests.stale(handle)) return
+          setConfirmPurge(null)
+          pageStore.setState({ actionError: { transport: 'network' } })
+        })
+      }
+
+      function retryPurgeFailures() {
+        const notice = pageStore.getSnapshot().actionNotice
+        if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        return runPurge(notice.purgePlanId !== null
+          ? { all: true, purgePlanId: notice.purgePlanId }
+          : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 
       function retryAction() {
         const action = lastAction
+        if (action?.kind === 'purge-preview') return requestPurgeAll()
+        if (action?.kind === 'purge' && action.entryId === 'all'
+          && ['PLAN_EXPIRED', 'PLAN_UNKNOWN', 'STATE_CHANGED'].includes(pageStore.getSnapshot().actionError?.code)) return requestPurgeAll()
         if (!action || typeof action.operation !== 'function') return Promise.resolve()
         return runAction(action.kind, action.entryId, action.operation)
       }
@@ -11048,6 +11356,7 @@ window.__ModuleLoader__.load({
       function disposePage() {
         disposed = true
         clearWizardDebounce()
+        if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
         requests.dispose()
         usageGeneration += 1
         usageQueue = []
@@ -11065,6 +11374,9 @@ window.__ModuleLoader__.load({
         subscribe: pageStore.subscribe,
         loadInventory: loadInventory,
         loadTrash: loadTrash,
+        setTrashQuery: setTrashQuery,
+        setTrashSort: setTrashSort,
+        setTrashOffset: setTrashOffset,
         measure: measure,
         measureUnmeasured: measureUnmeasured,
         stopMeasure: stopMeasure,
@@ -11096,6 +11408,7 @@ window.__ModuleLoader__.load({
         requestPurge: requestPurge,
         requestPurgeAll: requestPurgeAll,
         requestPurgeSuggested: requestPurgeSuggested,
+        retryPurgeFailures: retryPurgeFailures,
         retryAction: retryAction,
         loadSettings: loadSettings,
         ensureSettingsLoaded: ensureSettingsLoaded,
@@ -11124,7 +11437,6 @@ window.__ModuleLoader__.load({
         dispose: disposePage,
       }
     }
-
     /**
      * The frozen slot registrations (SPEC §7): trash glyph, review dialog, settings page.
      * @param {object} ctx - client plugin context.
@@ -11468,11 +11780,17 @@ window.__ModuleLoader__.load({
         trashLoading: false,
         trashLoaded: false,
         trashError: null,
+        trashQuery: '',
+        trashSort: 'newest',
+        trashOffset: 0,
         actionBusy: null,
         actionError: null,
         actionNotice: null,
         confirmPurge: null,
         confirmPurgeAt: 0,
+        purgePreviewLoading: false,
+        purgeReview: null,
+        purgeSuggestedIds: [],
         deferred: null,
         deferredLoading: false,
         deferredLoaded: false,

@@ -152,20 +152,30 @@
         }
       }, [store])
 
-      if (count <= 0 && lastRunStats.count === 0 && retainedCount <= 0) return null
+      const startupNotice = props.startupNotice
+      if (count <= 0 && lastRunStats.count === 0 && retainedCount <= 0 && !startupNotice) return null
 
-      const showHead = count > 0 || retainedCount > 0
+      const showQueue = count > 0 || retainedCount > 0
+      const showHead = showQueue || startupNotice
       const headText = []
       if (count > 0) headText.push(h('span', { key: 'queued' }, plural(t, 'deferred.notice', count)))
       if (retainedCount > 0) {
         if (count > 0) headText.push(h(Sep, { key: 'retained-sep' }))
         headText.push(h('span', { key: 'retained', className: 'dsh-cleanup-deferred-listsum' }, plural(t, 'deferred.retainedNotice', retainedCount)))
       }
+      if (startupNotice) {
+        if (headText.length > 0) headText.push(h(Sep, { key: 'startup-sep' }))
+        headText.push(h('span', { key: 'startup' }, t('audit.notice.title'), ' ', t('audit.notice.body', {
+          applied: formatNumber(startupNotice.applied),
+          skipped: formatNumber(startupNotice.skipped),
+          failed: formatNumber(startupNotice.failed),
+        })))
+      }
       const head = showHead
         ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-deferred-banner', key: 'notice' },
           h('span', { className: 'dsh-cleanup-banner-text' }, headText),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            h('button', {
+            showQueue ? h('button', {
               key: 'toggle',
               ref: props.toggleRef,
               type: 'button',
@@ -173,7 +183,15 @@
               'aria-expanded': expanded ? 'true' : 'false',
               'aria-controls': listId,
               onClick: function () { store.toggleDeferredExpanded() },
-            }, expanded ? t('deferred.hide') : t('deferred.show')),
+            }, expanded ? t('deferred.hide') : t('deferred.show')) : null,
+            startupNotice ? h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.setTab('settings') },
+            }, t('audit.notice.link')) : null,
+            startupNotice ? h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+              onClick: function () { store.dismissAuditNotice(startupNotice.at) },
+            }, t('audit.notice.dismiss')) : null,
             confirmAll
               ? h('button', {
                 key: 'disarm-all',
@@ -227,9 +245,10 @@
           lineChildren.push(h(Sep, { key: 'sep-failed' }))
           lineChildren.push(h('span', { key: 'failed' }, plural(t, 'deferred.lastRunFailed', lastRunStats.failed)))
         }
-        const blockChildren = [
-          h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren),
-        ]
+        const blockChildren = []
+        if (!startupNotice && (!showQueue || expanded)) {
+          blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren))
+        }
         if (lastRun && typeof lastRun.persistenceError === 'string' && lastRun.persistenceError !== '') {
           blockChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'persistence' },
             t('deferred.persistenceError', { error: lastRun.persistenceError.slice(0, 160) })))
@@ -282,7 +301,7 @@
             }),
           ))
         }
-        lastRunBlock = h('div', { className: 'dsh-cleanup-deferred-lastrun-block', key: 'last-run' }, blockChildren)
+        if (blockChildren.length > 0) lastRunBlock = h('div', { className: 'dsh-cleanup-deferred-lastrun-block', key: 'last-run' }, blockChildren)
       }
 
       let list = null
@@ -471,4 +490,3 @@
         count > 0 || retainedCount > 0 ? h('div', { id: listId }, listSummary, list, retainedSection) : null,
       )
     }
-

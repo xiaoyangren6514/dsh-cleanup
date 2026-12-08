@@ -50,6 +50,10 @@
       const confirmAll = confirmPurge === 'all'
       const confirmSuggested = confirmPurge === 'suggest'
       const busy = state.actionBusy !== null && state.actionBusy !== undefined
+      const loading = state.trashLoading === true
+      const purgeReview = state.purgeReview
+      const preparing = state.purgePreviewLoading === true
+      const total = Number.isSafeInteger(totals.entries) ? totals.entries : entries.length
 
       // P1 item 2: lifecycle warnings from `inventory.trash` (never auto-deletes). The
       // configured limits come from the settings tab's fetch when it has landed.
@@ -64,7 +68,7 @@
       const suggestedIds = inventoryTrash && Array.isArray(inventoryTrash.suggestedEntryIds)
         ? inventoryTrash.suggestedEntryIds
         : []
-      const suggestedCount = suggestedIds.length
+      const suggestedCount = confirmSuggested ? (state.purgeSuggestedIds?.length ?? 0) : suggestedIds.length
 
       function entryTitle(entry) {
         if (!entry) return ''
@@ -78,11 +82,34 @@
       }
 
       const inventoryOpenPath = !!(state.inventory && state.inventory.capabilities && state.inventory.capabilities.openPath === true)
+      const showSearch = total > 0 || state.trashQuery !== '' || (inventoryTrash?.entries ?? 0) > 0
+      const canOfferEmpty = total > 0 || (inventoryTrash?.entries ?? 0) > 0
+      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar' },
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('trash.search')),
+          h('input', {
+            type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
+            value: state.trashQuery ?? '', onChange: function (event) { store.setTrashQuery(event.target.value) },
+          }),
+        ),
+        h('label', { className: 'dsh-cleanup-toolbar-field' },
+          h('span', null, t('sessions.sort.label')),
+          h('select', {
+            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest',
+            onChange: function (event) { store.setTrashSort(event.target.value) },
+          },
+            h('option', { value: 'newest' }, t('trash.sort.newest')),
+            h('option', { value: 'oldest' }, t('trash.sort.oldest')),
+            h('option', { value: 'largest' }, t('sessions.sort.largest')),
+            h('option', { value: 'title' }, t('trash.sort.title')),
+          ),
+        ),
+      ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
-        h('span', null, plural(t, 'trash.summary', typeof totals.entries === 'number' ? totals.entries : entries.length, {
-          size: formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
+        h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
+          size: (trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
-        inventoryOpenPath || entries.length > 0 || confirmAll
+        inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },
             // 0.6.0 "Open": the Trash tab header opens the Host's projection-cache directory
             // (`kind: "cache"`, no id — the Host resolves it, never a path).
@@ -102,22 +129,28 @@
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : null,
-            entries.length > 0 || confirmAll
+            canOfferEmpty || confirmAll
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-                disabled: busy,
+                disabled: busy || loading || preparing || purgeReview?.entries === 0,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
                 onClick: function () { store.requestPurgeAll() },
-              }, confirmAll ? t('action.emptyTrashConfirm') : t('action.emptyTrash'))
+              }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
               : null,
           )
           : null,
       )
 
-      const armedNotice = confirmAll
-        ? t('trash.purgeAllArmed')
-        : (confirmSuggested
+      const purgeReviewNotice = confirmAll
+        ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn', role: 'status', 'data-dsh-cleanup-confirm': 'all' },
+          h('div', { className: 'dsh-cleanup-banner-text' },
+            preparing ? t('trash.purgePreviewLoading')
+              : (purgeReview?.entries > 0 ? t('trash.purgeReviewed', {
+                count: formatNumber(purgeReview.entries), size: formatBytes(purgeReview.bytes),
+              }) : t('page.empty.trash'))))
+        : null
+      const armedNotice = confirmAll ? '' : (confirmSuggested
           ? plural(t, 'trash.retention.armed', suggestedCount)
           : (confirmPurge !== null ? t('trash.purgeArmed', { title: armedTitle || t('common.none') }) : ''))
       const actionNotice = state.actionNotice
@@ -127,9 +160,17 @@
       // same facts for sighted users (the live region alone is invisible).
       const restoreExtras = []
       let restoreNoticeBlock = null
+      let purgeNoticeBlock = null
       if (actionNotice && actionNotice.kind === 'restored') {
         actionNoticeText = t('trash.announce.restored', { title: actionNotice.title || t('common.none') })
         if (actionNotice.reRegistered === true) restoreExtras.push(t('trash.restored.reRegistered'))
+        if (actionNotice.workspaceAttached === true) restoreExtras.push(t('trash.restored.workspaceAttached'))
+        if (actionNotice.orderRestored === true) restoreExtras.push(t('trash.restored.order'))
+        if (actionNotice.membersRestored && actionNotice.membersRestored.total > 0) {
+          restoreExtras.push(t('trash.restored.members', {
+            attached: formatNumber(actionNotice.membersRestored.attached), total: formatNumber(actionNotice.membersRestored.total),
+          }))
+        }
         // `stateRestored` reports the values that came back, so a false/false pair is a recorded
         // "was neither pinned nor archived" state, not a restored set: only mention what is true.
         const stateRestored = actionNotice.stateRestored && typeof actionNotice.stateRestored === 'object'
@@ -164,6 +205,26 @@
         }, restoreLines)
       } else if (actionNotice && actionNotice.kind === 'purged') {
         actionNoticeText = plural(t, 'trash.announce.purged', actionNotice.count)
+        const failures = Array.isArray(actionNotice.failures) ? actionNotice.failures : []
+        const missing = actionNotice.missing || 0
+        if (missing > 0) actionNoticeText += ' · ' + t('trash.purgeMissing', { count: formatNumber(missing) })
+        if (failures.length > 0) actionNoticeText += ' · ' + t('trash.purgeFailed', { count: formatNumber(failures.length) })
+        purgeNoticeBlock = h('div', { className: failures.length > 0 ? 'dsh-cleanup-banner dsh-cleanup-banner-warn' : 'dsh-cleanup-restore-notice' },
+          h('div', { className: 'dsh-cleanup-banner-text' },
+            h('div', null, actionNoticeText),
+            failures.length > 0 ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+              h('summary', null, t('trash.purgeFailureDetails')),
+              h('ul', null, failures.map(function (row) {
+                const title = entryTitle(entries.find(function (entry) { return entry.id === row.id })) || row.id
+                return h('li', { key: row.id }, title, ' · ', localizedCode(t, 'error', row.code, row.message))
+              })),
+            ) : null,
+          ),
+          failures.length > 0 ? h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            onClick: function () { store.retryPurgeFailures() },
+          }, t('trash.purgeRetryFailed')) : null,
+        )
       }
       // Two sr-only polite live regions. The armed-region key changes
       // with the armed target so a repeated arming is announced again.
@@ -223,7 +284,7 @@
             key: 'purge-suggested',
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-            disabled: busy,
+            disabled: busy || loading || confirmAll,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
@@ -239,19 +300,15 @@
         )
       }
 
-      if (entries.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus, retentionBanner, head, restoreNoticeBlock, errorBanner,
-          h('div', { className: 'dsh-cleanup-empty' }, t('page.empty.trash')))
-      }
-
       const rows = entries.map(function (entry) {
         const id = String(entry.id)
         const confirming = confirmPurge === id
         const entryBusy = busy && state.actionBusy.entryId === id
-        const restorable = entry.restorable === true
+         const partial = entry.partialPurge === true
+         const restorable = entry.restorable === true && !partial
         // SPEC §4.5 (0.6.3): a workspace-dir entry whose original path came back can still be
         // restored next to it; a session entry never gets this route (the Host refuses it).
-        const canRestoreSibling = !restorable
+         const canRestoreSibling = !restorable && !partial
           && entry.kind === 'workspace-dir'
           && entry.restorableCode === 'RESTORE_ORIGINAL_EXISTS'
         // The restore control is either the ordinary one or the copy route; a session entry never
@@ -268,7 +325,7 @@
         const originalPath = typeof entry.originalPath === 'string' ? entry.originalPath : ''
         // A copy-able workspace explains itself through the button; the "cannot be restored" reason
         // would contradict the control offered right next to it (SPEC §4.5).
-        const restoreNote = restorable || canRestoreSibling
+         const restoreNote = partial ? t('trash.partialPurge') : restorable || canRestoreSibling
           ? null
           : localizedCode(t, 'error', entry.restorableCode, t('trash.restoreUnavailable'))
         return h('div', { className: 'dsh-cleanup-item', key: id },
@@ -308,7 +365,7 @@
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                disabled: busy,
+                   disabled: busy || loading,
                 'data-dsh-cleanup-confirm': id,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
@@ -316,7 +373,7 @@
                 ? h('button', {
                   type: 'button',
                   className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                  disabled: busy,
+               disabled: busy || loading || confirmAll,
                   'aria-label': t('a11y.rowAction', { action: restoreLabel, title: title }),
                   onClick: function () { store.restoreEntry(id, restoreMode) },
                 }, entryBusy ? t('common.working') : restoreLabel)
@@ -336,6 +393,27 @@
         )
       })
 
-      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus, retentionBanner, head, restoreNoticeBlock, errorBanner, h('div', { className: 'dsh-cleanup-list' }, rows))
+      const offset = trash.offset ?? 0
+      const paging = !loading && (offset > 0 || trash.nextOffset != null)
+        ? h('nav', { className: 'dsh-cleanup-toolbar', 'aria-label': t('trash.pagination') },
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-btn', disabled: busy || offset === 0,
+            onClick: function () { store.setTrashOffset(Math.max(0, offset - TRASH_PAGE_SIZE)) },
+          }, t('trash.previousPage')),
+          h('span', { className: 'dsh-cleanup-muted' }, t('trash.pageRange', {
+            first: formatNumber(offset + 1), last: formatNumber(offset + entries.length), total: formatNumber(total),
+          })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-btn', disabled: busy || trash.nextOffset == null,
+            onClick: function () { store.setTrashOffset(trash.nextOffset) },
+          }, t('trash.nextPage')),
+        ) : null
+      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
+        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanner, retentionBanner,
+        loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
+          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list' }, rows)
+            : h('div', { className: 'dsh-cleanup-empty' }, t(state.trashQuery ? 'trash.noMatches' : 'page.empty.trash'))),
+        trash.truncated && trash.nextOffset === null ? h('div', { className: 'dsh-cleanup-muted' }, t('trash.listTruncated')) : null,
+        paging,
+      )
     }
-

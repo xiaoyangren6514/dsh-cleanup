@@ -97,16 +97,18 @@
       return session && typeof session.createdAt === 'number' && isFinite(session.createdAt) ? session.createdAt : 0
     }
 
-    /** Measured size for a session row, or null while unmeasured. */
-    function sessionMeasuredBytes(state, session) {
-      if (!state || !state.measured || !state.measured.sessions) return null
-      const measured = state.measured.sessions[session && session.id]
-      return measured && typeof measured.bytes === 'number' && isFinite(measured.bytes) ? measured.bytes : null
+    /** Use the same known session size for sorting and display. */
+    function sessionSizeBytes(state, session) {
+      const measured = state?.measured?.sessions?.[session.id]
+      if (measured && !measured.unmeasured && measured.missing !== true && Number.isFinite(measured.bytes)) {
+        return measured.bytes
+      }
+      return Number.isFinite(session.sizeBytes) ? session.sizeBytes : null
     }
 
     /**
      * Sessions-tab comparator. Newest/oldest use the same key the page has
-     * always shown; largest sorts measured sizes first and leaves unmeasured rows
+     * always shown; largest sorts known sizes first and leaves unknown sizes
      * last (they are not comparable), newest-first among themselves. The opt-in
      * `usage` sort ranks by the Session's own total tokens and leaves rows whose
      * usage is not known last (a dash is not a zero).
@@ -145,8 +147,8 @@
         if (leftKnown && leftTokens !== rightTokens) return rightTokens - leftTokens
         return compareSessionRows(catalog, state, 'newest', left, right)
       }
-      const leftBytes = sessionMeasuredBytes(state, left)
-      const rightBytes = sessionMeasuredBytes(state, right)
+      const leftBytes = sessionSizeBytes(state, left)
+      const rightBytes = sessionSizeBytes(state, right)
       const leftKnown = leftBytes !== null
       const rightKnown = rightBytes !== null
       if (leftKnown !== rightKnown) return leftKnown ? -1 : 1
@@ -723,4 +725,3 @@
         ),
       )
     }
-

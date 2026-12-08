@@ -113,9 +113,12 @@
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'workspaces' },
             t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
-            t('summary.sessions', { count: formatNumber(summary.sessions) })),
+            t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
-            t('summary.trash', { count: formatNumber(summary.trashEntries), size: formatBytes(summary.trashBytes) })),
+            t('summary.trash', {
+              count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
+              size: (inventory.trash?.truncated ? '≥ ' : '') + formatBytes(summary.trashBytes),
+            })),
           summary.deferred > 0
             ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },
               t('summary.deferred', { count: formatNumber(summary.deferred) }))
@@ -322,30 +325,6 @@
         state.measureNotice === 'stopped'
           ? h('div', { key: 'measure-stopped', className: 'dsh-cleanup-muted', role: 'status' }, t('measure.stopped'))
           : null,
-        showStartupNotice
-          ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-deferred-banner', key: 'startup-notice' },
-            h('span', { className: 'dsh-cleanup-banner-text' },
-              h('strong', { style: { display: 'block' } }, t('audit.notice.title')),
-              h('span', null, t('audit.notice.body', {
-                applied: formatNumber(startupNotice.applied),
-                skipped: formatNumber(startupNotice.skipped),
-                failed: formatNumber(startupNotice.failed),
-              })),
-            ),
-            h('div', { className: 'dsh-cleanup-item-actions' },
-              h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                onClick: function () { store.setTab('settings') },
-              }, t('audit.notice.link')),
-              h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                onClick: function () { store.dismissAuditNotice(startupNotice.at) },
-              }, t('audit.notice.dismiss')),
-            ),
-          )
-          : null,
         inventory && inventory.truncated
           ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn', role: 'status' },
             h('span', { className: 'dsh-cleanup-banner-text' },
@@ -354,7 +333,7 @@
                 : t('page.truncated')))
           : null,
         banners.length > 0 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } }, banners) : null,
-        inventory && inventory.deferred
+        inventory && (inventory.deferred || showStartupNotice)
           ? h(DeferredBanner, {
             t: t,
             state: state,
@@ -362,6 +341,7 @@
             catalog: catalog,
             toggleRef: deferredToggleRef,
             retainedHeadingRef: retainedHeadingRef,
+            startupNotice: showStartupNotice ? startupNotice : null,
           })
           : null,
         h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
@@ -388,4 +368,3 @@
         }),
       )
     }
-

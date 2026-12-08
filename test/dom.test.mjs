@@ -34,10 +34,13 @@ const INVENTORY = {
   generatedAt: 1,
   dshHome: '/home/.dsh',
   trash: { root: '/home/.dsh/trash', entries: 0, bytes: 0 },
-  workspaces: [],
+  workspaces: [
+    { id: 'workspace-a', title: 'Project Alpha', path: '/tmp/proj-a', state: 'ok', sessionCount: 1, deletable: true, blockerCodes: [] },
+    { id: 'workspace-b', title: 'Project Beta', path: '/tmp/proj-b', state: 'ok', sessionCount: 1, deletable: true, blockerCodes: [] },
+  ],
   sessions: [
     { id: 'session-a', workspaceId: null, cwd: '/tmp/proj-a', createdAt: 100, eventCount: 3, sizeBytes: 2048, origin: null, parentSessionId: null, live: false, running: false, archived: false, pinned: false, deletable: true, blockerCodes: [] },
-    { id: 'session-b', workspaceId: null, cwd: '/tmp/proj-b', createdAt: 50, eventCount: 1, sizeBytes: 512, origin: null, parentSessionId: null, live: false, running: false, archived: true, pinned: false, deletable: true, blockerCodes: [] },
+    { id: 'session-b', workspaceId: null, cwd: '/tmp/proj-b', createdAt: 50, eventCount: 1, sizeBytes: 8192, origin: null, parentSessionId: null, live: false, running: false, archived: true, pinned: false, deletable: true, blockerCodes: [] },
   ],
   truncated: false,
   sessionListCap: 2000,
@@ -180,6 +183,48 @@ test('dom: sessions search filters rows', { skip }, async () => {
   }
 })
 
+test('dom: size sort uses the same snapshot sizes shown in session rows', { skip }, async () => {
+  const env = await boot()
+  try {
+    await env.render('settings.section')
+    const sessionsTab = [...env.container.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent === 'Sessions')
+    await env.act(async () => sessionsTab.click())
+    const paths = () => [...env.container.querySelectorAll('.dsh-cleanup-item .dsh-cleanup-path')].map((row) => row.textContent)
+    assert.deepEqual(paths(), ['/tmp/proj-a', '/tmp/proj-b'])
+    const sort = [...env.container.querySelectorAll('select')].find((field) => field.querySelector('option[value="largest"]'))
+    await env.act(async () => {
+      sort.value = 'largest'
+      sort.dispatchEvent(new env.w.Event('change', { bubbles: true }))
+    })
+    assert.deepEqual(paths(), ['/tmp/proj-b', '/tmp/proj-a'])
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: workspace search excludes hidden selections from review', { skip }, async () => {
+  const env = await boot()
+  try {
+    await env.render('settings.section')
+    const rows = () => [...env.container.querySelectorAll('.dsh-cleanup-item')]
+    assert.equal(rows().length, 2)
+    await env.act(async () => rows()[0].querySelector('input[type="checkbox"]').click())
+    assert.ok(env.container.querySelector('.dsh-cleanup-batchbar'))
+    const search = env.container.querySelector('input[type="search"]')
+    assert.ok(search, 'workspaces have a labelled search field')
+    const setter = Object.getOwnPropertyDescriptor(env.w.HTMLInputElement.prototype, 'value').set
+    await env.act(async () => {
+      setter.call(search, 'proj-b')
+      search.dispatchEvent(new env.w.Event('input', { bubbles: true }))
+    })
+    assert.equal(rows().length, 1)
+    assert.match(rows()[0].textContent, /Project Beta/)
+    assert.equal(env.container.querySelector('.dsh-cleanup-batchbar'), null)
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('dom: review dialog opens from the menu, confirm disabled while blocked, Escape restores focus', { skip }, async () => {
   const env = await boot()
   try {
@@ -217,6 +262,43 @@ test('dom: review dialog opens from the menu, confirm disabled while blocked, Es
     await env.flush(10)
     assert.equal(env.w.document.querySelector('[role="dialog"], [role="alertdialog"]'), null, 'Escape closes the dialog')
     assert.equal(env.w.document.activeElement, opener, 'focus returns to the opener')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: review groups the same blocker and names the affected sessions', { skip }, async () => {
+  const env = await boot()
+  try {
+    env.setPlanResponse(() => ({
+      ok: true,
+      plan: {
+        planId: 'blocked-family', mode: 'trash', expiresAt: 4102444800000,
+        targets: [{ kind: 'session', id: 'session-a', title: 'Parent session' }],
+        items: [
+          { kind: 'session', id: 'session-a', title: 'Parent session', bytes: 10, files: 1 },
+          { kind: 'session', id: 'session-b', title: 'Child session', bytes: 20, files: 1, parentSessionId: 'session-a', isDescendant: true },
+        ],
+        blockers: [
+          { code: 'SESSION_RUNNING', message: 'Parent is running', sessionId: 'session-a' },
+          { code: 'SESSION_RUNNING', message: 'Child is running', sessionId: 'session-b' },
+        ],
+        warnings: [],
+        totals: { workspaces: 0, sessions: 2, files: 2, dirs: 0, bytes: 30 },
+      },
+    }))
+    await env.render('shell.overlay')
+    const menu = env.menus.find((item) => item.id === 'delete-session')
+    const [action] = menu.resolve({ sessionId: 'session-a', displayTitle: 'Parent session' })
+    await env.act(async () => action.run())
+    await env.flush(10)
+    const dialog = env.container.querySelector('[role="dialog"], [role="alertdialog"]')
+    assert.ok(dialog)
+    const blockers = dialog.querySelectorAll('.dsh-cleanup-notice-error')
+    assert.equal(blockers.length, 1)
+    assert.match(blockers[0].querySelector('summary').textContent, /2/)
+    assert.match(blockers[0].textContent, /Parent session/)
+    assert.match(blockers[0].textContent, /Child session/)
   } finally {
     await env.cleanup()
   }

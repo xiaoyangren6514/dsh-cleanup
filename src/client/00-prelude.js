@@ -80,6 +80,8 @@ window.__ModuleLoader__.load({
     const DEFERRED_TARGETS_MAX = 4
     /** Host restore warnings shown under the Trash tab before the rest is dropped (SPEC §4.5). */
     const TRASH_RESTORE_WARNINGS_MAX = 3
+    const TRASH_PAGE_SIZE = 100
+    const TRASH_QUERY_DEBOUNCE_MS = 250
     /** Cleanup-wizard preview cap (SPEC §4.9 limit) and the plan's target cap. */
     const WIZARD_PREVIEW_LIMIT = 100
     const WIZARD_TARGET_MAX = 64
@@ -161,4 +163,3 @@ window.__ModuleLoader__.load({
     /** Editable settings in display order; `trashRoot` is read-only and not saved. */
     const SETTINGS_BOOLEAN_FIELDS = ['allowPermanentDeletion', 'auditEnabled', 'gitSafetyCheck']
     const SETTINGS_ADVANCED_FIELDS = ['maxScanEntries', 'scanTimeoutMs', 'planTtlMs', 'maxPlans']
-

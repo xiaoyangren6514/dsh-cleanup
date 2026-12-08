@@ -358,6 +358,9 @@
         totals: payload.totals && typeof payload.totals === 'object'
           ? payload.totals
           : { entries: 0, bytes: 0 },
+        offset: Number.isSafeInteger(payload.offset) && payload.offset >= 0 ? payload.offset : 0,
+        nextOffset: Number.isSafeInteger(payload.nextOffset) && payload.nextOffset > 0 ? payload.nextOffset : null,
+        truncated: payload.truncated === true,
       }
     }
 
@@ -378,6 +381,7 @@
           : null,
         overRetention: value.overRetention === true,
         overCapacity: value.overCapacity === true,
+        truncated: value.truncated === true,
         suggestedEntryIds: suggested,
       }
     }
@@ -880,4 +884,3 @@
       if (hidden > 0) parts.push(plural(t, 'deferred.moreTargets', hidden))
       return parts.join(' · ')
     }
-
