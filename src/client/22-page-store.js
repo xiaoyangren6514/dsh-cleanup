@@ -567,6 +567,11 @@
             const field = error.details && typeof error.details.field === 'string' && error.details.field !== ''
               ? error.details.field
               : null
+            // The old validator reports unsupported filter names as `filters.<name>`. Keep the
+            // user's selection intact and withhold review instead of rerunning a broader rule.
+            if (error.code === 'BAD_REQUEST' && (field === 'filters.inactiveForDays' || field === 'filters.excludePinned')) {
+              error.code = 'RULE_FILTERS_UNAVAILABLE'
+            }
             if (error.code === 'BAD_REQUEST' && field !== null) {
               const formField = field === 'minBytes' ? 'minBytesMb' : field
               const fieldErrors = {}

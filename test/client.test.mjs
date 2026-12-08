@@ -5034,6 +5034,27 @@ test('wizard: quick rules set independent inactivity/pin filters and keep the ol
   store.dispose()
 })
 
+test('wizard: an older Host identifies unavailable rules and cannot reuse earlier matches', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse((body) => body.filters.inactiveForDays === undefined ? candidatePage(candidateRows(1)) : {
+    ok: false,
+    error: { code: 'BAD_REQUEST', message: 'Unknown filter "inactiveForDays".', details: { field: 'filters.inactiveForDays' } },
+  })
+  const store = slotApi(world, 'settings.section').createPageStore()
+  await store.loadInventory()
+  store.setTab('sessions')
+  await store.openWizard()
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'ready', 'first preview')
+  assert.equal(store.wizardTargets().length, 1)
+  store.applyWizardQuickRule('archivedInactive')
+  await waitFor(() => store.getSnapshot().wizardPreview.status === 'error', 'legacy rejection')
+  assert.equal(store.getSnapshot().wizardPreview.error.code, 'RULE_FILTERS_UNAVAILABLE')
+  assert.equal(store.wizardTargets().length, 0)
+  store.dispose()
+})
+
 test('wizard: real pagination requests by offset and never confirms the previous page', async () => {
   const world = createContext()
   const { mod } = await loadClient()

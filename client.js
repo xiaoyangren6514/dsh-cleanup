@@ -531,6 +531,7 @@ window.__ModuleLoader__.load({
       'error.network': '网络请求失败，请检查连接后重试。',
       'error.badResponse': '服务器返回了无法解析的响应。',
       'error.purgeReviewUnavailable': '当前 Host 尚未提供清空回收站复核。请在 Host 更新后重试。',
+      'error.RULE_FILTERS_UNAVAILABLE': '当前 Host 尚不支持按日志活动或置顶状态筛选。请在 Host 更新后重试。',
       'error.timeout': '操作超时，请重试；删除可能仍在后台执行，请先刷新核对。',
       'error.unknown': '操作失败，请重试。',
       'error.CANCELLED': '请求已取消；剩余目标未处理。',
@@ -1151,6 +1152,7 @@ window.__ModuleLoader__.load({
       'error.network': 'The network request failed. Check the connection and try again.',
       'error.badResponse': 'The server returned a response that could not be read.',
       'error.purgeReviewUnavailable': 'This Host does not yet support reviewing a full trash purge. Try again after the Host is updated.',
+      'error.RULE_FILTERS_UNAVAILABLE': 'This Host does not yet support activity or pin filters. Try again after the Host is updated.',
       'error.timeout': 'The request timed out. Retry; a deletion may still be running in the background, so refresh to check first.',
       'error.unknown': 'The operation failed. Try again.',
       'error.CANCELLED': 'The request was cancelled; the remaining targets were not processed.',
@@ -10857,6 +10859,11 @@ window.__ModuleLoader__.load({
             const field = error.details && typeof error.details.field === 'string' && error.details.field !== ''
               ? error.details.field
               : null
+            // The old validator reports unsupported filter names as `filters.<name>`. Keep the
+            // user's selection intact and withhold review instead of rerunning a broader rule.
+            if (error.code === 'BAD_REQUEST' && (field === 'filters.inactiveForDays' || field === 'filters.excludePinned')) {
+              error.code = 'RULE_FILTERS_UNAVAILABLE'
+            }
             if (error.code === 'BAD_REQUEST' && field !== null) {
               const formField = field === 'minBytes' ? 'minBytesMb' : field
               const fieldErrors = {}
