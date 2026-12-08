@@ -16,8 +16,8 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 | | |
 |---|---|
 | 包名 | `dsh-cleanup`（不依赖任何 `@deepseek-ai/*` 包，运行时零依赖） |
-| 源码版本 | 0.6.5（本地工作区） |
-| 公共 npm 版本 | 0.6.3 |
+| 源码版本 | 0.6.6 |
+| 公共 npm 版本 | 0.6.6 |
 | 仓库 | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | 作者 | fly |
 | 许可证 | [MIT](LICENSE) |
@@ -102,16 +102,16 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.3
+dsh plugin --profile web add dsh-cleanup@0.6.6
 
-# 从 GitHub 安装已打标签的 0.6.5 基线
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
+# 从 GitHub 安装已打标签的 0.6.6 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.6
 
-# 从父目录安装含本次修复的本地 checkout
+# 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
-`web` 是示例 profile 名，替换成你实际运行的 profile（`demo`、`headless` 等）。公共发布和 GitHub 标签对应各自固定的内容，本地工作区包含后续维护修复。`dsh plugin --profile <name> <pnpm 参数>` 会在 profile 目录里转发给 pnpm 执行，所需的确认由 DSH 自己询问。
+`web` 是示例 profile 名，替换成你实际运行的 profile（`demo`、`headless` 等）。公共发布与 GitHub 标签对应同一份固定内容。`dsh plugin --profile <name> <pnpm 参数>` 会在 profile 目录里转发给 pnpm 执行，所需的确认由 DSH 自己询问。
 
 卸载用 `dsh plugin --profile web remove dsh-cleanup`，或在设置 → 插件里禁用/移除该 bundle。移除 bundle **不会**删除回收站里的文件和 `<DSH_HOME>/cleanup/` 下的状态文件。
 

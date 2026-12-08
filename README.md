@@ -16,8 +16,8 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Source version | 0.6.5 (local checkout) |
-| Public npm version | 0.6.3 |
+| Source version | 0.6.6 |
+| Public npm version | 0.6.6 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
@@ -102,16 +102,16 @@ Install the bundle into a DSH profile, then refresh the Web page once. The Host 
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.6.3
+dsh plugin --profile web add dsh-cleanup@0.6.6
 
-# Tagged 0.6.5 baseline on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
+# Tagged 0.6.6 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.6
 
-# From the parent of the local checkout with the maintenance fixes
+# From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
-Use the profile you run (`web`, `demo`, `headless`, …). The npm version and GitHub tag refer to fixed releases. The local checkout contains the subsequent maintenance fixes. `dsh plugin --profile <name> <pnpm args>` forwards to pnpm inside the profile.
+Use the profile you run (`web`, `demo`, `headless`, …). The npm version and the GitHub tag refer to the same fixed release. `dsh plugin --profile <name> <pnpm args>` forwards to pnpm inside the profile.
 
 Remove it with `dsh plugin --profile web remove dsh-cleanup`, or disable/remove the bundle in Settings → Plugins. Removing the bundle does **not** delete the trash or the plugin's state files under `<DSH_HOME>/cleanup/`.
 
