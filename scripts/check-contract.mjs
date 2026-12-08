@@ -248,6 +248,21 @@ async function main() {
   notes.push(`client locale: ${enKeys.length} keys, ${pluralBases.length} plural bases, ${literalKeys.length} literal keys`)
   notes.push(`plural calls: ${pluralCalls.length} bases, all resolvable`)
 
+  // Dynamic keys (`t('error.' + code)`, `localizedCode(t, 'error', code)`) are built at runtime, so the
+  // literal-key gate above cannot see them. Every prefix must still match at least one key: a renamed
+  // or removed family would otherwise fall back to raw keys with no gate firing.
+  const dynamicPrefixes = unique([
+    ...matches(clientSource, /'([a-zA-Z0-9_.]+\.)'\s*\+/g),
+    ...matches(clientSource, /\blocalizedCode\(\s*t\s*,\s*'([a-zA-Z0-9_.]+)'/g),
+  ])
+  for (const prefix of dynamicPrefixes) {
+    const head = prefix.endsWith('.') ? prefix : `${prefix}.`
+    if (!enKeys.some((key) => key.startsWith(head))) {
+      fail(`locale: dynamic prefix "${prefix}" matches no key`)
+    }
+  }
+  notes.push(`dynamic prefixes: ${dynamicPrefixes.length} prefixes, all resolvable`)
+
   // Published mirrors: `locale/ui/en.json` and `locale/ui/zh.json` are generated from the inline
   // dictionaries above and ship in the package, so a packaged copy must stay identical to the
   // runtime one (key set and every string value; key order is free). The inline `const zh`/`const en`

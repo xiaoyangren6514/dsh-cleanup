@@ -52,6 +52,7 @@ test('the contract script passes on this checkout and prints its summaries', asy
   assert.match(stdout, /error \+ \d+ warning emitted/)
   assert.match(stdout, /client locale: \d+ keys, \d+ plural bases/)
   assert.match(stdout, /plural calls: \d+ bases, all resolvable/)
+  assert.match(stdout, /dynamic prefixes: \d+ prefixes, all resolvable/)
 })
 
 test('the contract script fails with a named drift on a throw-away copy and never touches the checkout', async () => {
@@ -139,6 +140,40 @@ test('the contract script fires on a plural() base with no resolvable variant, a
         const output = `${error.stdout ?? ''}${error.stderr ?? ''}`
         assert.match(output, /contract check failed/)
         assert.match(output, /plural\(\) base "trash\.restored\.omittedProbe" has no base, _one or _other variant/, 'the failure names the unresolvable base')
+        return true
+      },
+    )
+    assert.equal(await sha256Of(path.join(ROOT, 'client.js')), clientBefore, 'the checkout must stay untouched')
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('the contract script fires on a dynamic key prefix that matches no key, and never touches the checkout', async () => {
+  // `t('tab.' + name)` and `localizedCode(t, 'error', code)` build keys at runtime, so the literal-key
+  // gate cannot see them. Renaming or removing a whole family must still fail the gate instead of
+  // silently falling back to raw keys.
+  const clientBefore = await sha256Of(path.join(ROOT, 'client.js'))
+  const tempRoot = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-contract-prefix-')))
+  try {
+    const copyRoot = path.join(tempRoot, 'plugin')
+    await copyPluginSurface(copyRoot)
+    // The generated client.js and its source fragment drift together, or the stale-client gate fires
+    // first and hides the prefix drift this case is about.
+    for (const relative of ['client.js', path.join('src', 'client', '19-storage-page.js')]) {
+      const target = path.join(copyRoot, relative)
+      const source = await fsp.readFile(target, 'utf8')
+      const drifted = source.split("t('tab.' + name)").join("t('tabX.' + name)")
+      assert.notEqual(drifted, source, `the prefix-drift fixture must rewrite ${relative}`)
+      await fsp.writeFile(target, drifted)
+    }
+    await assert.rejects(
+      () => runContractCheck(copyRoot),
+      (error) => {
+        assert.notEqual(error.code, 0, 'drift must exit non-zero')
+        const output = `${error.stdout ?? ''}${error.stderr ?? ''}`
+        assert.match(output, /contract check failed/)
+        assert.match(output, /dynamic prefix "tabX\." matches no key/, 'the failure names the unresolvable prefix')
         return true
       },
     )
