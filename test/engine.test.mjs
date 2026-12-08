@@ -3342,7 +3342,7 @@ describe('trash purge review protocol', () => {
     assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'PLAN_UNKNOWN', 'a root-bound plan is discarded')
   })
 
-  test('an interrupted payload removal stays visible as unrestorable and retries on the same plan', async () => {
+  test('a first-delete failure is rolled back to a restorable entry and retries on the same plan', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }] })
     let failTombstone = true
     const engine = world.engine({
@@ -3375,17 +3375,18 @@ describe('trash purge review protocol', () => {
     assert.equal(failedAudit.code, 'IO_ERROR')
     assert.equal(failedAudit.failed, 1)
     assert.equal(failedAudit.skipped, 0)
-    await assertGone(path.join(entryDir, 'payload'))
-    await assertExists(path.join(entryDir, 'payload.purging'))
+    // The injected failure hit before any file was removed, so the payload rename is rolled back:
+    // the entry stays fully restorable instead of becoming an unrestorable tombstone for nothing.
+    await assertExists(path.join(entryDir, 'payload', 'a.txt'))
+    await assertGone(path.join(entryDir, 'payload.purging'))
     await assertExists(path.join(entryDir, 'meta.json'))
     await assertExists(path.join(entryDir, '.dsh-cleanup-entry'))
 
     const [partial] = (await engine.trashList()).entries
     assert.equal(partial.id, entry.id)
-    assert.equal(partial.restorable, false)
-    assert.equal(partial.restorableCode, 'RESTORE_PAYLOAD_MISSING')
-    assert.equal(partial.partialPurge, true)
-    assertFail(await engine.trashRestore({ entryId: entry.id }), 'RESTORE_FAILED')
+    assert.equal(partial.restorable, true)
+    assert.equal(partial.restorableCode, null)
+    assert.equal(partial.partialPurge, undefined)
 
     const retried = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
     assert.equal(retried.ok, true)
@@ -7092,6 +7093,212 @@ describe('release hardening: trash operations are serialized with deletions', ()
     assert.equal(purged.bytes, 1)
     assert.deepEqual(await fsp.readdir(world.trashRoot).catch(() => []), [], 'no orphan payload remains')
     await assertGone(world.dirOf('ws1'))
+  })
+})
+
+describe('trash restore/purge hold the mutation lease at the irreversible point', () => {
+  /** Replace the live lock with another live owner's claim (the engine's assertHeld then fails). */
+  async function stealLease(world) {
+    const lockPath = path.join(world.stateDir, 'mutation.lock')
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: Date.now(), token: 'foreign-lease' }))
+    return lockPath
+  }
+
+  test('restore checks the lease before its rename and leaves the entry retryable', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }] })
+    const mover = world.engine()
+    const plan = planOf(await mover.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await mover.execute({ planId: plan.planId })).ok, true)
+    const [entry] = await trashEntries(world)
+    let armed = true
+    let lockPath = null
+    let renames = 0
+    const restoreEngine = world.engine({
+      fsOps: {
+        readFile: async (target, ...rest) => {
+          const text = await nodeFs.readFile(target, ...rest)
+          if (armed && String(target).endsWith('meta.json')) {
+            armed = false
+            lockPath = await stealLease(world)
+          }
+          return text
+        },
+        rename: async (from, to) => {
+          renames += 1
+          return nodeFs.rename(from, to)
+        },
+      },
+    })
+    const blocked = await restoreEngine.trashRestore({ entryId: entry.entryId })
+    assertFail(blocked, 'BUSY')
+    assert.equal(renames, 0, 'the payload was not renamed under a lost lease')
+    await assertExists(path.join(entry.entryDir, 'payload', 'a.txt'), 'the payload stays in the trash')
+    await assertGone(world.dirOf('ws1'), 'the original path was not recreated')
+    await fsp.unlink(lockPath)
+    const retried = await restoreEngine.trashRestore({ entryId: entry.entryId })
+    assert.equal(retried.ok, true)
+    assert.equal(await fsp.readFile(path.join(world.dirOf('ws1'), 'a.txt'), 'utf8'), 'hello')
+    assert.equal(renames, 1)
+  })
+
+  test('a frozen purge plan keeps a lease-failed entry and succeeds on retry with the same plan', async () => {
+    const world = await makeWorld({})
+    const entryDir = await writeTrashEntry(world, 'entry-a', { bytes: 3 })
+    await fsp.mkdir(path.join(entryDir, 'payload'), { recursive: true })
+    await fsp.writeFile(path.join(entryDir, 'payload', 'a.txt'), 'abc')
+    let armed = false
+    let lockPath = null
+    const engine = world.engine({
+      fsOps: {
+        readFile: async (target, ...rest) => {
+          const text = await nodeFs.readFile(target, ...rest)
+          if (armed && String(target).endsWith('meta.json')) {
+            armed = false
+            lockPath = await stealLease(world)
+          }
+          return text
+        },
+      },
+    })
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.ok, true)
+    assert.equal(preview.entries, 1)
+    armed = true
+    const blocked = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(blocked.ok, true)
+    assert.equal(blocked.failed, 1)
+    assert.equal(blocked.retryable, true)
+    assert.equal(blocked.purgePlanId, preview.purgePlanId)
+    assert.equal(blocked.results[0].code, 'BUSY')
+    await assertExists(path.join(entryDir, 'payload', 'a.txt'), 'the affected entry is untouched')
+    await fsp.unlink(lockPath)
+    const retried = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(retried.ok, true)
+    assert.equal(retried.purged, 1)
+    assert.equal(retried.failed, 0)
+    await assertGone(entryDir, 'the reviewed entry is purged on retry')
+  })
+
+  test('explicit purge fails only the lease-lost item and keeps it retryable', async () => {
+    const world = await makeWorld({})
+    const firstDir = await writeTrashEntry(world, 'entry-a', { bytes: 1 })
+    const secondDir = await writeTrashEntry(world, 'entry-b', { bytes: 2 })
+    let lockPath = null
+    const engine = world.engine({
+      fsOps: {
+        readFile: async (target, ...rest) => {
+          const text = await nodeFs.readFile(target, ...rest)
+          if (lockPath === null && String(target).includes(`${path.sep}entry-b${path.sep}`) && String(target).endsWith('meta.json')) {
+            lockPath = await stealLease(world)
+          }
+          return text
+        },
+      },
+    })
+    const blocked = await engine.trashPurge({ entryIds: ['entry-a', 'entry-b'] })
+    assert.equal(blocked.ok, true)
+    assert.deepEqual(blocked.results.map((row) => [row.id, row.status, row.code ?? null]), [
+      ['entry-a', 'purged', null],
+      ['entry-b', 'failed', 'BUSY'],
+    ])
+    assert.equal(blocked.failed, 1)
+    assert.equal(blocked.retryable, true)
+    await assertGone(firstDir)
+    await assertExists(secondDir, 'the affected entry is left in the trash')
+    await fsp.unlink(lockPath)
+    const retried = await engine.trashPurge({ entryIds: ['entry-b'] })
+    assert.equal(retried.ok, true)
+    assert.equal(retried.purged, 1)
+    await assertGone(secondDir)
+  })
+})
+
+describe('workspace identity probe failures are explicit', () => {
+  test('a throwing identity lstat blocks the workspace instead of silently dropping identity', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine({
+      fsOps: {
+        lstat: async (target, ...rest) => {
+          if (String(target) === world.dirOf('ws1')) throw Object.assign(new Error('EIO: identity probe failed'), { code: 'EIO' })
+          return nodeFs.lstat(target, ...rest)
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const blocker = plan.blockers.find((entry) => entry.workspaceId === 'ws1' && entry.code === 'IO_ERROR')
+    assert.ok(blocker, `expected an IO_ERROR blocker: ${JSON.stringify(plan.blockers)}`)
+    assert.match(blocker.message, /identity/)
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+  })
+
+  test('a missing identity lstat keeps the registration-only missing-directory rule', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine({
+      fsOps: {
+        lstat: async (target, ...rest) => {
+          if (String(target) === world.dirOf('ws1')) throw Object.assign(new Error('gone'), { code: 'ENOENT' })
+          return nodeFs.lstat(target, ...rest)
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal(plan.blockers.some((entry) => entry.code === 'IO_ERROR'), false)
+    assert.ok(plan.warnings.some((entry) => entry.code === 'WORKSPACE_MISSING'))
+  })
+})
+
+describe('purge preflight keeps the trash entry recoverable', () => {
+  test('a scan-budget refusal happens before the payload is marked purging', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', files: { 'a.txt': 'a', 'b.txt': 'b' } }],
+    })
+    const engine = world.engine({ config: { maxScanEntries: 1 } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const [entry] = await trashEntries(world)
+    const purged = await engine.trashPurge({ entryIds: [entry.entryId] })
+    assert.equal(purged.ok, true)
+    assert.equal(purged.failed, 1)
+    assert.equal(purged.results[0].code, 'IO_ERROR')
+    assert.match(purged.results[0].message, /scan budget/)
+    await assertExists(path.join(entry.entryDir, 'payload', 'a.txt'), 'the payload was not renamed or removed')
+    await assertGone(path.join(entry.entryDir, 'payload.purging'), 'the payload was never marked purging')
+    const listed = (await engine.trashList()).entries.find((candidate) => candidate.id === entry.entryId)
+    assert.equal(listed.restorable, true)
+    assert.equal(listed.partialPurge, undefined)
+    // The failed purge left a fully restorable entry: a normal retry path can recover it.
+    const restoreEngine = world.engine()
+    const restored = await restoreEngine.trashRestore({ entryId: entry.entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(await fsp.readFile(path.join(world.dirOf('ws1'), 'a.txt'), 'utf8'), 'a')
+  })
+
+  test('a first-delete permission failure renames the payload back and stays restorable', { skip: process.platform === 'win32' }, async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'a' } }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const [entry] = await trashEntries(world)
+    const payloadDir = path.join(entry.entryDir, 'payload')
+    await fsp.chmod(payloadDir, 0o500)
+    try {
+      const purged = await engine.trashPurge({ entryIds: [entry.entryId] })
+      assert.equal(purged.ok, true)
+      assert.equal(purged.failed, 1)
+      assert.equal(purged.results[0].code, 'IO_ERROR')
+      await assertGone(path.join(entry.entryDir, 'payload.purging'), 'the tombstone rename was rolled back')
+      await assertExists(path.join(payloadDir, 'a.txt'), 'not one payload byte was removed')
+      const listed = (await engine.trashList()).entries.find((candidate) => candidate.id === entry.entryId)
+      assert.equal(listed.restorable, true)
+      assert.equal(listed.partialPurge, undefined)
+    } finally {
+      await fsp.chmod(payloadDir, 0o700)
+    }
+    const restored = await engine.trashRestore({ entryId: entry.entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(await fsp.readFile(path.join(world.dirOf('ws1'), 'a.txt'), 'utf8'), 'a')
   })
 })
 
