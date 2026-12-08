@@ -60,7 +60,7 @@ const INVENTORY = {
 }
 
 /** Boot a jsdom window, load client.js through a captured module loader with the real React. */
-async function boot() {
+async function boot(options = {}) {
   const dom = new deps.JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1/', pretendToBeVisual: true })
   const w = dom.window
   const saved = {}
@@ -81,7 +81,8 @@ async function boot() {
     calls.push({ path, body })
     const respond = (payload) => ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) })
     if (path.endsWith('cleanup.inventory')) return respond(INVENTORY)
-    if (path.endsWith('cleanup.trash.list')) return respond({ ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
+    if (path.endsWith('cleanup.trash.list')) return respond(options.trashList?.(body) ?? { ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
+    if (path.endsWith('cleanup.trash.purge')) return respond(options.trashPurge?.(body) ?? { ok: false })
     if (path.endsWith('cleanup.plan')) return respond(planResponse(body))
     if (path.endsWith('cleanup.measure')) return respond({ ok: true, workspaces: {}, sessions: {} })
     if (path.endsWith('cleanup.settings.get')) return respond({ ok: true, settings: {}, defaults: {}, persisted: true, warnings: [] })
@@ -312,6 +313,37 @@ test('dom: review groups the same blocker and names the affected sessions', { sk
     assert.match(blockers[0].querySelector('summary').textContent, /2/)
     assert.match(blockers[0].textContent, /Parent session/)
     assert.match(blockers[0].textContent, /Child session/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: trash pagination preserves total count and emptying requires a visible scope', { skip }, async () => {
+  const entries = [
+    { id: 'entry-0', title: 'First page log', restorable: true, bytes: 20 },
+    { id: 'entry-100', title: 'Later page log', restorable: false, partialPurge: true, bytes: 30 },
+  ]
+  const env = await boot({
+    trashList: ({ offset }) => ({
+      ok: true, offset, entries: [entries[offset > 0 ? 1 : 0]], total: 101,
+      nextOffset: offset === 0 ? 100 : null, truncated: offset === 0,
+      totals: { entries: 101, bytes: 2048 },
+    }),
+    trashPurge: () => ({ ok: true, purgePlanId: 'reviewed', entries: 101, bytes: 2048, expiresAt: Date.now() + 30_000 }),
+  })
+  try {
+    await env.render('settings.section')
+    const tab = [...env.container.querySelectorAll('[role="tab"]')].find((element) => element.textContent === 'Trash')
+    await env.act(async () => tab.click())
+    const button = (text) => [...env.container.querySelectorAll('button')].find((element) => element.textContent === text)
+    assert.match(env.container.textContent, /First page log/)
+    await env.act(async () => button('Next page').click())
+    assert.match(env.container.textContent, /Later page log/)
+    assert.match(env.container.textContent, /Permanent deletion was interrupted/)
+    assert.equal(button('Restore'), undefined)
+    await env.act(async () => button('Empty trash').click())
+    assert.match(env.container.textContent, /Permanently delete the 101 reviewed entries/)
+    assert.deepEqual(env.calls.filter((call) => call.path.endsWith('cleanup.trash.purge')).map((call) => call.body), [{ all: true, preview: true }])
   } finally {
     await env.cleanup()
   }

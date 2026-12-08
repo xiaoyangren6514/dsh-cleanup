@@ -209,15 +209,19 @@
         const missing = actionNotice.missing || 0
         if (missing > 0) actionNoticeText += ' · ' + t('trash.purgeMissing', { count: formatNumber(missing) })
         if (failures.length > 0) actionNoticeText += ' · ' + t('trash.purgeFailed', { count: formatNumber(failures.length) })
+        const titles = new Map(entries.map(function (entry) { return [entry.id, entryTitle(entry)] }))
+        const shownFailures = failures.slice(0, TRASH_PAGE_SIZE)
         purgeNoticeBlock = h('div', { className: failures.length > 0 ? 'dsh-cleanup-banner dsh-cleanup-banner-warn' : 'dsh-cleanup-restore-notice' },
           h('div', { className: 'dsh-cleanup-banner-text' },
             h('div', null, actionNoticeText),
             failures.length > 0 ? h('details', { className: 'dsh-cleanup-blocker-targets' },
               h('summary', null, t('trash.purgeFailureDetails')),
-              h('ul', null, failures.map(function (row) {
-                const title = entryTitle(entries.find(function (entry) { return entry.id === row.id })) || row.id
-                return h('li', { key: row.id }, title, ' · ', localizedCode(t, 'error', row.code, row.message))
+              h('ul', null, shownFailures.map(function (row) {
+                return h('li', { key: row.id }, titles.get(row.id) || row.id, ' · ', localizedCode(t, 'error', row.code, row.message))
               })),
+              failures.length > shownFailures.length ? h('p', { className: 'dsh-cleanup-muted' }, t('trash.purgeFailureLimit', {
+                count: formatNumber(shownFailures.length),
+              })) : null,
             ) : null,
           ),
           failures.length > 0 ? h('button', {

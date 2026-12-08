@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
-    const { useEffect, useId, useRef, useState, useSyncExternalStore } = React
+    const { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } = React
 
     const NS = 'cleanup'
 
@@ -331,6 +331,11 @@ window.__ModuleLoader__.load({
       'action.purge': '彻底删除',
       'action.purgeConfirm': '确认彻底删除',
       'action.undoDelete': '撤销删除',
+      'action.cancelUndo': '取消撤销',
+      'action.retryFailedRestore_one': '重试失败的 {count} 项恢复',
+      'action.retryFailedRestore_other': '重试失败的 {count} 项恢复',
+      'action.reviewFailedItems_one': '复核失败项（{count}）',
+      'action.reviewFailedItems_other': '复核失败项（{count}）',
       'action.openTrash': '打开回收站',
       'action.trimToLimit': '保留前 64 项并重新复核',
       'action.stopAfterBatch': '完成本批后停止',
@@ -363,6 +368,7 @@ window.__ModuleLoader__.load({
       'trash.purgeMissing': '{count} 项已不存在或发生变化',
       'trash.purgeFailed': '{count} 项清理失败',
       'trash.purgeFailureDetails': '查看清理失败项',
+      'trash.purgeFailureLimit': '此处列出前 {count} 个失败项。',
       'trash.purgeRetryFailed': '重试清理失败项',
       'trash.partialPurge': '彻底删除未完成。可继续清理残留文件。',
       'trash.restored.workspaceAttached': '已恢复会话的工作区归属',
@@ -458,6 +464,8 @@ window.__ModuleLoader__.load({
       'sessions.wizard.legend': '筛选规则',
       'sessions.wizard.olderThanDays': '早于（天）',
       'sessions.wizard.olderThanDaysHint': '0 = 不限',
+      'sessions.wizard.inactiveForDays': '日志无写入超过（天）',
+      'sessions.wizard.inactiveForDaysHint': '0 = 不限；按最近日志写入时间，与创建时间无关',
       'sessions.wizard.archived': '归档状态',
       'sessions.wizard.archived.all': '全部',
       'sessions.wizard.archived.only': '仅归档',
@@ -472,10 +480,15 @@ window.__ModuleLoader__.load({
       'sessions.wizard.origin.root': '根会话',
       'sessions.wizard.origin.subagent': '子代理',
       'sessions.wizard.requireDeletable': '只显示可直接删除的',
+      'sessions.wizard.excludePinned': '排除置顶会话',
+      'sessions.wizard.badge.pinned': '置顶',
+      'sessions.wizard.quick': '快速规则',
+      'sessions.wizard.quick.archivedInactive': '已归档且 90 天无日志活动',
+      'sessions.wizard.quick.largeUnpinned': '至少 100MB 且未置顶',
       'sessions.wizard.sort': '排序',
       'sessions.wizard.sort.oldest': '最旧优先',
       'sessions.wizard.sort.largest': '最大优先',
-      'sessions.wizard.capNote': '最多预览 {limit} 项；复核计划最多包含 {max} 个目标',
+      'sessions.wizard.capNote': '每页最多预览 {limit} 项；复核计划最多包含本页的 {max} 个目标',
       'sessions.wizard.idle': '调整规则后会预览匹配的会话',
       'sessions.wizard.loading': '正在筛选…',
       'sessions.wizard.error': '筛选失败',
@@ -486,16 +499,27 @@ window.__ModuleLoader__.load({
       'sessions.wizard.announce_other': '找到 {count} 个符合条件的会话 · 已知 {size}',
       'sessions.wizard.truncated': '已截断，仅显示前 {limit} 项',
       'sessions.wizard.lowerBound': '部分会话大小未知，合计是最小值',
+      'sessions.wizard.unknownSizes': '其中 {count} 项未测量大小，合计为下限；可在会话页测量后刷新',
+      'sessions.wizard.activityUnknown': '有 {count} 项日志活动时间未知，未按活跃期过滤',
+      'sessions.wizard.activityTruncated': '日志活动扫描已截断，部分会话未检查',
       'sessions.wizard.selectAll': '全选可删除项（最多 {max} 项）',
       'sessions.wizard.selectedCount_one': '已选 {count} 项',
       'sessions.wizard.selectedCount_other': '已选 {count} 项',
-      'sessions.wizard.capWarning_one': '共 {count} 项匹配，只有前 {max} 项会进入复核',
-      'sessions.wizard.capWarning_other': '共 {count} 项匹配，只有前 {max} 项会进入复核',
+      'sessions.wizard.capWarning_one': '共 {count} 项匹配，本页最多复核 {max} 项',
+      'sessions.wizard.capWarning_other': '共 {count} 项匹配，本页最多复核 {max} 项',
       'sessions.wizard.selectCap': '最多选择 {max} 项',
       'sessions.wizard.review_one': '复核并删除（{count}）',
       'sessions.wizard.review_other': '复核并删除（{count}）',
       'sessions.wizard.age_one': '{days} 天前',
       'sessions.wizard.age_other': '{days} 天前',
+      'sessions.wizard.createdAge_one': '创建于 {days} 天前',
+      'sessions.wizard.createdAge_other': '创建于 {days} 天前',
+      'sessions.wizard.activityAge_one': '最近日志写入 {days} 天前',
+      'sessions.wizard.activityAge_other': '最近日志写入 {days} 天前',
+      'sessions.wizard.activitySource': '依据 {source}',
+      'sessions.wizard.pageRange': '第 {from}–{to} 项，共 {total} 项',
+      'sessions.wizard.prevPage': '上一页',
+      'sessions.wizard.nextPage': '下一页',
       'common.none': '—',
       'common.working': '处理中…',
       'error.network': '网络请求失败，请检查连接后重试。',
@@ -559,7 +583,7 @@ window.__ModuleLoader__.load({
       'dialog.item.metaFiles': '{size} · {files}',
       'dialog.totals': '合计 {size} · {files} · {dirs}',
       'dialog.space.trash': '移入回收站的内容会继续占用磁盘空间。',
-      'dialog.space.permanent': '预计释放空间按已知文件大小估算。',
+      'dialog.space.permanent': '实际释放空间取决于文件系统的磁盘占用。',
       'dialog.totalsRefreshing': '正在重新计算复核结果…',
       'dialog.expires': '本次检查结果在 {time} 前有效',
       'dialog.blocker.hint': '请先处理上面的问题，然后重试。',
@@ -599,8 +623,27 @@ window.__ModuleLoader__.load({
       'dialog.undo.failed_one': '{count} 项恢复失败，可在回收站重试',
       'dialog.undo.failed_other': '{count} 项恢复失败，可在回收站重试',
       'dialog.undo.note': '恢复的条目已从回收站移除；失败的条目仍留在回收站，可单独重试。',
+      'dialog.undo.busyRetry': '正在重试…',
+      'dialog.undo.cancelled_one': '{count} 项恢复已取消，仍在回收站中。',
+      'dialog.undo.cancelled_other': '{count} 项恢复已取消，仍在回收站中。',
+      'dialog.undo.failedListTitle': '恢复失败的原因：',
+      'dialog.undo.failedListItem': '{target}：{reason}',
+      'dialog.undo.partialNote': '只恢复已移入回收站的项目；未移动或永久删除的项目不在本次撤销范围内。',
+      'dialog.undo.notRetained_one': '另有 {count} 项已移入回收站，未包含在这里的撤销中；请到回收站恢复。',
+      'dialog.undo.notRetained_other': '另有 {count} 项已移入回收站，未包含在这里的撤销中；请到回收站恢复。',
+      'dialog.undo.retryHint': '可以只重试失败的恢复，已成功的项目不会重复操作。',
       'dialog.done.partial_one': '{count} 项删除失败，未自动关闭；请检查后重试。',
       'dialog.done.partial_other': '{count} 项删除失败，未自动关闭；请检查后重试。',
+      'dialog.done.undoScope_one': '已移入回收站 {count} 项，可从下方撤销；未移动或永久删除的项目不会恢复。',
+      'dialog.done.undoScope_other': '已移入回收站 {count} 项，可从下方撤销；未移动或永久删除的项目不会恢复。',
+      'dialog.done.unaddressable_one': '{count} 项已移动但无法定位回收站条目，请在回收站中核对。',
+      'dialog.done.unaddressable_other': '{count} 项已移动但无法定位回收站条目，请在回收站中核对。',
+      'dialog.done.notRetained_one': '另有 {count} 项已移入回收站，未包含在这里的撤销中；请到回收站恢复。',
+      'dialog.done.notRetained_other': '另有 {count} 项已移入回收站，未包含在这里的撤销中；请到回收站恢复。',
+      'dialog.done.failedListTitle': '失败项与原因：',
+      'dialog.done.failedListItem': '{target}：{reason}',
+      'dialog.done.failedMore_one': '另有 {count} 项失败未列出。',
+      'dialog.done.failedMore_other': '另有 {count} 项失败未列出。',
       'dialog.clear.title': '清空完成',
       'dialog.clear.stoppedTitle': '已停止清空',
       'dialog.clear.emptyTitle': '没有可清理的会话',
@@ -901,6 +944,11 @@ window.__ModuleLoader__.load({
       'action.purge': 'Delete permanently',
       'action.purgeConfirm': 'Confirm permanent delete',
       'action.undoDelete': 'Undo delete',
+      'action.cancelUndo': 'Cancel undo',
+      'action.retryFailedRestore_one': 'Retry the {count} failed restore',
+      'action.retryFailedRestore_other': 'Retry the {count} failed restores',
+      'action.reviewFailedItems_one': 'Review failed items ({count})',
+      'action.reviewFailedItems_other': 'Review failed items ({count})',
       'action.openTrash': 'Open trash',
       'action.trimToLimit': 'Keep first 64 and check again',
       'action.stopAfterBatch': 'Stop after this batch',
@@ -933,6 +981,7 @@ window.__ModuleLoader__.load({
       'trash.purgeMissing': '{count} entries changed or are already gone',
       'trash.purgeFailed': '{count} entries could not be cleared',
       'trash.purgeFailureDetails': 'View failed entries',
+      'trash.purgeFailureLimit': 'Showing the first {count} failed entries.',
       'trash.purgeRetryFailed': 'Retry failed entries',
       'trash.partialPurge': 'Permanent deletion was interrupted. You can finish clearing the remaining files.',
       'trash.restored.workspaceAttached': 'Session returned to its workspace',
@@ -1028,6 +1077,8 @@ window.__ModuleLoader__.load({
       'sessions.wizard.legend': 'Filter rules',
       'sessions.wizard.olderThanDays': 'Older than (days)',
       'sessions.wizard.olderThanDaysHint': '0 = any',
+      'sessions.wizard.inactiveForDays': 'No log activity for (days)',
+      'sessions.wizard.inactiveForDaysHint': '0 = any; based on the latest log write, not creation',
       'sessions.wizard.archived': 'Archived',
       'sessions.wizard.archived.all': 'All',
       'sessions.wizard.archived.only': 'Only archived',
@@ -1042,10 +1093,15 @@ window.__ModuleLoader__.load({
       'sessions.wizard.origin.root': 'Root sessions',
       'sessions.wizard.origin.subagent': 'Subagents',
       'sessions.wizard.requireDeletable': 'Only show sessions that can be deleted now',
+      'sessions.wizard.excludePinned': 'Exclude pinned sessions',
+      'sessions.wizard.badge.pinned': 'Pinned',
+      'sessions.wizard.quick': 'Quick rules',
+      'sessions.wizard.quick.archivedInactive': 'Archived with no log activity for 90 days',
+      'sessions.wizard.quick.largeUnpinned': 'At least 100 MB and not pinned',
       'sessions.wizard.sort': 'Sort',
       'sessions.wizard.sort.oldest': 'Oldest first',
       'sessions.wizard.sort.largest': 'Largest first',
-      'sessions.wizard.capNote': 'Previews up to {limit} matches; a review plan holds at most {max} targets',
+      'sessions.wizard.capNote': 'Each page previews up to {limit} matches; a review plan holds at most {max} targets from this page',
       'sessions.wizard.idle': 'Adjust the rules to preview matching sessions',
       'sessions.wizard.loading': 'Finding sessions…',
       'sessions.wizard.error': 'Could not load candidates',
@@ -1056,16 +1112,27 @@ window.__ModuleLoader__.load({
       'sessions.wizard.announce_other': 'Found {count} matching sessions · {size} known',
       'sessions.wizard.truncated': 'Truncated to the first {limit} matches',
       'sessions.wizard.lowerBound': 'Some session sizes are unknown, so the total is a lower bound',
+      'sessions.wizard.unknownSizes': '{count} sessions have no measured size, so the total is a lower bound; measure them on the Sessions tab and refresh',
+      'sessions.wizard.activityUnknown': '{count} sessions have unknown log activity and are not filtered by inactivity',
+      'sessions.wizard.activityTruncated': 'The log activity scan was truncated, so some sessions were not checked',
       'sessions.wizard.selectAll': 'Select all deletable (up to {max})',
       'sessions.wizard.selectedCount_one': '{count} selected',
       'sessions.wizard.selectedCount_other': '{count} selected',
-      'sessions.wizard.capWarning_one': '{count} match; only the first {max} will be reviewed',
-      'sessions.wizard.capWarning_other': '{count} matches; only the first {max} will be reviewed',
+      'sessions.wizard.capWarning_one': '{count} match; this page reviews at most {max}',
+      'sessions.wizard.capWarning_other': '{count} matches; this page reviews at most {max}',
       'sessions.wizard.selectCap': 'At most {max} can be selected',
       'sessions.wizard.review_one': 'Review and delete ({count})',
       'sessions.wizard.review_other': 'Review and delete ({count})',
       'sessions.wizard.age_one': '{days} day ago',
       'sessions.wizard.age_other': '{days} days ago',
+      'sessions.wizard.createdAge_one': 'Created {days} day ago',
+      'sessions.wizard.createdAge_other': 'Created {days} days ago',
+      'sessions.wizard.activityAge_one': 'Last log write {days} day ago',
+      'sessions.wizard.activityAge_other': 'Last log write {days} days ago',
+      'sessions.wizard.activitySource': 'Based on {source}',
+      'sessions.wizard.pageRange': '{from}–{to} of {total}',
+      'sessions.wizard.prevPage': 'Previous page',
+      'sessions.wizard.nextPage': 'Next page',
       'common.none': '—',
       'common.working': 'Working…',
       'error.network': 'The network request failed. Check the connection and try again.',
@@ -1129,7 +1196,7 @@ window.__ModuleLoader__.load({
       'dialog.item.metaFiles': '{size} · {files}',
       'dialog.totals': 'Total {size} · {files} · {dirs}',
       'dialog.space.trash': 'Items moved to Trash continue to use disk space.',
-      'dialog.space.permanent': 'Space to reclaim is estimated from known file sizes.',
+      'dialog.space.permanent': 'Reclaimed space depends on how the filesystem stores these files.',
       'dialog.totalsRefreshing': 'Recalculating the review…',
       'dialog.expires': 'This check is valid until {time}',
       'dialog.blocker.hint': 'Resolve the issues above, then try again.',
@@ -1169,8 +1236,27 @@ window.__ModuleLoader__.load({
       'dialog.undo.failed_one': '{count} item could not be restored; retry it from the Trash tab',
       'dialog.undo.failed_other': '{count} items could not be restored; retry them from the Trash tab',
       'dialog.undo.note': 'Restored entries left the Trash; failed ones are still there and can be retried individually.',
+      'dialog.undo.busyRetry': 'Retrying…',
+      'dialog.undo.cancelled_one': '{count} restore was cancelled and is still in the trash.',
+      'dialog.undo.cancelled_other': '{count} restores were cancelled and are still in the trash.',
+      'dialog.undo.failedListTitle': 'Why the restore failed:',
+      'dialog.undo.failedListItem': '{target}: {reason}',
+      'dialog.undo.partialNote': 'Only items moved to the trash are restored; items that were not moved or were deleted permanently are out of scope.',
+      'dialog.undo.notRetained_one': '{count} more trashed item is not part of this undo; restore it from the Trash tab.',
+      'dialog.undo.notRetained_other': '{count} more trashed items are not part of this undo; restore them from the Trash tab.',
+      'dialog.undo.retryHint': 'Only failed restores are retried; items that already succeeded are not touched again.',
       'dialog.done.partial_one': '{count} item failed to delete; the window stays open so you can check it.',
       'dialog.done.partial_other': '{count} items failed to delete; the window stays open so you can check them.',
+      'dialog.done.undoScope_one': 'Undo restores the {count} item moved to the trash from this result; items that were not moved or were deleted permanently stay as they are.',
+      'dialog.done.undoScope_other': 'Undo restores the {count} items moved to the trash from this result; items that were not moved or were deleted permanently stay as they are.',
+      'dialog.done.unaddressable_one': '{count} item was moved but has no trash entry to restore from; check the Trash tab.',
+      'dialog.done.unaddressable_other': '{count} items were moved but have no trash entry to restore from; check the Trash tab.',
+      'dialog.done.notRetained_one': '{count} more item was moved to the trash but is not part of this undo; restore it from the Trash tab.',
+      'dialog.done.notRetained_other': '{count} more items were moved to the trash but are not part of this undo; restore them from the Trash tab.',
+      'dialog.done.failedListTitle': 'Failed items and reasons:',
+      'dialog.done.failedListItem': '{target}: {reason}',
+      'dialog.done.failedMore_one': '{count} more failure is not listed.',
+      'dialog.done.failedMore_other': '{count} more failures are not listed.',
       'dialog.clear.title': 'Workspace sessions cleared',
       'dialog.clear.stoppedTitle': 'Clearing stopped',
       'dialog.clear.emptyTitle': 'No sessions to clear',
@@ -1798,11 +1884,14 @@ window.__ModuleLoader__.load({
     function defaultWizardFilters() {
       return {
         olderThanDays: '0',
+        // Independent from `olderThanDays`: a Session can be created long ago but written to today.
+        inactiveForDays: '0',
         archived: 'all',
         minBytesMb: '0',
         workspaceId: '',
         origin: 'all',
         requireDeletable: true,
+        excludePinned: false,
       }
     }
 
@@ -1812,8 +1901,13 @@ window.__ModuleLoader__.load({
         status: 'idle',
         candidates: [],
         total: 0,
+        // Real pagination (0.6.5): the Host answers one page plus the offset of the next one.
+        offset: 0,
+        nextOffset: null,
         truncated: false,
-        totals: { count: 0, bytes: 0 },
+        totals: { count: 0, bytes: 0, bytesComplete: true, unknownSizeCount: 0 },
+        // Present only when the request asked for the activity filter.
+        activity: null,
         filters: null,
         sort: null,
         error: null,
@@ -1836,6 +1930,7 @@ window.__ModuleLoader__.load({
         cwd: typeof value.cwd === 'string' ? value.cwd : null,
         createdAt: typeof value.createdAt === 'number' && isFinite(value.createdAt) ? value.createdAt : 0,
         sizeBytes: typeof value.sizeBytes === 'number' && isFinite(value.sizeBytes) && value.sizeBytes >= 0 ? value.sizeBytes : null,
+        bytesSource: typeof value.bytesSource === 'string' && value.bytesSource !== '' ? value.bytesSource : null,
         origin: typeof value.origin === 'string' ? value.origin : null,
         live: value.live === true,
         running: value.running === true,
@@ -1843,6 +1938,27 @@ window.__ModuleLoader__.load({
         pinned: value.pinned === true,
         deletable: value.deletable === true && blockerCodes.length === 0,
         blockerCodes: blockerCodes,
+        // 0.6.5: a real JSONL write time, never a stand-in for creation time.
+        activityAt: typeof value.activityAt === 'number' && isFinite(value.activityAt) && value.activityAt > 0 ? value.activityAt : null,
+        activitySource: typeof value.activitySource === 'string' && value.activitySource !== '' ? value.activitySource : null,
+      }
+    }
+
+    /** Non-negative integer from the wire, or null when the field is absent/unusable. */
+    function optionalCount(value) {
+      if (typeof value !== 'number' || !isFinite(value) || value < 0) return null
+      return Math.floor(value)
+    }
+
+    /** `activity` from a 0.6.5 candidates reply; null for an older Host that does not scan. */
+    function normalizeCandidateActivity(value) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+      return {
+        source: typeof value.source === 'string' && value.source !== '' ? value.source : null,
+        scanned: boundedCount(value.scanned, 0),
+        known: boundedCount(value.known, 0),
+        unknown: boundedCount(value.unknown, 0),
+        truncated: value.truncated === true,
       }
     }
 
@@ -1857,14 +1973,22 @@ window.__ModuleLoader__.load({
       const totals = payload && payload.totals && typeof payload.totals === 'object' && !Array.isArray(payload.totals)
         ? payload.totals
         : {}
+      const unknownSizeCount = boundedCount(totals.unknownSizeCount, 0)
       return {
         candidates: rows,
         total: boundedCount(payload && payload.total, 0),
+        // `truncated` stays supported for older Hosts; 0.6.5 also sends the next page offset.
+        offset: optionalCount(payload && payload.offset),
+        nextOffset: optionalCount(payload && payload.nextOffset),
         truncated: payload ? payload.truncated === true : false,
         totals: {
           count: boundedCount(totals.count, 0),
           bytes: boundedCount(totals.bytes, 0),
+          // Older Hosts never sent completeness; treating them as complete preserves their meaning.
+          bytesComplete: totals.bytesComplete === false ? false : true,
+          unknownSizeCount: unknownSizeCount,
         },
+        activity: normalizeCandidateActivity(payload && payload.activity),
         filters: payload && payload.filters && typeof payload.filters === 'object' ? payload.filters : null,
         sort: payload && typeof payload.sort === 'string' ? payload.sort : null,
       }
@@ -1912,10 +2036,11 @@ window.__ModuleLoader__.load({
      * Validate the wizard form client-side and build the SPEC §4.9 request body.
      * @returns {{ ok: boolean, request: object|null, fieldErrors: object }}
      */
-    function validateWizardForm(t, filters, sort, inventory) {
+    function validateWizardForm(t, filters, sort, inventory, offset) {
       const form = filters && typeof filters === 'object' ? filters : defaultWizardFilters()
       const fieldErrors = {}
       const labelOlder = t('sessions.wizard.olderThanDays')
+      const labelInactive = t('sessions.wizard.inactiveForDays')
       const labelMinBytes = t('sessions.wizard.minBytes')
 
       let olderThanDays = 0
@@ -1927,6 +2052,23 @@ window.__ModuleLoader__.load({
         if (olderThanDays < 0 || olderThanDays > WIZARD_MAX_OLDER_DAYS) {
           fieldErrors.olderThanDays = t('settings.error.range', {
             label: labelOlder,
+            min: formatNumber(0),
+            max: formatNumber(WIZARD_MAX_OLDER_DAYS),
+          })
+        }
+      }
+
+      // Independent of `olderThanDays`: 0 = no activity-age filter. The Host scans JSONL mtimes only
+      // when this is requested, so an unused field stays off the wire for older Hosts.
+      let inactiveForDays = 0
+      const rawInactive = String(form.inactiveForDays === undefined ? '0' : form.inactiveForDays).trim()
+      if (rawInactive === '' || !isFinite(Number(rawInactive)) || !Number.isInteger(Number(rawInactive))) {
+        fieldErrors.inactiveForDays = t('settings.error.integer', { label: labelInactive })
+      } else {
+        inactiveForDays = Number(rawInactive)
+        if (inactiveForDays < 0 || inactiveForDays > WIZARD_MAX_OLDER_DAYS) {
+          fieldErrors.inactiveForDays = t('settings.error.range', {
+            label: labelInactive,
             min: formatNumber(0),
             max: formatNumber(WIZARD_MAX_OLDER_DAYS),
           })
@@ -1974,7 +2116,12 @@ window.__ModuleLoader__.load({
         sort: sorted,
         limit: WIZARD_PREVIEW_LIMIT,
       }
+      // Only send the 0.6.5 filters the user actually asked for, so an older Host still accepts an
+      // untouched preview request byte for byte.
+      if (inactiveForDays > 0) request.filters.inactiveForDays = inactiveForDays
+      if (form.excludePinned === true) request.filters.excludePinned = true
       if (workspaceId !== '') request.filters.workspaceId = workspaceId
+      if (typeof offset === 'number' && Number.isSafeInteger(offset) && offset > 0) request.offset = offset
 
       return {
         ok: Object.keys(fieldErrors).length === 0,
@@ -2281,22 +2428,151 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Trash entry ids a delete result reported for its trashed items (SPEC §4.4, 0.6.3). An item
-     * without a usable `entryId` means the result cannot be undone from the dialog, so the whole
-     * set is rejected instead of restoring only part of it.
-     * @param {object | null} result - delete result from `api/cleanup.delete`.
-     * @returns {string[]} one id per trashed item, or `[]` when any of them lacks one.
+     * One delete result folded into the dialog's restore journal (0.6.5).
+     *
+     * A trash `entryId` is the only id `cleanup.trash.restore` accepts, and the result carries one
+     * for every item that really reached the trash: a `trashed` item always, and a `failed` item
+     * whose payload moved before its registration write failed. `moved` also counts a moved payload
+     * that reports no id (a half-written entry), so the UI can say what it cannot restore instead of
+     * implying that every moved item came back.
+     *
+     * `entries` is capped so one result cannot make a "one click" undo unbounded; `moved`,
+     * `unaddressable` and the entry count are kept exact, so `restoreJournalRemainder` reports the
+     * items this journal does not cover rather than claiming a full restore.
      */
-    function trashedEntryIds(result) {
+    const RESTORE_ENTRY_IDS_MAX = 512
+    const RESTORE_FAILED_TARGETS_MAX = 512
+    const DONE_FAILED_ITEMS_MAX = 4
+    const UNDO_FAILED_ITEMS_MAX = 6
+
+    /** The empty merge target; every field is present so a snapshot is always readable. */
+    function emptyRestoreJournal() {
+      return { entries: [], moved: 0, unaddressable: 0, failedItems: [], failedTotal: 0 }
+    }
+
+    /** The dialog target kind for one delete-result item kind. */
+    function resultTargetKind(kind) {
+      if (kind === 'workspace-dir' || kind === 'workspace') return 'workspace'
+      if (kind === 'session') return 'session'
+      return null
+    }
+
+    /**
+     * Fold one batch's delete result into the review's restore journal. The running journal is
+     * keyed by trash entry id so a clear's batches merge without duplicates; unmoved failures are
+     * keyed by target, so the "review failed items" plan names each one once.
+     * @param {object | null} previous - journal so far (`emptyRestoreJournal()` for the first one).
+     * @param {object | null} result - one delete result from `api/cleanup.delete`.
+     * @returns {object} the merged journal.
+     */
+    function mergeRestoreJournal(previous, result) {
+      const base = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous : {}
+      const entries = Array.isArray(base.entries) ? base.entries.slice() : []
+      const seenEntryIds = Object.create(null)
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i]
+        if (entry && typeof entry.entryId === 'string' && entry.entryId !== '') seenEntryIds[entry.entryId] = true
+      }
+      const failedItems = Array.isArray(base.failedItems) ? base.failedItems.slice() : []
+      const seenFailed = Object.create(null)
+      for (let i = 0; i < failedItems.length; i += 1) {
+        const item = failedItems[i]
+        if (item && typeof item.kind === 'string' && typeof item.id === 'string') seenFailed[item.kind + ':' + item.id] = true
+      }
+      let moved = boundedCount(base.moved, 0)
+      let unaddressable = boundedCount(base.unaddressable, 0)
+      let failedTotal = boundedCount(base.failedTotal, 0)
+      const batchEntries = Object.create(null)
+      const batchFailed = Object.create(null)
       const items = result && Array.isArray(result.items) ? result.items : []
-      const ids = []
+
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i]
-        if (!item || item.status !== 'trashed') continue
-        if (typeof item.entryId !== 'string' || item.entryId === '') return []
-        ids.push(item.entryId)
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+        const status = typeof item.status === 'string' ? item.status : ''
+        const entryId = typeof item.entryId === 'string' ? item.entryId : ''
+        const movedTo = typeof item.movedTo === 'string' && item.movedTo !== '' ? item.movedTo : ''
+        const failed = item.error && typeof item.error === 'object' ? item.error : {}
+        // `trashed` is proof by itself; a failed item only proves a move when it names the entry or
+        // the place the payload went. Anything else never reached the trash and stays a failure.
+        const movedItem = status === 'trashed' || (status === 'failed' && (entryId !== '' || movedTo !== ''))
+        if (movedItem) {
+          const moveKey = entryId !== '' ? 'entry:' + entryId : 'item:' + String(item.kind) + ':' + String(item.id)
+          if (batchEntries[moveKey] !== true) {
+            batchEntries[moveKey] = true
+            moved += 1
+            if (entryId === '') {
+              unaddressable += 1
+            } else if (seenEntryIds[entryId] !== true) {
+              seenEntryIds[entryId] = true
+              if (entries.length < RESTORE_ENTRY_IDS_MAX) {
+                entries.push({
+                  entryId: entryId,
+                  kind: resultTargetKind(item.kind),
+                  id: typeof item.id === 'string' ? item.id : '',
+                  title: typeof item.title === 'string' && item.title !== '' ? item.title : null,
+                })
+              }
+            }
+          }
+          continue
+        }
+        if (status !== 'failed') continue
+        // Nothing moved: this is the one case where re-planning the exact target is safe.
+        const kind = resultTargetKind(item.kind)
+        if (kind === null) continue
+        const id = typeof item.id === 'string' ? item.id : ''
+        if (id === '') continue
+        const key = kind + ':' + id
+        if (batchFailed[key] === true) continue
+        batchFailed[key] = true
+        if (seenFailed[key] !== true) {
+          seenFailed[key] = true
+          failedTotal += 1
+          if (failedItems.length < RESTORE_FAILED_TARGETS_MAX) {
+            failedItems.push({
+              kind: kind,
+              id: id,
+              title: typeof item.title === 'string' && item.title !== '' ? item.title : null,
+              code: typeof failed.code === 'string' && failed.code !== '' ? failed.code : null,
+              message: typeof failed.message === 'string' ? failed.message : '',
+            })
+          }
+        }
       }
-      return ids
+      return {
+        entries: entries,
+        moved: moved,
+        unaddressable: unaddressable,
+        failedItems: failedItems,
+        failedTotal: failedTotal,
+      }
+    }
+
+    /** A journal from one one-shot delete result (ordinary review). */
+    function resultRestoreJournal(result) {
+      return mergeRestoreJournal(emptyRestoreJournal(), result)
+    }
+
+    /**
+     * The journal behind the current done view: a workspace clear folds its batches into
+     * `clear.restore`, an ordinary review derives it from the single result. Falls back to the empty
+     * journal for an older/partial snapshot instead of offering an undo with nothing to restore.
+     */
+    function restoreJournalOf(state) {
+      if (state && state.clear && typeof state.clear === 'object' && state.clear.restore && typeof state.clear.restore === 'object') {
+        return state.clear.restore
+      }
+      return resultRestoreJournal(state && state.result)
+    }
+
+    /** Moved items this journal's bounded entry list does not cover (must not read as restored). */
+    function restoreJournalRemainder(journal) {
+      const source = journal && typeof journal === 'object' ? journal : {}
+      const moved = boundedCount(source.moved, 0)
+      const unaddressable = boundedCount(source.unaddressable, 0)
+      const entries = Array.isArray(source.entries) ? source.entries.length : 0
+      return Math.max(0, moved - unaddressable - entries)
     }
 
     // ------------------------------------------------------- settings helpers
@@ -2451,12 +2727,14 @@ window.__ModuleLoader__.load({
     function wizardFieldLabel(t, field) {
       const keys = {
         olderThanDays: 'sessions.wizard.olderThanDays',
+        inactiveForDays: 'sessions.wizard.inactiveForDays',
         archived: 'sessions.wizard.archived',
         minBytes: 'sessions.wizard.minBytes',
         minBytesMb: 'sessions.wizard.minBytes',
         workspaceId: 'sessions.wizard.workspace',
         origin: 'sessions.wizard.origin',
         requireDeletable: 'sessions.wizard.requireDeletable',
+        excludePinned: 'sessions.wizard.excludePinned',
       }
       if (field && keys[field]) return t(keys[field])
       return field ? String(field) : t('sessions.wizard.title')
@@ -3158,11 +3436,11 @@ window.__ModuleLoader__.load({
     }
 
     /** Rows the Sessions tab renders now (`sessionLimit`), the same set the usage fetch covers. */
-    function visibleSessionRows(state, catalog) {
+    function visibleSessionRows(state, catalog, orderedRows) {
       const limit = state && typeof state.sessionLimit === 'number' && state.sessionLimit > 0
         ? state.sessionLimit
         : SESSION_PAGE_SIZE
-      return filteredSessionRows(state, catalog).slice(0, limit)
+      return (orderedRows ?? filteredSessionRows(state, catalog)).slice(0, limit)
     }
 
     /**
@@ -4028,6 +4306,55 @@ window.__ModuleLoader__.load({
     /** Max distinct trash locations listed on the done page. */
     const DONE_TRASHED_PATHS_MAX = 4
 
+    /** One human label for a result target (a delete result carries no display title). */
+    function resultTargetLabel(t, catalog, item) {
+      if (!item || typeof item !== 'object') return t('common.none')
+      if (item.kind === 'session') {
+        return resolveSessionLabel(t, catalog, {
+          id: typeof item.id === 'string' ? item.id : '',
+          displayTitle: typeof item.title === 'string' && item.title !== '' ? item.title : undefined,
+        })
+      }
+      if (typeof item.title === 'string' && item.title !== '') return item.title
+      if (typeof item.id === 'string' && item.id !== '') return shortId(item.id)
+      return t('common.none')
+    }
+
+    /** Localized reason a delete item failed (unknown codes fall back to the Host message). */
+    function resultFailureReason(t, item) {
+      const code = item && typeof item.code === 'string' ? item.code : null
+      const message = item && typeof item.message === 'string' ? item.message : ''
+      return localizedCode(t, 'error', code, message)
+    }
+
+    /**
+     * The unmoved delete failures with their reasons, bounded like every other result list. These
+     * are exactly the rows the "review failed items" action can re-plan safely (0.6.5).
+     */
+    function renderResultFailureList(t, catalog, items, total, max) {
+      const list = Array.isArray(items) ? items : []
+      const shown = list.slice(0, max)
+      const counted = typeof total === 'number' && isFinite(total) ? total : list.length
+      const hidden = Math.max(0, counted - shown.length)
+      const children = [
+        h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error', key: 'title' },
+          t('dialog.done.failedListTitle')),
+        h('ul', { className: 'dsh-cleanup-notices', key: 'items' }, shown.map(function (item, index) {
+          return h('li', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'failed-item-' + index },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+            h('span', null, t('dialog.done.failedListItem', {
+              target: resultTargetLabel(t, catalog, item),
+              reason: resultFailureReason(t, item),
+            })),
+          )
+        })),
+      ]
+      if (hidden > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'more' }, plural(t, 'dialog.done.failedMore', hidden)))
+      }
+      return h('div', { className: 'dsh-cleanup-section', key: 'failed-list' }, children)
+    }
+
     /**
      * Review-time explanation for a workspace clear (SPEC §7 item 5): how many Session logs the
      * workspace holds, that this review covers the first batch, and what is kept.
@@ -4074,7 +4401,7 @@ window.__ModuleLoader__.load({
     }
 
     /** Result body for a workspace clear: the folded batch totals and why the walk stopped. */
-    function renderClearDoneBody(t, state, describedById) {
+    function renderClearDoneBody(t, state, describedById, catalog) {
       const clear = state.clear && typeof state.clear === 'object' ? state.clear : {}
       const done = clear.done && typeof clear.done === 'object' ? clear.done : {}
       const count = typeof done.count === 'number' ? done.count : 0
@@ -4086,6 +4413,9 @@ window.__ModuleLoader__.load({
       const remaining = stop && typeof stop.remaining === 'number' ? stop.remaining : 0
       const total = typeof clear.total === 'number' ? clear.total : 0
       const mode = state.mode === 'permanent' ? 'permanent' : 'trash'
+      // 0.6.5: the merged journal of every executed batch says what one Undo can still restore.
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
       const children = []
       if (stop !== null && stop.code === 'empty') {
         // The pre-flight found nothing it could clear: explain it here rather than in a toast.
@@ -4121,6 +4451,21 @@ window.__ModuleLoader__.load({
       if (failed > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'failed' }, plural(t, 'dialog.done.partial', failed)))
       }
+      if (journal.entries.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
+          plural(t, 'dialog.done.undoScope', journal.entries.length)))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.done.notRetained', remainder)))
+      }
+      if (journal.failedItems.length > 0) {
+        children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))
+      }
       if (stop !== null) {
         const text = stop.code === 'limit'
           ? t('dialog.clear.stop.limit')
@@ -4152,8 +4497,8 @@ window.__ModuleLoader__.load({
      * the dialog through `aria-describedby` (the caller passes its id).
      * Every distinct `movedTo` is reported (bounded), not only the first.
      */
-    function renderDoneBody(t, state, describedById) {
-      if (state.clear !== null && state.clear !== undefined) return renderClearDoneBody(t, state, describedById)
+    function renderDoneBody(t, state, describedById, catalog) {
+      if (state.clear !== null && state.clear !== undefined) return renderClearDoneBody(t, state, describedById, catalog)
       const result = state.result
       const totals = result && result.totals && typeof result.totals === 'object' ? result.totals : {}
       const trashed = typeof totals.trashed === 'number' ? totals.trashed : 0
@@ -4163,6 +4508,10 @@ window.__ModuleLoader__.load({
       const succeeded = trashed + deleted
       const allFailed = succeeded === 0 && failed > 0
       const items = result && Array.isArray(result.items) ? result.items : []
+      // 0.6.5: the restore journal proves which moved items carry a trash entry, including a failed
+      // item whose payload moved first; the body says what Undo does not cover.
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
 
       const trashedPaths = []
       const seenPaths = {}
@@ -4208,11 +4557,26 @@ window.__ModuleLoader__.load({
       if (trashedPaths.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.done.note')))
       }
+      if (journal.entries.length > 0 && (failed > 0 || deleted > 0 || journal.unaddressable > 0 || remainder > 0)) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
+          plural(t, 'dialog.done.undoScope', journal.entries.length)))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.done.notRetained', remainder)))
+      }
       if (failed > 0 && allFailed === false) {
         children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'partial' },
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.done.partial', failed)),
         ))
+      }
+      if (journal.failedItems.length > 0) {
+        children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))
       }
       return h('div', {
         className: 'dsh-cleanup-done',
@@ -4224,15 +4588,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Done view after "撤销删除" (0.6.3): the delete summary is replaced by what the undo actually
-     * restored, because that is the new state of the world. A partial undo names the failures and
-     * points at the Trash tab where each entry can be retried; the walk never throws away the
-     * items it already restored.
+     * Done view after "撤销删除" (0.6.3/0.6.5): the delete summary is replaced by what the undo
+     * actually restored, because that is the new state of the world. Every failed or cancelled
+     * restore keeps its own reason; a retry covers only those entries, never a successful one. The
+     * copy also states what this undo could not cover (unaddressable or beyond the entry cap), so a
+     * partial restore is never presented as "everything came back".
      */
-    function renderUndoBody(t, state, describedById) {
+    function renderUndoBody(t, state, describedById, catalog) {
       const undo = state.undoResult && typeof state.undoResult === 'object' ? state.undoResult : {}
       const restored = typeof undo.ok === 'number' && isFinite(undo.ok) && undo.ok > 0 ? Math.floor(undo.ok) : 0
       const failed = typeof undo.failed === 'number' && isFinite(undo.failed) && undo.failed > 0 ? Math.floor(undo.failed) : 0
+      const entries = Array.isArray(state.undoEntries) ? state.undoEntries : []
+      const failedEntries = entries.filter(function (entry) { return entry && entry.status === 'failed' })
+      const cancelled = failedEntries.filter(function (entry) {
+        return entry.error && entry.error.code === 'CANCELLED'
+      }).length
+      const journal = restoreJournalOf(state)
+      const remainder = restoreJournalRemainder(journal)
       const children = [
         h('div', {
           className: restored > 0 ? 'dsh-cleanup-done-title' : 'dsh-cleanup-failed-title',
@@ -4247,6 +4619,43 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.undo.failed', failed)),
         ))
+      }
+      if (cancelled > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cancelled' }, plural(t, 'dialog.undo.cancelled', cancelled)))
+      }
+      if (failedEntries.length > 0) {
+        const shown = failedEntries.slice(0, UNDO_FAILED_ITEMS_MAX)
+        const hidden = failedEntries.length - shown.length
+        const failureChildren = [
+          h('div', { className: 'dsh-cleanup-section-title dsh-cleanup-section-title-error', key: 'title' }, t('dialog.undo.failedListTitle')),
+          h('ul', { className: 'dsh-cleanup-notices', key: 'items' }, shown.map(function (entry, index) {
+            return h('li', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'undo-failed-' + index },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '×'),
+              h('span', null, t('dialog.undo.failedListItem', {
+                target: resultTargetLabel(t, catalog, entry),
+                reason: apiErrorText(t, entry.error),
+              })),
+            )
+          })),
+        ]
+        if (hidden > 0) {
+          failureChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'more' }, plural(t, 'dialog.done.failedMore', hidden)))
+        }
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'failed-list' }, failureChildren))
+      }
+      if (journal.unaddressable > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'unaddressable' },
+          plural(t, 'dialog.done.unaddressable', journal.unaddressable)))
+      }
+      if (remainder > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'not-retained' },
+          plural(t, 'dialog.undo.notRetained', remainder)))
+      }
+      if (journal.entries.length > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'scope' }, t('dialog.undo.partialNote')))
+      }
+      if (failed > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'retry-hint' }, t('dialog.undo.retryHint')))
       }
       children.push(h('div', { className: 'dsh-cleanup-muted', key: 'note' }, t('dialog.undo.note')))
       return h('div', {
@@ -4458,6 +4867,9 @@ window.__ModuleLoader__.load({
 
       const phase = state.phase
       const busy = phase === 'deleting' || phase === 'deferring'
+      // 0.6.5: a restore walk is a second busy state of the done view; it blocks dismissal and Done
+      // while offering its own cancel control.
+      const restoring = state.undoBusy === true
       // Both copies subscribe to one dialog store; only the copy that owns the current surface
       // may take the scroll lock, or the two would interleave their save/restore of
       // <html>.style.overflow and leave the page locked after the dialog closes.
@@ -4566,7 +4978,7 @@ window.__ModuleLoader__.load({
             event.preventDefault()
             event.stopPropagation()
             if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
-            if (busy) return
+            if (busy || restoring) return
             api.dismissDialog()
             return
           }
@@ -4574,7 +4986,7 @@ window.__ModuleLoader__.load({
         }
         document.addEventListener('keydown', handleKeyDown, true)
         return function () { document.removeEventListener('keydown', handleKeyDown, true) }
-      }, [api, phase, busy])
+      }, [api, phase, busy, restoring])
 
       if (!api) return null
       if (phase === 'idle') return null
@@ -4592,22 +5004,27 @@ window.__ModuleLoader__.load({
       // useful action and is offered instead.
       const canDefer = deferrability.canDefer && (state.clear === null || state.clear.deletable === 0)
       const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false
-      const canDismiss = busy === false
+      const canDismiss = busy === false && restoring === false
       // 0.6.3 result controls (SPEC §9 "done"): the dialog can open the Trash tab only when its
       // host page passed a tab switcher (the settings surface does; the shell.overlay copy has no
-      // page store), and it offers undo only when every trashed item reported a trash `entryId`.
+      // page store). DSH exposes no public API for a plugin to open the Settings panel or select a
+      // section, so the overlay keeps the panel's own Trash entry and the actionable undo instead of
+      // a control that could only dead-end.
       const onOpenTrash = typeof props.onOpenTrash === 'function' ? props.onOpenTrash : null
-      const resultTotals = state.result && state.result.totals && typeof state.result.totals === 'object'
-        ? state.result.totals
-        : {}
-      const trashedCount = typeof resultTotals.trashed === 'number' ? resultTotals.trashed : 0
-      const deletedCount = typeof resultTotals.deleted === 'number' ? resultTotals.deleted : 0
-      const failedResultCount = typeof resultTotals.failed === 'number' ? resultTotals.failed : 0
-      const undoEntryIds = phase === 'done' ? trashedEntryIds(state.result) : []
-      const canUndoDelete = phase === 'done' && state.clear === null
-        && trashedCount > 0 && deletedCount === 0 && failedResultCount === 0
-        && undoEntryIds.length === trashedCount
-      const canOpenTrash = phase === 'done' && onOpenTrash !== null && trashedCount > 0
+      // 0.6.5: undo is driven by the restore journal, not by an all-or-nothing result total. A
+      // partially failed result restores only the entries the result proves are in the trash; a
+      // clear folds its batches into the same journal. A retry sends only the failed entries.
+      const journal = phase === 'done' ? restoreJournalOf(state) : emptyRestoreJournal()
+      const undoRetryCount = state.undoResult !== null && typeof state.undoResult.failed === 'number'
+        ? state.undoResult.failed
+        : 0
+      const canUndoFirst = state.undoResult === null && journal.entries.length > 0
+      const canRetryUndo = state.undoResult !== null && undoRetryCount > 0
+      const showUndo = phase === 'done' && (canUndoFirst || canRetryUndo || restoring)
+      // The settings copy always offers its own Trash tab once a result settled, so a successful or
+      // partial result never dead-ends; the overlay has no page store to switch.
+      const canOpenTrash = phase === 'done' && onOpenTrash !== null && restoring === false
+      const canReviewFailed = phase === 'done' && restoring === false && journal.failedItems.length > 0
       // A workspace clear has its own batch trimming; the self-rescue control is for ordinary
       // reviews, where the failed view otherwise offers no way to narrow the selection.
       const canTrimToLimit = phase === 'failed' && state.clear === null
@@ -4716,14 +5133,34 @@ window.__ModuleLoader__.load({
           h('button', { key: 'defer', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-accent', disabled: true }, t('dialog.defer.action')),
         ]
       } else if (phase === 'done') {
-        const undoButton = canUndoDelete
+        const undoButton = showUndo
           ? h('button', {
             key: 'undo',
             type: 'button',
             className: 'dsh-cleanup-btn',
-            disabled: state.undoBusy === true || state.undoResult !== null,
+            disabled: restoring,
             onClick: api.undoLastDelete,
-          }, state.undoBusy === true ? t('dialog.undo.busy') : t('action.undoDelete'))
+          }, restoring
+            ? t(state.undoResult === null ? 'dialog.undo.busy' : 'dialog.undo.busyRetry')
+            : (state.undoResult === null
+              ? t('action.undoDelete')
+              : plural(t, 'action.retryFailedRestore', undoRetryCount)))
+          : null
+        const cancelUndoButton = restoring
+          ? h('button', {
+            key: 'cancel-undo',
+            type: 'button',
+            className: 'dsh-cleanup-btn',
+            onClick: api.cancelUndo,
+          }, t('action.cancelUndo'))
+          : null
+        const reviewFailedButton = canReviewFailed
+          ? h('button', {
+            key: 'review-failed',
+            type: 'button',
+            className: 'dsh-cleanup-btn',
+            onClick: api.reviewFailedItems,
+          }, plural(t, 'action.reviewFailedItems', journal.failedItems.length))
           : null
         const openTrashButton = canOpenTrash
           ? h('button', {
@@ -4738,12 +5175,15 @@ window.__ModuleLoader__.load({
           : null
         footer = [
           undoButton,
+          cancelUndoButton,
+          reviewFailedButton,
           openTrashButton,
           h('button', {
             key: 'done',
             ref: doneRef,
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-accent',
+            disabled: restoring,
             onClick: api.closeDialog,
           }, t('action.done')),
         ].filter(function (button) { return button !== null })
@@ -4840,7 +5280,7 @@ window.__ModuleLoader__.load({
           onMouseLeave: api.resumeDoneDismiss,
           onFocusCapture: api.pauseDoneDismiss,
           onBlurCapture: api.resumeDoneDismiss,
-        }, state.undoResult !== null ? renderUndoBody(t, state, describedById) : renderDoneBody(t, state, describedById)))
+        }, state.undoResult !== null ? renderUndoBody(t, state, describedById, catalog) : renderDoneBody(t, state, describedById, catalog)))
       }
       if (phase === 'deferred') bodyChildren.push(h('div', { key: 'deferred' }, renderDeferredBody(t, state, describedById)))
       if (phase === 'failed') bodyChildren.push(h('div', { key: 'failed' }, renderFailedBody(t, state)))
@@ -4903,7 +5343,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
     // ------------------------------------------------------------ settings page
 
     function WorkspacesPanel(props) {
@@ -5092,14 +5531,29 @@ window.__ModuleLoader__.load({
       const notice = state.wizardNotice
       const workspaces = inventory && Array.isArray(inventory.workspaces) ? inventory.workspaces : []
       const total = typeof preview.total === 'number' ? preview.total : candidates.length
-      const totals = preview.totals || { count: 0, bytes: 0 }
+      const totals = preview.totals && typeof preview.totals === 'object' ? preview.totals : { count: 0, bytes: 0 }
       const deletableRows = candidates.filter(function (row) { return row && row.deletable === true })
       const selectAllCap = Math.min(WIZARD_TARGET_MAX, deletableRows.length)
       const allDeletableSelected = selected.length > 0 && selected.length >= selectAllCap
       const truncated = preview.truncated === true
-      const lowerBoundTotal = preview.status === 'ready' && (truncated || candidates.some(function (row) {
-        return row && row.sizeBytes === null
-      }))
+      const pageOffset = typeof preview.offset === 'number' && preview.offset >= 0
+        ? preview.offset
+        : (typeof state.wizardOffset === 'number' && state.wizardOffset > 0 ? state.wizardOffset : 0)
+      const nextOffset = typeof preview.nextOffset === 'number' && preview.nextOffset > pageOffset ? preview.nextOffset : null
+      const unknownSizeCount = typeof totals.unknownSizeCount === 'number' && totals.unknownSizeCount > 0 ? totals.unknownSizeCount : 0
+      const bytesComplete = totals.bytesComplete !== false
+      const activity = preview.activity && typeof preview.activity === 'object' ? preview.activity : null
+      const activityFilterOn = (preview.filters && typeof preview.filters === 'object' && Number(preview.filters.inactiveForDays) > 0) ||
+        Number(filters.inactiveForDays) > 0
+      // An older Host has no offset/nextOffset, so a truncated reply is still a real cut; a 0.6.5
+      // Host paginates and the pager, not the truncation note, explains the cut.
+      const truncatedWithoutPager = truncated && nextOffset === null
+      const lowerBoundTotal = preview.status === 'ready' && (
+        bytesComplete === false ||
+        unknownSizeCount > 0 ||
+        truncatedWithoutPager ||
+        candidates.some(function (row) { return row && row.sizeBytes === null })
+      )
       const readyEmpty = preview.status === 'ready' && candidates.length === 0
       const previewError = preview.status === 'error' ? preview.error : null
 
@@ -5117,12 +5571,14 @@ window.__ModuleLoader__.load({
       }, [store])
 
       const olderId = id + '-older'
+      const inactiveId = id + '-inactive'
       const archivedId = id + '-archived'
       const minBytesId = id + '-min-bytes'
       const workspaceId = id + '-workspace'
       const originId = id + '-origin'
       const sortId = id + '-sort'
       const requireId = id + '-require'
+      const excludePinnedId = id + '-exclude-pinned'
       const allId = id + '-select-all'
       const blockersId = function (index) { return id + '-row-' + index + '-blockers' }
       const errorId = function (base) { return base + '-error' }
@@ -5177,11 +5633,20 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cleanup-wizard-summary' }, plural(t, 'sessions.wizard.summary', total, {
             size: formatBytes(totals.bytes),
           })),
-          truncated
+          truncatedWithoutPager
             ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.truncated', { limit: formatNumber(WIZARD_PREVIEW_LIMIT) }))
             : null,
           lowerBoundTotal
-            ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.lowerBound'))
+            ? h('span', { className: 'dsh-cleanup-muted' },
+              unknownSizeCount > 0
+                ? plural(t, 'sessions.wizard.unknownSizes', unknownSizeCount)
+                : t('sessions.wizard.lowerBound'))
+            : null,
+          activityFilterOn && activity && activity.unknown > 0
+            ? h('span', { className: 'dsh-cleanup-wizard-warn' }, plural(t, 'sessions.wizard.activityUnknown', activity.unknown))
+            : null,
+          activityFilterOn && activity && activity.truncated === true
+            ? h('span', { className: 'dsh-cleanup-wizard-warn' }, t('sessions.wizard.activityTruncated'))
             : null,
         )
         : null
@@ -5220,6 +5685,7 @@ window.__ModuleLoader__.load({
               const blocked = candidate.deletable !== true
               const blockerText = candidate.blockerCodes.map(function (code) { return sessionCodeLabel(t, code) }).join('; ')
               const age = sessionAgeDays(candidate.createdAt)
+              const activityAge = candidate.activityAt === null ? null : sessionAgeDays(candidate.activityAt)
               return h('div', {
                 className: 'dsh-cleanup-wizard-row' + (blocked ? ' dsh-cleanup-wizard-row-blocked' : ''),
                 key: candidate.id,
@@ -5241,6 +5707,7 @@ window.__ModuleLoader__.load({
                     // available on hover and in the checkbox's accessible name.
                     h('span', { className: 'dsh-cleanup-item-title', title: candidate.id }, middleEllipsis(title, 46)),
                     candidate.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
+                    candidate.pinned === true ? h(Badge, { tone: 'idle' }, t('sessions.wizard.badge.pinned')) : null,
                     candidate.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
                     candidate.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
                     blocked ? h(Badge, { tone: 'error' }, t('badge.notDeletable')) : null,
@@ -5248,7 +5715,17 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'dsh-cleanup-item-meta' },
                     h('span', { key: 'workspace', title: candidate.workspaceId || '' }, workspaceLabelFor(inventory, candidate.workspaceId, t)),
                     h(Sep, { key: 'sep-age' }),
-                    h('span', { key: 'age' }, plural(t, 'sessions.wizard.age', age, { days: formatNumber(age) })),
+                    // With a real write time, label creation explicitly so the two ages cannot be
+                    // confused; without one, the old single-age copy is unchanged.
+                    h('span', { key: 'age' }, plural(t, activityAge === null ? 'sessions.wizard.age' : 'sessions.wizard.createdAge', age, { days: formatNumber(age) })),
+                    activityAge === null ? null : h(Sep, { key: 'sep-activity' }),
+                    activityAge === null
+                      ? null
+                      : h('span', {
+                        key: 'activity',
+                        className: 'dsh-cleanup-wizard-activity',
+                        title: candidate.activitySource ? t('sessions.wizard.activitySource', { source: candidate.activitySource }) : undefined,
+                      }, plural(t, 'sessions.wizard.activityAge', activityAge, { days: formatNumber(activityAge) })),
                     h(Sep, { key: 'sep-size' }),
                     candidate.sizeBytes === null
                       ? h('span', { key: 'size' }, t('measure.unmeasured'))
@@ -5260,6 +5737,25 @@ window.__ModuleLoader__.load({
                 ),
               )
             }),
+          ),
+          h('div', { className: 'dsh-cleanup-wizard-pager' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              disabled: pageOffset <= 0,
+              onClick: function () { store.setWizardPage(Math.max(0, pageOffset - WIZARD_PREVIEW_LIMIT)) },
+            }, t('sessions.wizard.prevPage')),
+            h('span', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.pageRange', {
+              from: formatNumber(pageOffset + 1),
+              to: formatNumber(pageOffset + candidates.length),
+              total: formatNumber(total),
+            })),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              disabled: nextOffset === null,
+              onClick: function () { if (nextOffset !== null) store.setWizardPage(nextOffset) },
+            }, t('sessions.wizard.nextPage')),
           ),
         )
         : null
@@ -5287,7 +5783,21 @@ window.__ModuleLoader__.load({
         ),
         h('fieldset', { className: 'dsh-cleanup-wizard-filters' },
           h('legend', { className: 'dsh-cleanup-wizard-legend' }, t('sessions.wizard.legend')),
+          h('div', { className: 'dsh-cleanup-wizard-quick', role: 'group', 'aria-label': t('sessions.wizard.quick') },
+            h('span', { className: 'dsh-cleanup-wizard-quick-label' }, t('sessions.wizard.quick')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.applyWizardQuickRule('archivedInactive') },
+            }, t('sessions.wizard.quick.archivedInactive')),
+            h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              onClick: function () { store.applyWizardQuickRule('largeUnpinned') },
+            }, t('sessions.wizard.quick.largeUnpinned')),
+          ),
           filterNumberRow(olderId, 'olderThanDays', 'sessions.wizard.olderThanDays', 'sessions.wizard.olderThanDaysHint', 0, WIZARD_MAX_OLDER_DAYS, 1),
+          filterNumberRow(inactiveId, 'inactiveForDays', 'sessions.wizard.inactiveForDays', 'sessions.wizard.inactiveForDaysHint', 0, WIZARD_MAX_OLDER_DAYS, 1),
           filterSelectRow(archivedId, 'archived', 'sessions.wizard.archived', filters.archived === 'only' || filters.archived === 'exclude' ? filters.archived : 'all', [
             { value: 'all', labelKey: 'sessions.wizard.archived.all' },
             { value: 'only', labelKey: 'sessions.wizard.archived.only' },
@@ -5313,6 +5823,16 @@ window.__ModuleLoader__.load({
               onChange: function (event) { store.setWizardFilter('requireDeletable', event.target.checked) },
             }),
             h('span', null, t('sessions.wizard.requireDeletable')),
+          ),
+          h('label', { className: 'dsh-cleanup-wizard-toggle', htmlFor: excludePinnedId },
+            h('input', {
+              id: excludePinnedId,
+              className: 'dsh-cleanup-check',
+              type: 'checkbox',
+              checked: filters.excludePinned === true,
+              onChange: function (event) { store.setWizardFilter('excludePinned', event.target.checked) },
+            }),
+            h('span', null, t('sessions.wizard.excludePinned')),
           ),
           h('div', { className: 'dsh-cleanup-wizard-field', key: 'sort' },
             h('label', { className: 'dsh-cleanup-wizard-field-label', htmlFor: sortId }, t('sessions.wizard.sort')),
@@ -5361,7 +5881,6 @@ window.__ModuleLoader__.load({
         ),
       )
     }
-
     function SessionsPanel(props) {
       const t = props.t
       const state = props.state
@@ -5399,8 +5918,13 @@ window.__ModuleLoader__.load({
       // Hooks may never run conditionally: every hook this panel owns stays above the loading
       // early return, and the usage effect tolerates a null inventory (it simply has no rows to
       // ask for until the store loads them).
-      const filtered = filteredSessionRows(state, catalog)
-      const visible = visibleSessionRows(state, catalog)
+      const sortedUsage = state.sessionSort === 'usage' ? state.usage : null
+      const sortedMeasurements = state.sessionSort === 'largest' ? state.measured : null
+      const filtered = useMemo(function () { return filteredSessionRows(state, catalog) }, [
+        inventory, catalog, state.sessionSort, state.sessionFilter, state.sessionWorkspace, state.sessionSearch,
+        sortedUsage, sortedMeasurements,
+      ])
+      const visible = visibleSessionRows(state, catalog, filtered)
       const usageSessionKey = visible.map(function (session) { return session.id }).join(',')
       const usageCapable = !!(inventory && inventory.capabilities && inventory.capabilities.usage === true)
       const usageOn = usageCapable && state.usageEnabled === true && state.usageAvailable !== false
@@ -6071,15 +6595,19 @@ window.__ModuleLoader__.load({
         const missing = actionNotice.missing || 0
         if (missing > 0) actionNoticeText += ' · ' + t('trash.purgeMissing', { count: formatNumber(missing) })
         if (failures.length > 0) actionNoticeText += ' · ' + t('trash.purgeFailed', { count: formatNumber(failures.length) })
+        const titles = new Map(entries.map(function (entry) { return [entry.id, entryTitle(entry)] }))
+        const shownFailures = failures.slice(0, TRASH_PAGE_SIZE)
         purgeNoticeBlock = h('div', { className: failures.length > 0 ? 'dsh-cleanup-banner dsh-cleanup-banner-warn' : 'dsh-cleanup-restore-notice' },
           h('div', { className: 'dsh-cleanup-banner-text' },
             h('div', null, actionNoticeText),
             failures.length > 0 ? h('details', { className: 'dsh-cleanup-blocker-targets' },
               h('summary', null, t('trash.purgeFailureDetails')),
-              h('ul', null, failures.map(function (row) {
-                const title = entryTitle(entries.find(function (entry) { return entry.id === row.id })) || row.id
-                return h('li', { key: row.id }, title, ' · ', localizedCode(t, 'error', row.code, row.message))
+              h('ul', null, shownFailures.map(function (row) {
+                return h('li', { key: row.id }, titles.get(row.id) || row.id, ' · ', localizedCode(t, 'error', row.code, row.message))
               })),
+              failures.length > shownFailures.length ? h('p', { className: 'dsh-cleanup-muted' }, t('trash.purgeFailureLimit', {
+                count: formatNumber(shownFailures.length),
+              })) : null,
             ) : null,
           ),
           failures.length > 0 ? h('button', {
@@ -7772,6 +8300,12 @@ window.__ModuleLoader__.load({
       /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
       let undoAbort = null
       let undoToken = 0
+      /**
+       * Token of the restore walk the user asked to cancel (0.6.5). Kept separate from `undoToken`
+       * so a cancel finishes the walk and records its partial outcome, while a close/dispose
+       * supersedes it and discards the result entirely.
+       */
+      let undoCancelToken = null
       let returnFocus = null
       // 0.6.0 "Open in file manager": the Host resolves the directory from the id itself, so the
       // client only ever sends `{ kind, id }`. The request owns its own abort handle; failures are
@@ -8320,7 +8854,7 @@ window.__ModuleLoader__.load({
         // delete/queue request is on the wire: closing it would abort the request and drop its result
         // (SPEC §9).
         const current = dialogStore.getSnapshot()
-        if (current.clear !== null && current.phase !== 'idle') return
+        if (current.clear !== null && current.phase !== 'idle' && current.phase !== 'done') return
         if (current.phase === 'deleting' || current.phase === 'deferring') return
         const surface = options && options.surface === 'settings' ? 'settings' : 'overlay'
         const active = typeof document !== 'undefined' ? document.activeElement : null
@@ -8330,6 +8864,13 @@ window.__ModuleLoader__.load({
         clearPlanDebounce()
         abortDialogFetch()
         abortUndoFetch()
+        // A re-review of failed items keeps the user's mode but narrows the scope: only the named
+        // targets are planned, so a workspace failure cannot sweep its Session history back in and a
+        // Session failure cannot expand into its subagent family (0.6.5).
+        const restored = {}
+        if (options && (options.mode === 'trash' || options.mode === 'permanent')) restored.mode = options.mode
+        if (options && typeof options.includeSessions === 'boolean') restored.includeSessions = options.includeSessions
+        if (options && typeof options.includeDescendants === 'boolean') restored.includeDescendants = options.includeDescendants
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
           targets: targets,
@@ -8338,7 +8879,7 @@ window.__ModuleLoader__.load({
           capabilities: {
             openPath: !!(deps.capabilities && deps.capabilities.openPath === true),
           },
-        }))
+        }, restored))
         startPlan()
       }
 
@@ -8366,6 +8907,9 @@ window.__ModuleLoader__.load({
           rounds: 0,
           batches: 0,
           done: { count: 0, bytes: 0, failed: 0 },
+          // 0.6.5: one growing restore journal for the whole walk, so a multi-batch clear can still
+          // undo every moved log from its final summary.
+          restore: emptyRestoreJournal(),
           stop: null,
           /** The user asked to stop after the batch on the wire (0.6.3 E). */
           stopRequested: false,
@@ -8438,13 +8982,33 @@ window.__ModuleLoader__.load({
         return seen > 0
       }
 
-      function clearCandidatesBody(clear) {
+      /**
+       * One clear page. `sort: 'deletable'` keeps blocked rows (live/running/unreadable) behind the
+       * deletable ones, so the first plan-sized batch is never filled with rows that cannot run.
+       * `sortOverride` exists only for the one retry an older Host needs.
+       */
+      function clearCandidatesBody(clear, sortOverride) {
         return {
           // Only Session logs: the folder and its registration are untouched.
           filters: { workspaceId: clear.workspaceId, requireDeletable: false },
-          sort: 'oldest',
+          sort: sortOverride === 'oldest' ? 'oldest' : 'deletable',
           limit: CLEAR_CANDIDATE_LIMIT,
         }
+      }
+
+      /**
+       * Ask for one clear page, retrying once with the pre-0.6.5 `oldest` sort when an older Host
+       * rejects the sort it does not know. Every other failure is returned untouched so the
+       * existing error paths still see it.
+       */
+      function requestClearCandidates(clear, signal) {
+        return request(ROUTE.candidates, clearCandidatesBody(clear), signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+          if (!envelope || envelope.transport || envelope.ok === true) return envelope
+          const error = toApiError(envelope)
+          const field = error.details && typeof error.details.field === 'string' ? error.details.field : ''
+          if (error.code !== 'BAD_REQUEST' || field !== 'sort') return envelope
+          return request(ROUTE.candidates, clearCandidatesBody(clear, 'oldest'), signal, PLAN_TIMEOUT_MS)
+        })
       }
 
       /**
@@ -8486,7 +9050,7 @@ window.__ModuleLoader__.load({
         const clear = state.clear
         if (clear === null) return Promise.resolve({ ok: false, reason: 'badState' })
         const handle = beginDialogFetch()
-        return request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        return requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return { ok: false, reason: 'superseded' }
           if (envelope.transport) {
             failDelete('plan', { transport: envelope.transport })
@@ -8644,8 +9208,13 @@ window.__ModuleLoader__.load({
       }
 
       function dismissDialog() {
-        const phase = dialogStore.getSnapshot().phase
+        const state = dialogStore.getSnapshot()
+        const phase = state.phase
         if (phase === 'idle' || phase === 'deleting' || phase === 'deferring') return
+        // 0.6.5: a running restore walk must not be dropped by a backdrop click or Escape: its
+        // completed restores would vanish from the summary and the rest would be left ambiguous.
+        // The walk offers its own cancel control instead.
+        if (state.undoBusy === true) return
         closeDialog()
       }
 
@@ -9116,6 +9685,7 @@ window.__ModuleLoader__.load({
           result: result,
           undoBusy: false,
           undoResult: null,
+          undoEntries: [],
         })
         notifyMutation()
         // Only a fully successful result may dismiss itself; a result with failed items stays on
@@ -9131,42 +9701,89 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Undo a trashed deletion straight from the result (SPEC §4.5/§9, 0.6.3).
+       * Undo the moved items of a result straight from the done view (SPEC §4.5/§9, 0.6.3/0.6.5).
        *
-       * Every trashed item carries a trash `entryId`, so the restored items can be addressed
-       * without reading the trash list. The restores run one at a time (a partial failure must not
-       * hide the ones that worked); the outcome replaces the delete summary, and a later close or
-       * dispose supersedes the walk so a stale result cannot overwrite a newer review.
+       * The restore journal names the trash entries the result proves are in the trash: a `trashed`
+       * item, plus a `failed` item whose payload moved before its registration write failed. Items
+       * that never moved, and items permanently deleted, are not touched. Restores run one at a time
+       * and record their own outcome, so a partial failure or a cancel keeps the successes and names
+       * each failure with its reason. A later close or dispose supersedes the walk (its result must
+       * not overwrite a newer review), while `cancelUndo` finishes it with the partial outcome.
        * @returns {Promise<void>} resolves when the walk settles.
        */
       function undoLastDelete() {
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'done') return Promise.resolve()
-        if (state.undoBusy === true || state.undoResult !== null) return Promise.resolve()
-        const entryIds = trashedEntryIds(state.result)
-        if (entryIds.length === 0) return Promise.resolve()
+        if (state.undoBusy === true) return Promise.resolve()
+        const journal = restoreJournalOf(state)
+        const previous = Array.isArray(state.undoEntries) ? state.undoEntries : []
+        let work
+        if (state.undoResult === null) {
+          // First click: address every entry the result proves is in the trash.
+          if (journal.entries.length === 0) return Promise.resolve()
+          work = journal.entries.map(function (entry) {
+            return {
+              entryId: entry.entryId,
+              kind: entry.kind,
+              id: entry.id,
+              title: entry.title,
+              status: 'pending',
+              error: null,
+            }
+          })
+        } else {
+          // Retry: only the entries that failed, so a successful restore is never repeated.
+          work = previous.map(function (entry) { return Object.assign({}, entry) })
+          if (!work.some(function (entry) { return entry.status === 'failed' })) return Promise.resolve()
+        }
         abortUndoFetch()
         const token = undoToken
+        undoCancelToken = null
         const controller = new AbortController()
         undoAbort = controller
         // A summary being undone must not vanish under the user: the dwell timer stops for good.
         clearDoneTimer()
-        dialogStore.setState({ undoBusy: true })
-        let restored = 0
-        let failed = 0
+        dialogStore.setState({ undoBusy: true, undoEntries: work })
+        const attempt = work.filter(function (entry) { return entry.status === 'pending' || entry.status === 'failed' })
+        let newlyRestored = 0
+        const cancelFrom = function (start) {
+          for (let index = start; index < attempt.length; index += 1) {
+            if (attempt[index].status === 'restored') continue
+            attempt[index].status = 'failed'
+            attempt[index].error = { code: 'CANCELLED', message: '' }
+          }
+        }
         let chain = Promise.resolve()
-        for (let i = 0; i < entryIds.length; i += 1) {
-          const entryId = entryIds[i]
+        for (let i = 0; i < attempt.length; i += 1) {
+          const entry = attempt[i]
           chain = chain.then(function () {
             if (token !== undoToken || controller.signal.aborted) return undefined
-            return request(ROUTE.trashRestore, { entryId: entryId }, controller.signal, REQUEST_TIMEOUT_MS)
+            if (undoCancelToken === token) {
+              cancelFrom(i)
+              return undefined
+            }
+            return request(ROUTE.trashRestore, { entryId: entry.entryId }, controller.signal, REQUEST_TIMEOUT_MS)
               .then(function (envelope) {
-                if (envelope && envelope.transport === undefined && envelope.ok === true) restored += 1
-                else failed += 1
+                if (token !== undoToken) return
+                if (envelope && envelope.transport === undefined && envelope.ok === true) {
+                  entry.status = 'restored'
+                  entry.error = null
+                  newlyRestored += 1
+                  return
+                }
+                entry.status = 'failed'
+                entry.error = toApiError(envelope)
               })
               .catch(function (error) {
-                if (isAbortError(error)) return undefined
-                failed += 1
+                if (token !== undoToken) return undefined
+                if (isAbortError(error)) {
+                  // The user cancelled (or a teardown aborted): the outcome of this one request is
+                  // unknown, and the rest were never attempted. Both stay retryable with a reason.
+                  cancelFrom(i)
+                  return undefined
+                }
+                entry.status = 'failed'
+                entry.error = { transport: 'network' }
                 return undefined
               })
           })
@@ -9174,12 +9791,64 @@ window.__ModuleLoader__.load({
         return chain.then(function () {
           if (undoAbort === controller) undoAbort = null
           if (token !== undoToken) return
-          dialogStore.setState({ undoBusy: false, undoResult: { ok: restored, failed: failed } })
+          // A cancel between two requests leaves the unattempted entries pending: fold them into
+          // the failed set so the retry covers them and the summary never looks complete.
+          for (let i = 0; i < attempt.length; i += 1) {
+            if (attempt[i].status === 'restored') continue
+            if (attempt[i].status === 'failed') continue
+            attempt[i].status = 'failed'
+            attempt[i].error = { code: 'CANCELLED', message: '' }
+          }
+          let restored = 0
+          let failed = 0
+          for (let i = 0; i < work.length; i += 1) {
+            if (work[i].status === 'restored') restored += 1
+            else if (work[i].status === 'failed') failed += 1
+          }
+          dialogStore.setState({ undoBusy: false, undoEntries: work, undoResult: { ok: restored, failed: failed } })
           // The trash list and the session catalog changed; a mounted settings page reloads both, and
           // one follow-up refresh makes a restored sidebar row visible even if the refresh above was
           // already in flight (the same single-flight rule the trash-tab restore follows).
           const refreshPending = notifyMutation()
-          if (restored > 0 && typeof deps.scheduleRestoreRefresh === 'function') deps.scheduleRestoreRefresh(refreshPending)
+          if (newlyRestored > 0 && typeof deps.scheduleRestoreRefresh === 'function') deps.scheduleRestoreRefresh(refreshPending)
+        })
+      }
+
+      /**
+       * Ask a running restore walk to stop (0.6.5). The request on the wire is aborted; the walk
+       * records its completed restores and marks the current/remaining entries as cancelled with a
+       * reason, so "retry failed" can finish them without repeating a success.
+       */
+      function cancelUndo() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done' || state.undoBusy !== true) return
+        if (undoAbort === null) return
+        undoCancelToken = undoToken
+        try { undoAbort.abort() } catch (error) { /* abort is best effort */ }
+      }
+
+      /**
+       * Re-review only the delete failures that never moved (0.6.5): a fresh plan over their exact
+       * ids, preserving the user's mode but never reusing the consumed plan. Defaults narrow the
+       * scope to the named rows (`includeSessions`/`includeDescendants` false), so a workspace
+       * failure cannot sweep its Session history and a Session failure cannot expand its family.
+       */
+      function reviewFailedItems() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'done' || state.undoBusy === true) return
+        const journal = restoreJournalOf(state)
+        const targets = []
+        for (let i = 0; i < journal.failedItems.length; i += 1) {
+          const item = journal.failedItems[i]
+          if (!item || typeof item.id !== 'string' || item.id === '') continue
+          targets.push({ kind: item.kind, id: item.id })
+        }
+        if (targets.length === 0) return
+        openDialog(targets, {
+          surface: state.surface,
+          mode: state.mode === 'permanent' ? 'permanent' : 'trash',
+          includeSessions: false,
+          includeDescendants: false,
         })
       }
 
@@ -9240,6 +9909,9 @@ window.__ModuleLoader__.load({
             failed: clear.done.failed + counts.failed,
           },
           batches: clear.batches + 1,
+          // Fold this batch into the running journal: every batch result is merged by entry id, so
+          // the final undo covers the whole clear without losing or duplicating a moved log (0.6.5).
+          restore: mergeRestoreJournal(clear.restore, result),
         })
         notifyMutation()
         // 0.6.3 E: a stop request takes effect between batches, never mid-batch. The remainder is
@@ -9294,6 +9966,7 @@ window.__ModuleLoader__.load({
           result: null,
           undoBusy: false,
           undoResult: null,
+          undoEntries: [],
           clear: Object.assign({}, clear, { stop: stopCode === null ? null : { code: stopCode, remaining: remaining } }),
         })
         const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
@@ -9465,7 +10138,7 @@ window.__ModuleLoader__.load({
         if (clear === null) return
         dialogStore.setState({ clear: Object.assign({}, clear, { resyncs: clear.resyncs + 1 }) })
         const handle = beginDialogFetch()
-        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
           if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
           if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }
@@ -9513,7 +10186,7 @@ window.__ModuleLoader__.load({
         const clear = dialogStore.getSnapshot().clear
         if (clear === null) return
         const handle = beginDialogFetch()
-        request(ROUTE.candidates, clearCandidatesBody(clear), handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+        requestClearCandidates(clear, handle.controller.signal).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
           if (envelope.transport) { failDelete('plan', { transport: envelope.transport }); return }
           if (envelope.ok !== true) { failDelete('plan', toApiError(envelope)); return }
@@ -9577,12 +10250,13 @@ window.__ModuleLoader__.load({
         openTarget: openTarget,
         trimToPlanLimit: trimToPlanLimit,
         undoLastDelete: undoLastDelete,
+        cancelUndo: cancelUndo,
+        reviewFailedItems: reviewFailedItems,
         pauseDoneDismiss: pauseDoneDismiss,
         resumeDoneDismiss: resumeDoneDismiss,
         requestClearStop: requestClearStop,
       }
     }
-
     /**
      * Per-request-family lifetime bookkeeping for the settings page: one abortable
      * controller per family, a monotonic token so a superseded response is dropped,
@@ -9970,6 +10644,14 @@ window.__ModuleLoader__.load({
       let wizardRequestKey = null
       let wizardNoticeSeq = 0
       let wizardFocusSeq = 0
+      /**
+       * One-click common rules (0.6.5). They are presets, not cumulative tweaks: applying one
+       * resets the other candidate filters so the result is what the label promises.
+       */
+      const WIZARD_QUICK_RULES = {
+        archivedInactive: { archived: 'only', inactiveForDays: '90' },
+        largeUnpinned: { minBytesMb: '100', excludePinned: true },
+      }
 
       function clearWizardDebounce() {
         if (wizardDebounceTimer !== null) {
@@ -9984,6 +10666,21 @@ window.__ModuleLoader__.load({
         requests.end(handle)
       }
 
+      /**
+       * A rule or page change must never leave the previous page confirmable: drop the rows and the
+       * page-scoped selection at once, before the debounce elapses or a slow request answers.
+       */
+      function invalidateWizardPreview() {
+        clearWizardDebounce()
+        abortWizardPreview()
+        pageStore.setState(function (current) {
+          return Object.assign({}, current, {
+            wizardPreview: Object.assign(initialWizardPreview(), { status: 'loading' }),
+            wizardSelected: [],
+          })
+        })
+      }
+
       /** Open the inline wizard with fresh rules; the first preview is immediate. */
       function openWizard() {
         clearWizardDebounce()
@@ -9993,6 +10690,7 @@ window.__ModuleLoader__.load({
           wizardOpen: true,
           wizardFilters: defaultWizardFilters(),
           wizardSort: 'oldest',
+          wizardOffset: 0,
           wizardSelected: [],
           wizardPreview: initialWizardPreview(),
           wizardNotice: null,
@@ -10008,6 +10706,7 @@ window.__ModuleLoader__.load({
         wizardFocusSeq += 1
         pageStore.setState({
           wizardOpen: false,
+          wizardOffset: 0,
           wizardSelected: [],
           wizardPreview: initialWizardPreview(),
           wizardNotice: null,
@@ -10024,11 +10723,14 @@ window.__ModuleLoader__.load({
       function setWizardFilter(field, value) {
         const state = pageStore.getSnapshot()
         if (!state.wizardFilters || !Object.prototype.hasOwnProperty.call(state.wizardFilters, field)) return
+        if (state.wizardFilters[field] === value) return Promise.resolve()
         pageStore.setState(function (current) {
           const filters = Object.assign({}, current.wizardFilters)
           filters[field] = value
-          return Object.assign({}, current, { wizardFilters: filters, wizardNotice: null })
+          // Any rule change starts a new result set at its first page.
+          return Object.assign({}, current, { wizardFilters: filters, wizardOffset: 0, wizardNotice: null })
         })
+        invalidateWizardPreview()
         scheduleWizardPreview()
         return Promise.resolve()
       }
@@ -10036,8 +10738,37 @@ window.__ModuleLoader__.load({
       function setWizardSort(sort) {
         if (sort !== 'oldest' && sort !== 'largest') return
         if (pageStore.getSnapshot().wizardSort === sort) return
-        pageStore.setState({ wizardSort: sort, wizardNotice: null })
+        pageStore.setState({ wizardSort: sort, wizardOffset: 0, wizardNotice: null })
+        invalidateWizardPreview()
         scheduleWizardPreview()
+        return Promise.resolve()
+      }
+
+      /** Apply one of the common rules as a complete preset. */
+      function applyWizardQuickRule(rule) {
+        const patch = WIZARD_QUICK_RULES[rule]
+        if (!patch) return Promise.resolve()
+        pageStore.setState(function (current) {
+          return Object.assign({}, current, {
+            wizardFilters: Object.assign(defaultWizardFilters(), patch),
+            wizardOffset: 0,
+            wizardNotice: null,
+          })
+        })
+        invalidateWizardPreview()
+        scheduleWizardPreview()
+        return Promise.resolve()
+      }
+
+      /** Fetch one page of the current result set; a page change is immediate, not debounced. */
+      function setWizardPage(offset) {
+        const state = pageStore.getSnapshot()
+        if (state.wizardOpen !== true) return Promise.resolve()
+        if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return Promise.resolve()
+        if (offset === (typeof state.wizardOffset === 'number' ? state.wizardOffset : 0)) return Promise.resolve()
+        pageStore.setState({ wizardOffset: offset, wizardNotice: null })
+        invalidateWizardPreview()
+        scheduleWizardPreview(0)
         return Promise.resolve()
       }
 
@@ -10055,14 +10786,18 @@ window.__ModuleLoader__.load({
         if (disposed) return Promise.resolve()
         const state = pageStore.getSnapshot()
         if (state.wizardOpen !== true) return Promise.resolve()
-        const validation = validateWizardForm(t, state.wizardFilters, state.wizardSort, state.inventory)
+        const requestedOffset = typeof state.wizardOffset === 'number' && Number.isSafeInteger(state.wizardOffset) && state.wizardOffset > 0
+          ? state.wizardOffset
+          : 0
+        const validation = validateWizardForm(t, state.wizardFilters, state.wizardSort, state.inventory, requestedOffset)
         if (validation.ok !== true) {
           wizardRequestKey = null
           pageStore.setState({
             wizardPreview: Object.assign(initialWizardPreview(), {
               status: 'error',
               fieldErrors: validation.fieldErrors,
-            })
+            }),
+            wizardSelected: [],
           })
           return Promise.resolve()
         }
@@ -10080,7 +10815,10 @@ window.__ModuleLoader__.load({
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport) {
-            pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: envelope.transport } }) })
+            pageStore.setState({
+              wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: envelope.transport } }),
+              wizardSelected: [],
+            })
             return
           }
           if (envelope.ok !== true) {
@@ -10092,10 +10830,16 @@ window.__ModuleLoader__.load({
               const formField = field === 'minBytes' ? 'minBytesMb' : field
               const fieldErrors = {}
               fieldErrors[formField] = settingsFieldError(t, error, field, wizardFieldLabel(t, field))
-              pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error, fieldErrors: fieldErrors }) })
+              pageStore.setState({
+                wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error, fieldErrors: fieldErrors }),
+                wizardSelected: [],
+              })
               return
             }
-            pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error }) })
+            pageStore.setState({
+              wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: error }),
+              wizardSelected: [],
+            })
             return
           }
           const normalized = normalizeCandidates(envelope)
@@ -10105,8 +10849,12 @@ window.__ModuleLoader__.load({
               status: 'ready',
               candidates: normalized.candidates,
               total: normalized.total,
+              // Older Hosts echo neither offset nor nextOffset; keep the requested page number.
+              offset: normalized.offset === null ? requestedOffset : normalized.offset,
+              nextOffset: normalized.nextOffset,
               truncated: normalized.truncated,
               totals: normalized.totals,
+              activity: normalized.activity,
               filters: normalized.filters,
               sort: normalized.sort,
               error: null,
@@ -10118,7 +10866,10 @@ window.__ModuleLoader__.load({
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          pageStore.setState({ wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: 'network' } }) })
+          pageStore.setState({
+            wizardPreview: Object.assign(initialWizardPreview(), { status: 'error', error: { transport: 'network' } }),
+            wizardSelected: [],
+          })
         })
       }
 
@@ -10131,7 +10882,8 @@ window.__ModuleLoader__.load({
       function toggleWizardCandidate(sessionId) {
         const state = pageStore.getSnapshot()
         if (state.wizardOpen !== true || typeof sessionId !== 'string' || sessionId === '') return
-        const rows = state.wizardPreview.candidates
+        if (!state.wizardPreview || state.wizardPreview.status !== 'ready') return
+        const rows = Array.isArray(state.wizardPreview.candidates) ? state.wizardPreview.candidates : []
         let row = null
         for (let i = 0; i < rows.length; i += 1) {
           if (rows[i] && rows[i].id === sessionId) { row = rows[i]; break }
@@ -10154,6 +10906,7 @@ window.__ModuleLoader__.load({
 
       function selectAllWizardCandidates() {
         const state = pageStore.getSnapshot()
+        if (!state.wizardPreview || state.wizardPreview.status !== 'ready') return
         pageStore.setState({ wizardSelected: wizardDefaultSelection(state.wizardPreview.candidates) })
       }
 
@@ -10164,7 +10917,9 @@ window.__ModuleLoader__.load({
       /** Choice → plan targets, in the preview's list order (never a direct delete). */
       function wizardTargets() {
         const state = pageStore.getSnapshot()
-        const rows = state.wizardPreview.candidates
+        const preview = state.wizardPreview
+        if (!preview || preview.status !== 'ready') return []
+        const rows = Array.isArray(preview.candidates) ? preview.candidates : []
         const selected = state.wizardSelected
         const chosen = {}
         for (let i = 0; i < selected.length; i += 1) chosen[selected[i]] = true
@@ -11426,7 +12181,9 @@ window.__ModuleLoader__.load({
         openWizard: openWizard,
         closeWizard: closeWizard,
         setWizardFilter: setWizardFilter,
+        applyWizardQuickRule: applyWizardQuickRule,
         setWizardSort: setWizardSort,
+        setWizardPage: setWizardPage,
         retryWizardPreview: retryWizardPreview,
         toggleWizardCandidate: toggleWizardCandidate,
         selectAllWizardCandidates: selectAllWizardCandidates,
@@ -11638,6 +12395,10 @@ window.__ModuleLoader__.load({
         openTarget: dialog.openTarget,
         trimToPlanLimit: dialog.trimToPlanLimit,
         undoLastDelete: dialog.undoLastDelete,
+        // 0.6.5: cancel a running restore walk, and re-review only the delete failures that never
+        // moved (a fresh plan over their exact ids, never a replay of the consumed plan).
+        cancelUndo: dialog.cancelUndo,
+        reviewFailedItems: dialog.reviewFailedItems,
         pauseDoneDismiss: dialog.pauseDoneDismiss,
         resumeDoneDismiss: dialog.resumeDoneDismiss,
         requestClearStop: dialog.requestClearStop,
@@ -11732,6 +12493,9 @@ window.__ModuleLoader__.load({
         // what the undo actually restored (SPEC §9 "done").
         undoBusy: false,
         undoResult: null,
+        // 0.6.5: per-entry restore outcome (status + failure reason). Kept beside `undoResult` so a
+        // retry re-sends only the failed entries and never repeats a successful restore.
+        undoEntries: [],
       }
     }
 
@@ -11771,6 +12535,8 @@ window.__ModuleLoader__.load({
         wizardOpen: false,
         wizardFilters: defaultWizardFilters(),
         wizardSort: 'oldest',
+        // Real candidate pagination (0.6.5): the offset of the page currently requested.
+        wizardOffset: 0,
         wizardPreview: initialWizardPreview(),
         wizardSelected: [],
         wizardNotice: null,

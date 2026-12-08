@@ -10,6 +10,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Correctness and safety patch for backlog §2.2–§2.8 and the 0.6.3 batch-2 review leftovers. No
 runtime dependencies were added; trash metadata v1/v2 and every existing route stay compatible.
 
+### Maintenance improvements after the tag
+
+- Bind immediate plans to filesystem identities and recheck them before each mutation. Keep an
+  active Host's cross-process lock for the duration of its work, and report unavailable locks.
+- Review the exact set before emptying the trash. Preserve incomplete entries for retry and report
+  the applied, missing and failed entries. Restore known workspace memberships and relative order.
+- Filter the full session inventory before paging, expose scan coverage and distinguish a log
+  snapshot from a directory measurement. Sessions stored without an independent JSONL directory
+  are blocked from file deletion.
+- Use exact session observations for Token totals on modern Hosts. Bound pending reads and skip
+  over-budget logs before opening them when the persistence snapshot has the required metadata.
+- Add workspaces and trash search, paged rule previews, quick rules, grouped blockers, and undo for
+  items recovered from partially successful and workspace-wide operations.
+- Run DOM, native filesystem and package-install regression checks in CI.
+
 ### Added
 
 - **Cross-process mutation lock.** Delete, restore, empty-trash and clear-workspace now also take

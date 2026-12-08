@@ -836,7 +836,9 @@ and a missing `git` binary silently, and never changes a blocker into an allow o
 A trash restore reports its best-effort registry failures as `warnings` entries of the same
 `{ code, message }` shape (§4.5): `RESTORE_REGISTER_UNSUPPORTED`, `RESTORE_REGISTER_FAILED`,
 `RESTORE_SESSION_ID_MISSING`, `RESTORE_PIN_UNSUPPORTED`, `RESTORE_PIN_FAILED`,
-`RESTORE_ARCHIVE_UNSUPPORTED`, `RESTORE_ARCHIVE_FAILED`, `RESTORE_STATE_UNREADABLE`. The client
+`RESTORE_ARCHIVE_UNSUPPORTED`, `RESTORE_ARCHIVE_FAILED`, `RESTORE_STATE_UNREADABLE`,
+`RESTORE_ORDER_UNSUPPORTED`, `RESTORE_ORDER_FAILED`, `RESTORE_ORDER_ANCHOR_MISSING`,
+`RESTORE_MEMBER_ATTACH_FAILED`, `RESTORE_MEMBER_ORDER_UNSUPPORTED`, `RESTORE_MEMBER_ORDER_FAILED`. The client
 localizes every one and falls back to the Host message only for a code it does not know.
 
 ### 5.5 Deletion execution order
@@ -893,8 +895,9 @@ project directory, so a per-session loop can stall the destructive flow for tens
 ### 5.6 Admission re-check
 
 Immediately before the first mutation, redo §5.2/§5.3 for every item and compare each session's
-`stat.location.path`. Any difference from the plan → `STATE_CHANGED` (HTTP 200, `ok: false`),
-nothing mutated. This is what makes the plan a real safety barrier rather than a formality.
+`stat.location.path`. Recheck the reviewed filesystem identity for each workspace or session directory
+when the filesystem provides an identity. A changed target yields `STATE_CHANGED` before any
+mutation. The per-item check also catches replacements that happen after admission.
 
 Executions are serialized **inside one Host process** (a second `execute` waits for the first): two
 plans over one target used to race into a spurious `IO_ERROR`, and the second run now re-checks the
@@ -1215,7 +1218,7 @@ surface renders, so exactly one review is on screen. States:
 | `deleting` | progress line, buttons disabled |
 | `deferring` | the queued-deletion request is in flight; buttons and dismissal are disabled |
 | `deferred` | queued result: distinct title, the number of **items this plan deletes** (from the reviewed plan, not the Host's entry count), mode, the current queue size as a separate sentence, a replaced note, and where to review/cancel; a live region, never auto-closed |
-| `done` | result summary: counts and bytes, plus every distinct trash location when trashed. **Failure-aware**: when nothing succeeded and something failed it is presented as a failure (error title, failed count primary), and with any failed item it does not auto-close. A fully successful trash-mode result additionally offers **撤销删除** (one `trash.restore` per `entryId`, sequentially; the undo result replaces the summary and reports per-entry failures) and, on the settings surface, **打开回收站**; a mixed result offers only the latter. The dwell is 8 s and pauses while the pointer is over the result or focus is inside it, so a slow reader or a screen reader never loses the summary before acting |
+| `done` | Show counts, bytes and locations, with failure details and a fresh review for failed, unmoved items. Normal and workspace-clear results offer sequential undo for known trash entry IDs and report per-entry failures and any entries outside the one-click limit. Retry only the failed restores. The settings surface can open Trash directly. Clean results dwell for 8 seconds and pause on hover or focus. Results with failures stay open. |
 | `failed` | code → localized message, `message` as a fallback line, "重试" and "关闭" |
 
 Selection is bounded in the UI: a 65th checked workspace/session is refused at the checkbox with an

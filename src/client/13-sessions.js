@@ -35,8 +35,13 @@
       // Hooks may never run conditionally: every hook this panel owns stays above the loading
       // early return, and the usage effect tolerates a null inventory (it simply has no rows to
       // ask for until the store loads them).
-      const filtered = filteredSessionRows(state, catalog)
-      const visible = visibleSessionRows(state, catalog)
+      const sortedUsage = state.sessionSort === 'usage' ? state.usage : null
+      const sortedMeasurements = state.sessionSort === 'largest' ? state.measured : null
+      const filtered = useMemo(function () { return filteredSessionRows(state, catalog) }, [
+        inventory, catalog, state.sessionSort, state.sessionFilter, state.sessionWorkspace, state.sessionSearch,
+        sortedUsage, sortedMeasurements,
+      ])
+      const visible = visibleSessionRows(state, catalog, filtered)
       const usageSessionKey = visible.map(function (session) { return session.id }).join(',')
       const usageCapable = !!(inventory && inventory.capabilities && inventory.capabilities.usage === true)
       const usageOn = usageCapable && state.usageEnabled === true && state.usageAvailable !== false

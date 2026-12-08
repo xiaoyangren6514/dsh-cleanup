@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
 
     const React = require('react')
     const h = React.createElement
-    const { useEffect, useId, useRef, useState, useSyncExternalStore } = React
+    const { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } = React
 
     const NS = 'cleanup'
 

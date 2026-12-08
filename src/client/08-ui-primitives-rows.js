@@ -207,11 +207,11 @@
     }
 
     /** Rows the Sessions tab renders now (`sessionLimit`), the same set the usage fetch covers. */
-    function visibleSessionRows(state, catalog) {
+    function visibleSessionRows(state, catalog, orderedRows) {
       const limit = state && typeof state.sessionLimit === 'number' && state.sessionLimit > 0
         ? state.sessionLimit
         : SESSION_PAGE_SIZE
-      return filteredSessionRows(state, catalog).slice(0, limit)
+      return (orderedRows ?? filteredSessionRows(state, catalog)).slice(0, limit)
     }
 
     /**

@@ -15,7 +15,7 @@ kind: "package-bundle"
 
 DSH itself only unregisters a workspace — the folder, its files, and its Session history stay on disk — and Sessions can only be archived, never deleted. `dsh-cleanup` fills that gap while keeping the destructive surface narrow: targets are addressed by DSH identity, never by arbitrary path; every deletion is planned, reviewed, and confirmed; and the default outcome is a recoverable trash.
 
-- Package: `dsh-cleanup` 0.6.3
+- Package: `dsh-cleanup`. The source is at 0.6.5. The public npm package is at 0.6.3.
 - Repository: <https://github.com/xiaoyangren6514/dsh-cleanup>
 - License: MIT © 2026 fly
 - Tested with: DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3
@@ -145,14 +145,13 @@ For Sessions opened in the current Host, the review dialog offers **Schedule del
 ## Install
 
 ```sh
-# From npm (after publication)
+# Published npm version
 dsh plugin --profile web add dsh-cleanup@0.6.3
 
-# From GitHub, pinned to the v0.6.3 tag (a fixed commit; swap in `git rev-parse v0.6.3` for the raw sha)
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.3
+# Tagged 0.6.5 baseline on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
-# From a local checkout
-git clone https://github.com/xiaoyangren6514/dsh-cleanup.git
+# From the parent of the local checkout with maintenance fixes
 dsh plugin --profile web add ./dsh-cleanup
 ```
 

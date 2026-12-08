@@ -16,7 +16,8 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Version | 0.6.3 |
+| Source version | 0.6.5 (local checkout) |
+| Public npm version | 0.6.3 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
@@ -34,7 +35,7 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | Pick the Session family **per node** — subagent descendants render as a tree, one checkbox per log, tri-state parent states, explicit selection | Review dialog |
 | Filter the Sessions list by workspace, **search** by title / id / path, and see `shown / total` (plus matches) | Settings → Storage cleanup → Sessions |
 | Sort by created, most recent activity, **least recently active**, size, or usage | Settings → Storage cleanup → Sessions → sort |
-| **Undo a delete** (trash mode, fully successful result) or jump straight to the trash; the result stays 8 s and pauses while hovered/focused | Review dialog result |
+| **Undo items moved to Trash**, including partial results and workspace clears, or retry failed items. A result opened from settings can jump straight to Trash | Review dialog result |
 | Re-checking targets stays responsive: changes inside 350 ms coalesce into one re-plan, and the rows remain interactive while it runs | Review dialog |
 | A workspace clear can **stop after the current batch**, and reports `cleaned / total`; **Measure sizes** runs in chunks with progress and a stop control | Review dialog, storage-cleanup header |
 | **Recent deletions** warns when the audit log stopped recording; each record carries bounded detail (failed items; the entries a purge actually removed) | Cleanup settings → Recent deletions |
@@ -48,12 +49,12 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | A deleted Session leaves the sidebar immediately, without a page refresh | Any Session deletion |
 | A deleted Session's `session_projcache` record goes with its files (skipped when the Host exposes no storage-domain service) | Automatic, after a Session deletion |
 | Recover a mistake (deletions go to the trash by default) | Settings → Storage cleanup → **Trash** |
-| Queue a Session that is open in the current Host for deletion at the next start | Review dialog → **Schedule deletion (runs automatically after this app exits)**; inspect/cancel it in Settings |
+| Queue a Session that is open in the current Host for deletion at the next start | Review dialog → **Schedule deletion for the next start**. Inspect or cancel it in Settings |
 | Tune cleanup policy (trash location/retention/capacity, audit log, scan budget, permanent deletion) | Settings → Storage cleanup → **Cleanup settings** |
 | Read an audit trail and the result of the last start-up run | Settings → Storage cleanup → Cleanup settings → **Recent deletions** |
 | Get warned when the trash is too large or too old, and clean the oldest entries (never automatic) | Settings → Storage cleanup → Trash |
 | Read-only Git safety check (uncommitted changes, unpushed commits) before deleting a workspace folder | Workspace review dialog; can be disabled in cleanup settings |
-| Pick Sessions by rules (age, archived state, size, workspace, origin), preview matches, then review | Settings → Storage cleanup → Sessions → **Select by rules** |
+| Pick Sessions by rules (creation, recent writes, archive, pin, size, workspace and origin), then preview and review one page at a time | Settings → Storage cleanup → Sessions → **Select by rules** |
 | Let the agent see what could be cleaned and how much space it uses | Read-only tool `cleanup_inventory` |
 
 **Only you can delete.** The agent-facing tool is read-only: it can report which Sessions and folders exist, how large they are, and why something cannot be deleted, but it has no delete entry point.
@@ -99,18 +100,17 @@ These are properties of DSH or of this release, not bugs to report:
 Install the bundle into a DSH profile, then refresh the Web page once. The Host half hot-applies, but the browser half is a client module that the page only picks up after a reload.
 
 ```sh
-# From npm (after the package is published)
+# Published npm version
 dsh plugin --profile web add dsh-cleanup@0.6.3
 
-# From GitHub, pinned to the v0.6.3 tag (a fixed commit; swap in `git rev-parse v0.6.3` for the raw sha)
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.3
+# Tagged 0.6.5 baseline on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
-# From a local checkout
-git clone https://github.com/xiaoyangren6514/dsh-cleanup.git
+# From the parent of the local checkout with the maintenance fixes
 dsh plugin --profile web add ./dsh-cleanup
 ```
 
-`web` is an example profile name; use whichever profile you run (`demo`, `headless`, …). `dsh plugin --profile <name> <pnpm args>` forwards to pnpm inside the profile, and DSH asks for any required approval itself.
+Use the profile you run (`web`, `demo`, `headless`, …). The npm version and GitHub tag refer to fixed releases. The local checkout contains the subsequent maintenance fixes. `dsh plugin --profile <name> <pnpm args>` forwards to pnpm inside the profile.
 
 Remove it with `dsh plugin --profile web remove dsh-cleanup`, or disable/remove the bundle in Settings → Plugins. Removing the bundle does **not** delete the trash or the plugin's state files under `<DSH_HOME>/cleanup/`.
 
