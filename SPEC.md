@@ -432,7 +432,10 @@ carry no state and restore exactly as before, with `reRegistered: null`/`stateRe
 also report their restore-state warning codes instead of silently claiming a full restore.
 New entries can record relative order and workspace membership. A workspace result reports
 `orderRestored` and `membersRestored` (`total`, `attached`, `missing`, `failed`) when these can be
-evaluated. A session result reports `workspaceAttached` and `memberOrderRestored` when known.
+evaluated. The member snapshot retains up to 1,000 IDs. For larger workspaces, `total` reports the
+original member count and `omitted` reports how many IDs were beyond the snapshot limit. Workspace
+order records a window of up to 500 workspace IDs around the original target. A session result
+reports `workspaceAttached` and `memberOrderRestored` when known.
 
 `restorableCode` is `null` when the entry can be restored, otherwise one of `RESTORE_ENTRY_UNREADABLE`,
 `RESTORE_ORIGINAL_EXISTS`, `RESTORE_ORIGINAL_MISSING`, `RESTORE_PAYLOAD_INVALID`,

@@ -170,6 +170,9 @@
           restoreExtras.push(t('trash.restored.members', {
             attached: formatNumber(actionNotice.membersRestored.attached), total: formatNumber(actionNotice.membersRestored.total),
           }))
+          if (actionNotice.membersRestored.omitted > 0) {
+            restoreExtras.push(plural(t, 'trash.restored.membersOmitted', actionNotice.membersRestored.omitted))
+          }
         }
         // `stateRestored` reports the values that came back, so a false/false pair is a recorded
         // "was neither pinned nor archived" state, not a restored set: only mention what is true.

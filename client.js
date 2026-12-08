@@ -449,6 +449,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
       'measure.logSnapshot': '会话日志文件大小',
       'measure.sharedStorage': '无独立日志大小',
+      'trash.restored.membersOmitted.one': '{count} 个会话超出成员记录上限',
+      'trash.restored.membersOmitted.other': '{count} 个会话超出成员记录上限',
       'sessions.wizard.partialSummary': '至少匹配 {count} 个会话 · {size}',
       'sessions.usage.partial': '用量不完整',
       'sessions.filter.label': '归档状态',
@@ -1067,6 +1069,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
       'measure.logSnapshot': 'Session log file size',
       'measure.sharedStorage': 'No individual log size',
+      'trash.restored.membersOmitted.one': '{count} session exceeded the saved membership limit',
+      'trash.restored.membersOmitted.other': '{count} sessions exceeded the saved membership limit',
       'sessions.wizard.partialSummary': 'At least {count} matching sessions · {size}',
       'sessions.usage.partial': 'Partial usage',
       'sessions.filter.label': 'Archive status',
@@ -6580,6 +6584,9 @@ window.__ModuleLoader__.load({
           restoreExtras.push(t('trash.restored.members', {
             attached: formatNumber(actionNotice.membersRestored.attached), total: formatNumber(actionNotice.membersRestored.total),
           }))
+          if (actionNotice.membersRestored.omitted > 0) {
+            restoreExtras.push(plural(t, 'trash.restored.membersOmitted', actionNotice.membersRestored.omitted))
+          }
         }
         // `stateRestored` reports the values that came back, so a false/false pair is a recorded
         // "was neither pinned nor archived" state, not a restored set: only mention what is true.
