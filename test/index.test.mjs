@@ -1821,6 +1821,53 @@ describe('optional facade seams', () => {
       'without Host evidence the facade names no directory; the engine fallback stays in charge',
     )
   })
+
+  test('the projection-cache facade prefers the evaluated storage-json root from the live loader', async () => {
+    const mod = await import('../index.js')
+    const customRoot = path.join(TMP, 'custom-storage-root')
+    const loader = {
+      entries() {
+        return [
+          // A different package's row (or a non-storage row) must never supply the cache location.
+          { options: { id: 'other', name: '@deepseek-ai/dsh-storage-sqlite' }, fiber: { effectiveConfig: { root: '/elsewhere' } } },
+          {
+            options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' },
+            // The loader-evaluated config object, exactly what storage-json's apply received.
+            fiber: { effectiveConfig: { root: customRoot } },
+          },
+        ]
+      },
+    }
+    const view = mod.lazyProjectionCacheView({ get: (name) => (name === 'loader' ? loader : undefined) })
+    assert.equal(view.directoryOf(), path.join(customRoot, 'session_projcache'))
+  })
+
+  test('the projection-cache facade never evaluates a loader expression and falls back to the verified default', async () => {
+    const mod = await import('../index.js')
+    const home = path.join(TMP, 'expression-host-home')
+    const defaultPath = path.join(home, 'storages', 'session_projcache')
+    const cases = [
+      // The base composition's !!js root arrives as an inert marker; only the Host may evaluate it.
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' }, fiber: { effectiveConfig: { root: { __jsExpr: "dshHomePath('storages')" } } } }],
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' }, fiber: { effectiveConfig: { root: 'relative/storage' } } }],
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' }, fiber: { effectiveConfig: { root: '' } } }],
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json', disabled: true }, fiber: { effectiveConfig: { root: path.join(TMP, 'disabled-root') } } }],
+      // The loader's effective `Entry.disabled` getter (normalized from a `!!js` expression) also wins.
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' }, disabled: true, fiber: { effectiveConfig: { root: path.join(TMP, 'disabled-getter-root') } } }],
+      () => [{ options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' } }],
+      () => {
+        throw new Error('the loader is not readable')
+      },
+    ]
+    for (const rows of cases) {
+      const loader = { entries: rows }
+      const view = mod.lazyProjectionCacheView({ dshHomePath: () => home, get: (name) => (name === 'loader' ? loader : undefined) })
+      assert.equal(view.directoryOf(), defaultPath, `case ${cases.indexOf(rows)} keeps the verified default`)
+    }
+    // Without a Host home either, an unevaluated expression leaves no directory to open at all.
+    const loader = { entries: cases[0] }
+    assert.equal(mod.lazyProjectionCacheView({ get: () => loader }).directoryOf(), null)
+  })
 })
 
 // #endregion

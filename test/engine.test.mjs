@@ -7316,6 +7316,32 @@ describe('usage (SPEC §4.10/§5.11)', () => {
     assert.deepEqual({ ...response.failed }, { huge: 'LOG_TOO_LARGE' })
     assert.equal(observations, 0)
   })
+
+  test('reports a stored reply without usage as partial while an empty log stays a measured zero', async () => {
+    const world = await makeWorld({ sessions: [{ id: 'partial', revision: 'rev-p' }, { id: 'empty', revision: 'rev-e' }] })
+    const engine = world.engine({
+      sessionQuery: {
+        async observeSession(id) {
+          return observedSession(id, id === 'partial'
+            ? [{ type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'm1' }, stream: [] } }]
+            : [])
+        },
+      },
+    })
+    const response = await engine.usage({ sessionIds: ['partial', 'empty'] })
+    assertPureJson(response)
+    assert.equal(response.ok, true)
+    assert.equal(response.usage.partial.totalTokens, 0, 'no token number is invented')
+    assert.equal(response.usage.partial.requestCount, 1, 'the reply is still a counted request')
+    assert.equal(response.usage.partial.complete, false, 'missing usage is partial, never a measured zero')
+    assert.equal(typeof response.usage.partial.note, 'string')
+    assert.match(response.usage.partial.note, /token accounting/i)
+    assert.deepEqual(
+      [response.usage.empty.totalTokens, response.usage.empty.requestCount, response.usage.empty.complete, response.usage.empty.note],
+      [0, 0, true, null],
+      'a genuinely empty log remains a complete measured zero',
+    )
+  })
 })
 
 // #endregion
@@ -7548,6 +7574,35 @@ describe('open (SPEC §4.11)', () => {
       if (saved === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = saved
     }
+  })
+
+  test('the host-derived storage root reaches the open route through the real facade', async () => {
+    const world = await makeWorld({})
+    const storageRoot = path.join(world.root, 'custom-storage-root')
+    const cacheDir = path.join(storageRoot, 'session_projcache')
+    await fsp.mkdir(cacheDir, { recursive: true })
+    const { lazyProjectionCacheView } = await import('../index.js')
+    const facadeCtx = {
+      get(name) {
+        if (name !== 'loader') return undefined
+        return {
+          entries: () => [{
+            options: { id: 'storage-json', name: '@deepseek-ai/dsh-storage-json' },
+            // The loader-evaluated config object, exactly what the storage plugin received.
+            fiber: { effectiveConfig: { root: storageRoot } },
+          }],
+        }
+      },
+    }
+    const opener = makeOpener()
+    const engine = world.engine({
+      projectionCache: lazyProjectionCacheView(facadeCtx),
+      openDirectory: opener.openDirectory,
+    })
+    const response = await engine.open({ kind: 'cache' })
+    assert.deepEqual(response, { ok: true, path: cacheDir })
+    assert.equal(opener.calls.length, 1)
+    assert.equal(opener.calls[0].dirPath, cacheDir)
   })
 
   test('validates kind and id: unknown kind, missing id, malformed id answer BAD_REQUEST', async () => {

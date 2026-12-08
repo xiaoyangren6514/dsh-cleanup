@@ -54,13 +54,14 @@ function assertUsageShape(row, label = 'usage') {
 }
 
 describe('foldUsage: which events count (SPEC §5.11)', () => {
-  test('counts only assistant/message events that carry a data.usage object', () => {
+  test('counts assistant/message replies as requests and flags replies without usable usage', () => {
     const events = [
       // Other event types contribute nothing even when they happen to carry usage-shaped data.
       { type: 'user/message', data: { message: { id: 'u1' }, usage: usageOf(1000, 1000, 1000, 1000) } },
       { type: 'assistant/thinking', data: { usage: usageOf(1000, 1000, 1000, 1000) } },
       { type: 'session/metadata', data: { usage: usageOf(1000, 1000, 1000, 1000) } },
-      // An assistant message without a usage object is not a model answer to bill.
+      // A model reply whose usage is absent/unusable is still a counted request, but it makes the
+      // fold explicitly partial instead of letting it look like a measured zero.
       { type: 'assistant/message', data: { message: { id: 'no-usage' } } },
       { type: 'assistant/message', data: { message: { id: 'null-usage' }, usage: null } },
       { type: 'assistant/message', data: { message: { id: 'string-usage' }, usage: 'lots' } },
@@ -87,11 +88,12 @@ describe('foldUsage: which events count (SPEC §5.11)', () => {
         cacheWriteTokens: 100,
         outputTokens: 20,
         totalTokens: 1070,
-        requestCount: 1,
+        requestCount: 4,
       },
     )
-    assert.equal(row.complete, true)
-    assert.equal(row.note, null)
+    assert.equal(row.complete, false, 'three replies carried no token accounting')
+    assert.equal(typeof row.note, 'string')
+    assert.ok(row.note.trim().length > 0, 'the note explains the partial measurement')
     assert.equal(row.inheritedEvents, 0)
     assert.equal(row.duplicateRequests, 0)
   })
@@ -176,6 +178,102 @@ describe('foldUsage: de-duplication and completeness (SPEC §5.11)', () => {
   })
 })
 
+describe('foldUsage: missing and partial usage accounting (SPEC §5.11)', () => {
+  test('a model reply without usage is partial, not a measured zero', () => {
+    // The real event shape (@deepseek-ai/dsh-session types): usage is optional and absent when the
+    // adapter reported no token accounting; an interrupted reply may also finalize without usage.
+    const row = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'a1' }, stream: [], interrupted: true } },
+    ], 0))
+    assert.equal(row.totalTokens, 0, 'no tokens can be invented')
+    assert.equal(row.requestCount, 1, 'the reply is still a counted model request')
+    assert.equal(row.complete, false, 'zero tokens with complete:true would claim a measured zero')
+    assert.match(row.note, /token accounting/i)
+  })
+
+  test('mixes known replies with a missing-usage reply as partial, keeping the known totals', () => {
+    const row = assertUsageShape(foldUsage([
+      assistantEvent(usageOf(100, 10, 1, 5), 'm1'),
+      { type: 'assistant/message', data: { message: { id: 'm2' } } },
+      assistantEvent(usageOf(7, 2, 0, 3), 'm3'),
+    ], 0))
+    assert.equal(row.requestCount, 3)
+    assert.equal(row.totalTokens, 100 + 1 + 10 + 5 + 7 + 2 + 0 + 3)
+    assert.equal(row.complete, false)
+    assert.equal(typeof row.note, 'string')
+  })
+
+  test('reports both an unusable message id and missing usage in one note', () => {
+    const row = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { message: {}, turn: 1, step: 1, stream: [] } },
+    ], 0))
+    assert.equal(row.requestCount, 1)
+    assert.equal(row.complete, false)
+    assert.match(row.note, /message id/i)
+    assert.match(row.note, /token accounting/i)
+  })
+
+  test('keeps a genuine empty log and an explicit all-zero usage as complete measured zeros', () => {
+    const empty = assertUsageShape(foldUsage([], 0))
+    assert.deepEqual([empty.totalTokens, empty.requestCount, empty.complete, empty.note], [0, 0, true, null])
+
+    const zero = assertUsageShape(foldUsage([assistantEvent(usageOf(0, 0, 0, 0), 'm1')], 0))
+    assert.deepEqual([zero.totalTokens, zero.requestCount, zero.complete, zero.note], [0, 1, true, null])
+  })
+
+  test('requires the two frozen counters but accepts an absent optional cache counter', () => {
+    const partial = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { message: { id: 'p1' }, usage: { inputTokens: 10 } } },
+    ], 0))
+    assert.equal(partial.totalTokens, 10, 'the readable counter is still folded')
+    assert.equal(partial.complete, false, 'a missing outputTokens is partial accounting')
+    assert.match(partial.note, /token accounting/i)
+
+    const complete = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { message: { id: 'c1' }, usage: { inputTokens: 10, outputTokens: 2 } } },
+    ], 0))
+    assert.equal(complete.totalTokens, 12, 'cacheReadTokens/cacheWriteTokens are optional by type')
+    assert.equal(complete.complete, true)
+    assert.equal(complete.note, null)
+  })
+
+  test('treats a present but unusable required counter as partial, not a silent zero', () => {
+    const row = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { message: { id: 'bad' }, usage: { inputTokens: -5, outputTokens: 3 } } },
+    ], 0))
+    assert.equal(row.totalTokens, 3)
+    assert.equal(row.complete, false)
+    assert.match(row.note, /token accounting/i)
+  })
+
+  test('never blames the fork-inherited prefix for missing usage', () => {
+    const events = [
+      // The ancestor reply has no usage, but it is inside the inherited prefix: not the fork's usage.
+      { type: 'assistant/message', data: { message: { id: 'ancestor' } } },
+      assistantEvent(usageOf(10, 0, 0, 1), 'own'),
+    ]
+    const row = assertUsageShape(foldUsage(events, 1))
+    assert.equal(row.requestCount, 1)
+    assert.equal(row.inheritedEvents, 1)
+    assert.equal(row.complete, true)
+    assert.equal(row.note, null)
+  })
+
+  test('tool, attempt, thinking and non-assistant events never count as replies without usage', () => {
+    const row = assertUsageShape(foldUsage([
+      { type: 'user/message', data: { message: { id: 'u1' } } },
+      { type: 'tool/call', data: { callId: 'c1', name: 'x', arguments: '{}' } },
+      { type: 'tool/result', data: { callId: 'c1', content: [] } },
+      { type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [] } },
+      { type: 'assistant/thinking', data: { text: 'considering' } },
+      assistantEvent(usageOf(10, 0, 0, 1), 'm1'),
+    ], 0))
+    assert.equal(row.requestCount, 1)
+    assert.equal(row.complete, true)
+    assert.equal(row.note, null)
+  })
+})
+
 describe('foldUsage: the four buckets and token hygiene (SPEC §4.10)', () => {
   test('counts cacheWriteTokens in the miss bucket exactly once', () => {
     const row = assertUsageShape(foldUsage([assistantEvent(usageOf(900, 50, 100, 20), 'm1')], 0))
@@ -202,7 +300,7 @@ describe('foldUsage: the four buckets and token hygiene (SPEC §4.10)', () => {
     assert.equal(shareSum, row.totalTokens)
   })
 
-  test('folds negative, non-numeric and non-finite token fields to zero', () => {
+  test('folds negative, non-numeric and non-finite token fields to zero and marks them partial', () => {
     const row = assertUsageShape(foldUsage([
       { type: 'assistant/message', data: { message: { id: 'bad' }, usage: { inputTokens: -5, cacheReadTokens: NaN, cacheWriteTokens: '100', outputTokens: Infinity } } },
       { type: 'assistant/message', data: { message: { id: 'missing' }, usage: {} } },
@@ -213,7 +311,8 @@ describe('foldUsage: the four buckets and token hygiene (SPEC §4.10)', () => {
       [0, 0, 0, 0, 0],
     )
     assert.equal(row.requestCount, 3, 'a malformed usage report is still a counted request')
-    assert.equal(row.complete, true, 'the message ids were usable')
+    assert.equal(row.complete, false, 'an unusable counter is partial accounting, not a measured zero')
+    assert.match(row.note, /token accounting/i)
   })
 })
 
@@ -232,6 +331,31 @@ describe('foldUsage: defensive input handling', () => {
     for (const inherited of [undefined, null, -1, NaN, 1.5, '2']) {
       assert.doesNotThrow(() => foldUsage(events, inherited), `inherited=${String(inherited)}`)
     }
+  })
+
+  test('marks unreadable reply payloads and usage accessors partial instead of throwing', () => {
+    const unreadableData = { type: 'assistant/message' }
+    Object.defineProperty(unreadableData, 'data', {
+      get() {
+        throw new Error('the payload cannot be read')
+      },
+    })
+    const dataRow = assertUsageShape(foldUsage([unreadableData], 0))
+    assert.equal(dataRow.complete, false)
+    assert.match(dataRow.note, /token accounting/i)
+
+    const unreadableUsage = {}
+    Object.defineProperty(unreadableUsage, 'inputTokens', {
+      get() {
+        throw new Error('the counter cannot be read')
+      },
+    })
+    const usageRow = assertUsageShape(foldUsage([
+      { type: 'assistant/message', data: { message: { id: 'x' }, usage: unreadableUsage } },
+    ], 0))
+    assert.equal(usageRow.requestCount, 1)
+    assert.equal(usageRow.totalTokens, 0)
+    assert.equal(usageRow.complete, false)
   })
 })
 
@@ -781,6 +905,18 @@ describe('createUsageReader: exact session observations (0.2.3+ seam)', () => {
     legacy.sessions.set('s1', { session: { id: 's1' }, inheritedEventCount: 0 })
     const legacyResult = await legacy.reader.readMany(['s1'])
     assert.deepEqual({ ...legacyResult.failed }, { s1: 'READ_FAILED' })
+  })
+
+  test('reports a reply without usage as partial through the reader', async () => {
+    const partial = observingSession('partial', [
+      { type: 'assistant/message', data: { turn: 1, step: 1, message: { id: 'm1' }, stream: [] } },
+    ])
+    const world = makeReaderWorld({ observeSessions: new Map([['partial', partial.observation]]) })
+    const result = await world.reader.readMany(['partial'])
+    assert.equal(result.usage.partial.totalTokens, 0)
+    assert.equal(result.usage.partial.requestCount, 1)
+    assert.equal(result.usage.partial.complete, false)
+    assert.match(result.usage.partial.note, /token accounting/i)
   })
 })
 

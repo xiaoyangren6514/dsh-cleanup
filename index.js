@@ -314,6 +314,60 @@ export function lazySessionQueryView(ctx) {
   }
 }
 
+/** Package name of the storage backend whose `root` holds the projection-cache unit. */
+const STORAGE_JSON_PACKAGE = '@deepseek-ai/dsh-storage-json'
+
+/**
+ * Normalize one storage-json `root` value into an absolute directory.
+ *
+ * Only the loader-evaluated form is accepted. The raw layer represents a `!!js` scalar as an inert
+ * `{ __jsExpr }` marker and states that its result "is evaluated and validated only at runtime", so
+ * this facade never evaluates a user expression or treats the marker as a path.
+ * @param {unknown} value - candidate `root`.
+ * @returns {string | null}
+ */
+function usableStorageRoot(value) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed === '' || !path.isAbsolute(trimmed)) return null
+  return path.resolve(trimmed)
+}
+
+/**
+ * The storage-json root the Host actually activated, read through the loader's public entry table.
+ *
+ * Evidence in the running 0.2.3-alpha.4 Host: `cordis_inspect`'s live Config directory lists
+ * `include:storage-json` (schema `root: string | loaderExpression`); `@deepseek-ai/cordis-plugin-loader`'s
+ * public `Entry` exposes `options` and `fiber`, and `@deepseek-ai/cordis`'s `Fiber.effectiveConfig`
+ * is "the object passed to plugin activation" after `internal/config` evaluation. Reading `root`
+ * from that object therefore uses the Host's own evaluation (never ours) and only the one field we
+ * need. A disabled/inactive/missing entry, or a relative/unreadable root, names nothing.
+ * @param {object} ctx - plugin context.
+ * @returns {string | null}
+ */
+function evaluatedStorageRoot(ctx) {
+  if (typeof ctx.get !== 'function') return null
+  try {
+    const loader = ctx.get('loader')
+    if (loader === null || loader === undefined || typeof loader.entries !== 'function') return null
+    for (const entry of loader.entries()) {
+      if (entry === null || typeof entry !== 'object') continue
+      const options = entry.options
+      if (options?.name !== STORAGE_JSON_PACKAGE) continue
+      // `Entry.disabled` is the loader's own effective flag (it evaluates a `!!js` disabled
+      // expression through the Host, never through us); the raw literal stays as a fallback.
+      if (entry.disabled === true || options.disabled === true) continue
+      const fiber = entry.fiber
+      if (fiber === null || fiber === undefined) continue
+      const root = usableStorageRoot(fiber.effectiveConfig?.root)
+      if (root !== null) return root
+    }
+  } catch {
+    // A minimal context (or an unreadable entry table) keeps the shipped-layout fallback below.
+  }
+  return null
+}
+
 /**
  * Read the shipped projection-cache domain as a lazily-resolved view (SPEC §3/§5.5 step 7).
  *
@@ -321,14 +375,14 @@ export function lazySessionQueryView(ctx) {
  * domain → its `sessions` table on every call, so a domain opened later still works and a service
  * that vanishes degrades to `cacheDropped: false` instead of failing a deletion.
  *
- * `directoryOf` answers the directory the Host's storage actually uses for the projection cache, as
- * far as the Host exposes it. In 0.2.3-alpha.4 the `sessionProjectionCache`/`storageDomain` public
- * surface has no location accessor; the shipped composition roots `storage-json` at
- * `dshHomePath('storages')` (`@deepseek-ai/dsh-base` cordis.patch.yml) and the `per-record` unit is
- * `<root>/<unit>` (`@deepseek-ai/dsh-storage-json` per-record-unit), with `session_projcache` as the
- * domain name (`@deepseek-ai/dsh-session-projection-cache` spec). So the Host home capability is the
- * evidence-based location; without it this returns null (the engine's documented fallback stays in
- * charge) rather than guessing at a directory.
+ * `directoryOf` answers the directory the Host's storage actually uses for the projection cache.
+ * The installed `sessionProjectionCache`/`storageDomain` public surface exposes no location accessor,
+ * so the root comes from the loader's public entry table: the live `include:storage-json` entry's
+ * `fiber.effectiveConfig.root` is the exact evaluated value storage-json received (a raw `!!js`
+ * marker is never evaluated here), so a custom `storage-json.root` is honoured. Without that
+ * evaluated root (minimal Host, inactive entry), the verified shipped layout
+ * `dshHomePath('storages')/session_projcache` is used; without a Host home either, this returns null
+ * so the engine's documented fallback stays in charge rather than guessing at a directory.
  * @param {object} ctx - plugin context.
  * @returns {{ available: () => boolean, directoryOf: () => string | null, drop: (sessionId: string) => Promise<boolean> }}
  */
@@ -355,6 +409,12 @@ export function lazyProjectionCacheView(ctx) {
       return typeof resolveTable()?.delete === 'function'
     },
     directoryOf() {
+      // Prefer the exact storage root the Host activated: a profile may route the JSON backend to a
+      // custom directory, and only the loader's evaluated config knows it. Never evaluate `!!js`.
+      const storageRoot = evaluatedStorageRoot(ctx)
+      if (storageRoot !== null) return path.join(storageRoot, 'session_projcache')
+      // The verified shipped composition (dsh-base roots storage-json at dshHomePath('storages') and
+      // the per-record unit is <root>/session_projcache) stays the fallback for minimal Hosts.
       const home = resolveHostHome(ctx)
       if (typeof home !== 'string' || !path.isAbsolute(home)) return null
       return path.join(home, 'storages', 'session_projcache')
