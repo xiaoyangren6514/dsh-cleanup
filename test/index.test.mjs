@@ -862,7 +862,19 @@ describe('route payloads', () => {
     const { registrations, dispose } = startPlugin(world)
     const listed = await call(registrations, '/api/cleanup.trash.list', {})
     assert.equal(listed.status, 200)
-    assert.deepEqual(listed.body, { ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
+    assert.deepEqual(listed.body, {
+      ok: true,
+      entries: [],
+      totals: { entries: 0, bytes: 0 },
+      total: 0,
+      offset: 0,
+      limit: 2000,
+      returned: 0,
+      truncated: false,
+      nextOffset: null,
+      sort: 'newest',
+      query: '',
+    })
     const restore = await call(registrations, '/api/cleanup.trash.restore', { entryId: 'nope' })
     assert.equal(restore.status, 200)
     assert.equal(restore.body.error.code, 'TRASH_ENTRY_UNKNOWN')
@@ -870,12 +882,39 @@ describe('route payloads', () => {
     const implicit = await call(registrations, '/api/cleanup.trash.purge', {})
     assert.equal(implicit.status, 400)
     assert.equal(implicit.body.error.code, 'BAD_REQUEST')
-    const purge = await call(registrations, '/api/cleanup.trash.purge', { all: true })
+    // A bare `{ all: true }` is refused: emptying the trash needs a preview token.
+    const bare = await call(registrations, '/api/cleanup.trash.purge', { all: true })
+    assert.equal(bare.status, 400)
+    assert.equal(bare.body.error.code, 'BAD_REQUEST')
+    const preview = await call(registrations, '/api/cleanup.trash.purge', { all: true, preview: true })
+    assert.equal(preview.status, 200)
+    assert.equal(preview.body.ok, true)
+    assert.equal(preview.body.entries, 0)
+    assert.equal(preview.body.bytes, 0)
+    assert.equal(typeof preview.body.purgePlanId, 'string')
+    const purge = await call(registrations, '/api/cleanup.trash.purge', { all: true, purgePlanId: preview.body.purgePlanId })
     assert.equal(purge.status, 200)
-    assert.deepEqual(purge.body, { ok: true, purged: 0, bytes: 0 })
+    assert.deepEqual(purge.body, {
+      ok: true,
+      purged: 0,
+      bytes: 0,
+      results: [],
+      failed: 0,
+      missing: 0,
+      retryable: false,
+      purgePlanId: preview.body.purgePlanId,
+    })
     const named = await call(registrations, '/api/cleanup.trash.purge', { entryIds: [] })
     assert.equal(named.status, 200)
-    assert.deepEqual(named.body, { ok: true, purged: 0, bytes: 0 })
+    assert.deepEqual(named.body, {
+      ok: true,
+      purged: 0,
+      bytes: 0,
+      results: [],
+      failed: 0,
+      missing: 0,
+      retryable: false,
+    })
     await dispose()
   })
 
@@ -889,8 +928,13 @@ describe('route payloads', () => {
       ['/api/cleanup.delete', { planId: 42 }],
       ['/api/cleanup.trash.restore', {}],
       ['/api/cleanup.trash.restore', { entryId: 42 }],
+      ['/api/cleanup.trash.list', { offset: -1 }],
+      ['/api/cleanup.trash.list', { limit: 0 }],
+      ['/api/cleanup.trash.list', { sort: 'biggest' }],
+      ['/api/cleanup.trash.list', { query: 42 }],
       ['/api/cleanup.trash.purge', {}],
       ['/api/cleanup.trash.purge', { all: 'yes' }],
+      ['/api/cleanup.trash.purge', { all: true, preview: true, entryIds: [] }],
       ['/api/cleanup.trash.purge', { entryIds: 'x' }],
       ['/api/cleanup.deferred.cancel', {}],
       ['/api/cleanup.deferred.cancel', { all: 'yes' }],

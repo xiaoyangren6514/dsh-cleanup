@@ -145,6 +145,19 @@ function assertFail(response, code, label = '') {
 }
 
 /**
+ * Empty the trash through the reviewed two-step protocol (preview, then execute the frozen plan).
+ * @param {object} engine - cleanup engine.
+ * @returns {Promise<object>} the execution envelope.
+ */
+async function purgeAll(engine) {
+  const preview = await engine.trashPurge({ all: true, preview: true })
+  assert.equal(preview.ok, true, `purge preview: ${JSON.stringify(preview)}`)
+  const executed = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+  assert.equal(executed.ok, true, `purge execution: ${JSON.stringify(executed)}`)
+  return executed
+}
+
+/**
  * Create one isolated case world under the per-file temp root.
  *
  * Workspaces and sessions are materialized on disk (unless disabled) and their registry/persistence
@@ -161,6 +174,8 @@ async function makeWorld(spec = {}) {
   const entities = new Map()
   /** @type {Map<string, string>} */
   const workspaceDirs = new Map()
+  /** @type {object[]} */
+  const workspaceSpecs = []
 
   for (const workspace of spec.workspaces ?? []) {
     const dir = workspace.dir ?? path.join(root, 'workspaces', workspace.id)
@@ -173,7 +188,7 @@ async function makeWorld(spec = {}) {
       }
       if (workspace.git === true) await fsp.mkdir(path.join(dir, '.git'), { recursive: true })
     }
-    entities.set(workspace.id, {
+    workspaceSpecs.push({
       id: workspace.id,
       path: workspace.registryPath ?? dir,
       title: workspace.title ?? workspace.id,
@@ -215,6 +230,57 @@ async function makeWorld(spec = {}) {
     sessionDirs.set(session.id, dir)
   }
 
+  /**
+   * The shipped Workspace entity surface a trash restore uses: ordered `sessionIds`, member
+   * attach, and DOM-like session reordering. The fake validates the session's stored header cwd and
+   * the log's presence the way the live entity does, so restoring a workspace before its session
+   * entries cannot pretend the members were attached.
+   * @param {{ id: string, path: string, title: string, sessionIds: string[] }} record - entity row.
+   * @returns {object}
+   */
+  function makeWorkspaceEntity(record) {
+    const entity = {
+      id: record.id,
+      path: record.path,
+      title: record.title,
+      sessionIds: [...record.sessionIds],
+      async attachSession(sessionId) {
+        registryCalls.push(['attachSession', record.id, sessionId])
+        const snapshot = snapshots.get(sessionId)
+        if (snapshot === undefined) throw new Error(`unknown session '${sessionId}'`)
+        const cwd = snapshot.header?.cwd
+        if (typeof cwd !== 'string') throw new Error(`session '${sessionId}' carries no cwd`)
+        if (path.resolve(cwd) !== path.resolve(entity.path)) {
+          throw new Error(`session '${sessionId}' cwd resolves to '${cwd}'`)
+        }
+        const locationPath = snapshot.location?.path
+        if (typeof locationPath === 'string') {
+          try {
+            await fsp.access(locationPath)
+          } catch {
+            throw new Error(`session '${sessionId}' log is not stored right now`)
+          }
+        }
+        if (!entity.sessionIds.includes(sessionId)) entity.sessionIds.unshift(sessionId)
+      },
+      async insertSessionBefore(sessionId, beforeSessionId) {
+        registryCalls.push(['insertSessionBefore', record.id, sessionId, beforeSessionId ?? null])
+        if (!entity.sessionIds.includes(sessionId)) throw new Error(`session '${sessionId}' is not accounted`)
+        if (beforeSessionId !== undefined && !entity.sessionIds.includes(beforeSessionId)) {
+          throw new Error(`anchor session '${beforeSessionId}' is not accounted`)
+        }
+        if (beforeSessionId === sessionId) return
+        const without = entity.sessionIds.filter((id) => id !== sessionId)
+        const at = beforeSessionId === undefined ? without.length : without.indexOf(beforeSessionId)
+        without.splice(at, 0, sessionId)
+        entity.sessionIds.splice(0, entity.sessionIds.length, ...without)
+      },
+    }
+    return entity
+  }
+
+  for (const workspace of workspaceSpecs) entities.set(workspace.id, makeWorkspaceEntity(workspace))
+
   /** @type {Map<string, object>} */
   const liveStore = new Map()
   for (const id of spec.live ?? []) liveStore.set(id, { id })
@@ -225,6 +291,13 @@ async function makeWorld(spec = {}) {
 
   /** @type {unknown[][]} */
   const registryCalls = []
+  /** Rebuild the registry order while keeping the same Map instance (tests hold a reference). */
+  const rebuildEntityOrder = (order) => {
+    const rows = order.map((id) => [id, entities.get(id)])
+    entities.clear()
+    for (const [id, entity] of rows) entities.set(id, entity)
+  }
+  let restoredWorkspaceSeq = 0
   const registry = {
     list: () => [...entities.values()],
     get: (id) => entities.get(id),
@@ -235,12 +308,32 @@ async function makeWorld(spec = {}) {
     create: async (workspacePath, title) => {
       registryCalls.push(['create', workspacePath, title ?? null])
       for (const entity of entities.values()) {
-        if (entity.path === workspacePath) return entity
+        if (path.resolve(entity.path) === path.resolve(workspacePath)) return entity
       }
-      const id = `restored-ws-${entities.size + 1}`
-      const entity = { id, title: title ?? path.basename(workspacePath), path: workspacePath }
+      restoredWorkspaceSeq += 1
+      const id = `restored-ws-${restoredWorkspaceSeq}`
+      const entity = makeWorkspaceEntity({
+        id,
+        title: title ?? path.basename(workspacePath),
+        path: workspacePath,
+        sessionIds: [],
+      })
+      // The live registry prepends a newly created workspace to the durable order.
+      const existingOrder = [...entities.keys()]
       entities.set(id, entity)
+      rebuildEntityOrder([id, ...existingOrder])
       return entity
+    },
+    insertBefore: async (id, beforeId) => {
+      registryCalls.push(['insertBefore', id, beforeId ?? null])
+      if (!entities.has(id)) throw new Error(`unknown workspace '${id}'`)
+      if (beforeId !== undefined && !entities.has(beforeId)) throw new Error(`unknown workspace '${beforeId}'`)
+      if (beforeId === id) return [...entities.keys()]
+      const order = [...entities.keys()].filter((candidate) => candidate !== id)
+      const at = beforeId === undefined ? order.length : order.indexOf(beforeId)
+      order.splice(at, 0, id)
+      rebuildEntityOrder(order)
+      return order
     },
     unpinSession: async (id) => {
       registryCalls.push(['unpin', id])
@@ -1721,7 +1814,7 @@ describe('execute: trash mode', () => {
     assert.equal(workspaceEntry.meta.title, 'proj')
     assert.equal(workspaceEntry.meta.originalPath, ws)
     assert.equal(workspaceEntry.meta.workspaceId, 'ws1')
-    assert.deepEqual(workspaceEntry.meta.workspaceState, { title: 'proj' })
+    assert.deepEqual(workspaceEntry.meta.workspaceState, { title: 'proj', sessionIds: ['sIn'] })
     assert.equal(workspaceEntry.meta.bytes, 11)
     assert.equal(workspaceEntry.meta.files, 2)
     assert.equal(workspaceEntry.meta.dirs, 1)
@@ -2264,7 +2357,19 @@ describe('trash routes', () => {
     const response = await engine.trashList()
     assert.equal(response.ok, true)
     assertPureJson(response)
-    assert.deepEqual(Object.keys(response).sort(), ['entries', 'ok', 'totals'])
+    assert.deepEqual(Object.keys(response).sort(), [
+      'entries',
+      'limit',
+      'nextOffset',
+      'offset',
+      'ok',
+      'query',
+      'returned',
+      'sort',
+      'total',
+      'totals',
+      'truncated',
+    ])
     assert.deepEqual(Object.keys(response.totals).sort(), ['bytes', 'entries'])
     assert.equal(response.entries.length, 1)
     const [entry] = response.entries
@@ -2369,6 +2474,10 @@ describe('trash routes', () => {
       restoredTo: entry.originalPath,
       reRegistered: true,
       stateRestored: null,
+      orderRestored: null,
+      membersRestored: null,
+      workspaceAttached: null,
+      memberOrderRestored: null,
       warnings: [],
     })
     assert.deepEqual(world.registryCalls.filter((call) => call[0] === 'create'), [['create', entry.originalPath, 'ws1']])
@@ -2539,7 +2648,7 @@ describe('trash routes', () => {
     assertFail(await engine.trashRestore({ entryId: 'junk-entry' }), 'RESTORE_FAILED')
   })
 
-  test('purging requires an explicit entryIds list or { all: true }, never a bare body', async () => {
+  test('purging requires explicit entryIds or a reviewed purge plan, never a bare body', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }, { id: 'ws2', files: { 'b.txt': 'world' } }] })
     const engine = world.engine()
     const plan1 = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
@@ -2552,30 +2661,65 @@ describe('trash routes', () => {
     // "no entryIds" used to mean "empty the whole trash"; it is now a BAD_REQUEST.
     assertFail(await engine.trashPurge({}), 'BAD_REQUEST')
     assert.equal((await engine.trashList()).entries.length, 2, 'an implicit purge must not remove anything')
+    // The old bare `{ all: true }` is refused too: emptying the trash needs a preview token.
+    assertFail(await engine.trashPurge({ all: true }), 'BAD_REQUEST')
+    assert.equal((await engine.trashList()).entries.length, 2, 'a bare all must not remove anything')
     const partial = await engine.trashPurge({ entryIds: [first.id] })
-    assert.deepEqual(partial, { ok: true, purged: 1, bytes: first.bytes })
+    assert.equal(partial.ok, true)
+    assert.equal(partial.purged, 1)
+    assert.equal(partial.bytes, first.bytes)
+    assert.deepEqual(partial.results, [{ id: first.id, status: 'purged', bytes: first.bytes }])
+    assert.equal(partial.failed, 0)
+    assert.equal(partial.missing, 0)
     assert.deepEqual((await engine.trashList()).entries.map((entry) => entry.id), [second.id])
-    const rest = await engine.trashPurge({ all: true })
-    assert.deepEqual(rest, { ok: true, purged: 1, bytes: second.bytes })
+    const rest = await purgeAll(engine)
+    assert.equal(rest.purged, 1)
+    assert.equal(rest.bytes, second.bytes)
+    assert.equal(typeof rest.purgePlanId, 'string')
+    assert.deepEqual(rest.results, [{ id: second.id, status: 'purged', bytes: second.bytes }])
     assert.deepEqual((await engine.trashList()).entries, [])
     assert.deepEqual(await trashEntries(world), [])
   })
 
-  test('purge skips unknown ids and treats an empty list as "purge nothing"', async () => {
+  test('purge reports unknown ids as missing and treats an empty list as "purge nothing"', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }] })
     const engine = world.engine()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
     assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
-    assert.deepEqual(await engine.trashPurge({ entryIds: ['nope'] }), { ok: true, purged: 0, bytes: 0 })
+    const missing = await engine.trashPurge({ entryIds: ['nope'] })
+    assert.equal(missing.ok, true)
+    assert.equal(missing.purged, 0)
+    assert.equal(missing.bytes, 0)
+    assert.equal(missing.missing, 1)
+    assert.equal(missing.results[0].status, 'missing')
+    assert.equal(missing.results[0].code, 'TRASH_ENTRY_UNKNOWN')
     assert.equal((await engine.trashList()).entries.length, 1)
-    assert.deepEqual(await engine.trashPurge({ entryIds: [] }), { ok: true, purged: 0, bytes: 0 })
+    const empty = await engine.trashPurge({ entryIds: [] })
+    assert.equal(empty.ok, true)
+    assert.equal(empty.purged, 0)
+    assert.deepEqual(empty.results, [])
     assert.equal((await engine.trashList()).entries.length, 1)
   })
 
   test('rejects malformed purge requests', async () => {
     const world = await makeWorld({})
     const engine = world.engine()
-    for (const body of [null, 'x', {}, { all: 'yes' }, { entryIds: 'a' }, { entryIds: [1] }]) {
+    for (const body of [
+      null,
+      'x',
+      {},
+      { all: 'yes' },
+      { entryIds: 'a' },
+      { entryIds: [1] },
+      { all: true, preview: 'yes' },
+      { all: true, preview: true, entryIds: [] },
+      { all: true, preview: true, purgePlanId: 'x' },
+      { all: true, purgePlanId: '' },
+      { all: true, purgePlanId: 42 },
+      { all: false, preview: true },
+      { all: true, entryIds: [] },
+      { all: true, purgePlanId: 'x', extra: true },
+    ]) {
       assertFail(await engine.trashPurge(body), 'BAD_REQUEST')
     }
   })
@@ -2583,9 +2727,458 @@ describe('trash routes', () => {
   test('an absent trash root lists no entries and refuses an implicit purge', async () => {
     const world = await makeWorld({})
     const engine = world.engine()
-    assert.deepEqual(await engine.trashList(), { ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
-    assert.deepEqual(await engine.trashPurge({ all: true }), { ok: true, purged: 0, bytes: 0 })
+    const listed = await engine.trashList()
+    assert.equal(listed.ok, true)
+    assert.deepEqual(listed.entries, [])
+    assert.deepEqual(listed.totals, { entries: 0, bytes: 0 })
+    assert.equal(listed.total, 0)
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.ok, true)
+    assert.equal(preview.entries, 0)
+    assert.equal(preview.bytes, 0)
+    assert.equal(typeof preview.purgePlanId, 'string')
+    assert.ok(preview.expiresAt > world.clock.now())
+    const purged = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(purged.ok, true)
+    assert.equal(purged.purged, 0)
+    assert.equal(purged.bytes, 0)
     assertFail(await engine.trashPurge({}), 'BAD_REQUEST')
+  })
+})
+
+// #endregion
+
+// #region trash reliability (0.6.5 item 2) ----------------------------------------------------
+
+describe('trash list query and pagination', () => {
+  test('sorts, filters and pages with exact totals', async () => {
+    const world = await makeWorld({})
+    await writeTrashEntry(world, 'entry-a', { bytes: 10, movedAt: 1000 })
+    await writeTrashEntry(world, 'entry-b', { bytes: 20, movedAt: 2000 })
+    await writeTrashEntry(world, 'entry-c', { bytes: 30, movedAt: 3000 })
+    const engine = world.engine()
+
+    const defaults = await engine.trashList()
+    assert.deepEqual(defaults.entries.map((entry) => entry.id), ['entry-c', 'entry-b', 'entry-a'])
+    assert.deepEqual(defaults.totals, { entries: 3, bytes: 60 })
+    assert.equal(defaults.total, 3)
+    assert.equal(defaults.offset, 0)
+    assert.equal(defaults.limit, 2000)
+    assert.equal(defaults.returned, 3)
+    assert.equal(defaults.truncated, false)
+    assert.equal(defaults.nextOffset, null)
+    assert.equal(defaults.sort, 'newest')
+    assert.equal(defaults.query, '')
+
+    const oldestPage = await engine.trashList({ sort: 'oldest', offset: 1, limit: 1 })
+    assert.deepEqual(oldestPage.entries.map((entry) => entry.id), ['entry-b'])
+    assert.deepEqual(oldestPage.totals, { entries: 3, bytes: 60 })
+    assert.equal(oldestPage.returned, 1)
+    assert.equal(oldestPage.truncated, true)
+    assert.equal(oldestPage.nextOffset, 2)
+
+    const largest = await engine.trashList({ sort: 'largest', limit: 2 })
+    assert.deepEqual(largest.entries.map((entry) => entry.id), ['entry-c', 'entry-b'])
+    assert.deepEqual(largest.totals, { entries: 3, bytes: 60 })
+    assert.equal(largest.truncated, true)
+
+    const byTitle = await engine.trashList({ sort: 'title', limit: 2 })
+    assert.deepEqual(byTitle.entries.map((entry) => entry.id), ['entry-a', 'entry-b'])
+
+    const filtered = await engine.trashList({ query: 'ENTRY-B' })
+    assert.deepEqual(filtered.entries.map((entry) => entry.id), ['entry-b'])
+    assert.deepEqual(filtered.totals, { entries: 1, bytes: 20 })
+    assert.equal(filtered.total, 1)
+    assert.equal(filtered.truncated, false)
+    assert.equal(filtered.query, 'ENTRY-B')
+
+    const beyond = await engine.trashList({ offset: 10, limit: 5 })
+    assert.deepEqual(beyond.entries, [])
+    assert.equal(beyond.total, 3)
+    assert.equal(beyond.truncated, false)
+    assert.equal(beyond.nextOffset, null)
+  })
+
+  test('rejects malformed list queries', async () => {
+    const world = await makeWorld({})
+    const engine = world.engine()
+    for (const body of [
+      'x',
+      { offset: -1 },
+      { offset: 1.5 },
+      { limit: 0 },
+      { limit: 2001 },
+      { sort: 'biggest' },
+      { query: 42 },
+      { query: 'x'.repeat(201) },
+      { unknown: true },
+    ]) {
+      assertFail(await engine.trashList(body), 'BAD_REQUEST', JSON.stringify(body))
+    }
+  })
+
+  test('inventory keeps its bounded cap while trash.list pages past it with exact totals', async () => {
+    const world = await makeWorld({})
+    for (let index = 0; index < 2001; index += 1) {
+      const entryDir = path.join(world.trashRoot, `cap-${String(index).padStart(4, '0')}`)
+      await fsp.mkdir(entryDir, { recursive: true })
+      await fsp.writeFile(path.join(entryDir, '.dsh-cleanup-entry'), '{}\n')
+    }
+    const engine = world.engine()
+    const inventory = await engine.inventory()
+    assert.equal(inventory.trash.entries, 2000, 'the overview stays bounded')
+    assert.equal(inventory.trash.truncated, true, 'the overview says its counts are lower bounds')
+
+    const first = await engine.trashList()
+    assert.equal(first.total, 2001, 'the trash list totals the whole trash, not just the page')
+    assert.equal(first.returned, 2000)
+    assert.equal(first.truncated, true)
+    assert.equal(first.nextOffset, 2000)
+    const rest = await engine.trashList({ offset: 2000 })
+    assert.equal(rest.returned, 1)
+    assert.equal(rest.total, 2001)
+    assert.equal(rest.truncated, false)
+    assert.equal(rest.nextOffset, null)
+  })
+})
+
+describe('trash current-root validation', () => {
+  test('a not-yet-created legitimate trash root is an empty trash, not an error', async () => {
+    const world = await makeWorld({})
+    const engine = world.engine()
+    const listed = await engine.trashList()
+    assert.equal(listed.ok, true)
+    assert.deepEqual(listed.entries, [])
+    assert.equal(listed.total, 0)
+    assert.equal((await engine.inventory()).trash.entries, 0)
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.ok, true)
+    assert.equal(preview.entries, 0)
+  })
+
+  test('list, inventory, restore, purge and open all validate the current root', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const trashRoot = path.join(world.dirOf('ws1'), '.trash')
+    const engine = world.engine({
+      config: { trashRoot },
+      platform: 'darwin',
+      openDirectory: async () => {},
+    })
+    assertFail(await engine.trashList(), 'TRASH_UNAVAILABLE')
+    assertFail(await engine.trashRestore({ entryId: 'nope' }), 'TRASH_UNAVAILABLE')
+    assertFail(await engine.trashPurge({ entryIds: [] }), 'TRASH_UNAVAILABLE')
+    assertFail(await engine.trashPurge({ all: true, preview: true }), 'TRASH_UNAVAILABLE')
+    assertFail(await engine.open({ kind: 'trash', id: 'nope' }), 'TRASH_UNAVAILABLE')
+    const inventory = await engine.inventory()
+    assert.equal(inventory.ok, true)
+    assert.equal(inventory.trash.entries, 0)
+    assert.equal(inventory.trash.unavailable, true)
+    assert.equal(inventory.trash.code, 'TRASH_UNAVAILABLE')
+  })
+})
+
+describe('trash purge review protocol', () => {
+  test('preview freezes the set and execution does not grow it', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws1', files: { 'a.txt': 'a' } },
+        { id: 'ws2', files: { 'b.txt': 'b' } },
+        { id: 'ws3', files: { 'c.txt': 'c' } },
+      ],
+    })
+    const engine = world.engine()
+    for (const id of ['ws1', 'ws2']) {
+      const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id }], mode: 'trash', includeSessions: false }))
+      assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    }
+    assertFail(await engine.trashPurge({ all: true }), 'BAD_REQUEST')
+    assert.equal((await engine.trashList()).entries.length, 2)
+
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.ok, true)
+    assert.equal(typeof preview.purgePlanId, 'string')
+    assert.equal(preview.entries, 2)
+    assert.equal(preview.bytes, 2)
+    assert.ok(preview.expiresAt > world.clock.now())
+    assert.equal((await engine.trashList()).entries.length, 2, 'a preview deletes nothing')
+
+    const latePlan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws3' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: latePlan.planId })).ok, true)
+    assert.equal((await engine.trashList()).entries.length, 3)
+
+    const executed = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(executed.ok, true)
+    assert.equal(executed.purged, 2)
+    assert.equal(executed.bytes, 2)
+    assert.equal(executed.failed, 0)
+    assert.equal(executed.missing, 0)
+    assert.equal(executed.retryable, false)
+    assert.equal(executed.purgePlanId, preview.purgePlanId)
+    const remaining = (await engine.trashList()).entries
+    assert.deepEqual(remaining.map((entry) => entry.title), ['ws3'], 'an entry created after the preview was not authorized')
+    assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'PLAN_UNKNOWN', 'the completed plan is single-use')
+  })
+
+  test('expired purge plans are refused without deleting anything', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'a' } }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    world.clock.advance(300_001)
+    assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'PLAN_EXPIRED')
+    assert.equal((await engine.trashList()).entries.length, 1, 'an expired plan deletes nothing')
+  })
+
+  test('a replaced trash root invalidates the plan and never deletes from the new root', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws1', files: { 'a.txt': 'a' } },
+        { id: 'ws2', files: { 'b.txt': 'b' } },
+      ],
+    })
+    const engine = world.engine()
+    const first = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: first.planId })).ok, true)
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.entries, 1)
+
+    // Replace the trash directory with a different object at the same path.
+    await fsp.rm(world.trashRoot, { recursive: true, force: true })
+    const second = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws2' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: second.planId })).ok, true)
+    assert.equal((await engine.trashList()).entries.length, 1)
+
+    assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'STATE_CHANGED')
+    assert.equal((await engine.trashList()).entries.length, 1, 'the new root entry survives')
+    assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'PLAN_UNKNOWN', 'a root-bound plan is discarded')
+  })
+
+  test('an interrupted payload removal stays visible as unrestorable and retries on the same plan', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }] })
+    let failTombstone = true
+    const engine = world.engine({
+      fsOps: {
+        unlink: async (target, ...rest) => {
+          if (failTombstone && String(target).includes(`${path.sep}payload.purging${path.sep}`)) {
+            failTombstone = false
+            throw Object.assign(new Error('EIO: injected unlink failure'), { code: 'EIO' })
+          }
+          return nodeFs.unlink(target, ...rest)
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const [entry] = (await engine.trashList()).entries
+    const entryDir = path.join(world.trashRoot, entry.id)
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    assert.equal(preview.entries, 1)
+
+    const failed = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(failed.ok, true)
+    assert.equal(failed.purged, 0)
+    assert.equal(failed.failed, 1)
+    assert.equal(failed.retryable, true)
+    assert.equal(failed.results[0].status, 'failed')
+    assert.equal(failed.results[0].code, 'IO_ERROR')
+    const failedAudit = (await readAudit(world)).filter((record) => record.action === 'purge').pop()
+    assert.equal(failedAudit.status, 'failed')
+    assert.equal(failedAudit.code, 'IO_ERROR')
+    assert.equal(failedAudit.failed, 1)
+    assert.equal(failedAudit.skipped, 0)
+    await assertGone(path.join(entryDir, 'payload'))
+    await assertExists(path.join(entryDir, 'payload.purging'))
+    await assertExists(path.join(entryDir, 'meta.json'))
+    await assertExists(path.join(entryDir, '.dsh-cleanup-entry'))
+
+    const [partial] = (await engine.trashList()).entries
+    assert.equal(partial.id, entry.id)
+    assert.equal(partial.restorable, false)
+    assert.equal(partial.restorableCode, 'RESTORE_PAYLOAD_MISSING')
+    assert.equal(partial.partialPurge, true)
+    assertFail(await engine.trashRestore({ entryId: entry.id }), 'RESTORE_FAILED')
+
+    const retried = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(retried.ok, true)
+    assert.equal(retried.purged, 1)
+    assert.equal(retried.failed, 0)
+    assert.equal(retried.retryable, false)
+    assert.deepEqual(await engine.trashList(), {
+      ok: true,
+      entries: [],
+      totals: { entries: 0, bytes: 0 },
+      total: 0,
+      offset: 0,
+      limit: 2000,
+      returned: 0,
+      truncated: false,
+      nextOffset: null,
+      sort: 'newest',
+      query: '',
+    })
+    assertFail(await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId }), 'PLAN_UNKNOWN')
+    await assertGone(entryDir)
+  })
+
+  test('explicit entryIds return a per-entry outcome in request order', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws1', files: { 'a.txt': 'a' } },
+        { id: 'ws2', files: { 'b.txt': 'b' } },
+      ],
+    })
+    const engine = world.engine()
+    for (const id of ['ws1', 'ws2']) {
+      const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id }], mode: 'trash', includeSessions: false }))
+      assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    }
+    const [first, second] = (await engine.trashList()).entries
+    const response = await engine.trashPurge({ entryIds: [first.id, 'nope', second.id] })
+    assert.equal(response.ok, true)
+    assert.equal(response.purged, 2)
+    assert.equal(response.bytes, first.bytes + second.bytes)
+    assert.equal(response.failed, 0)
+    assert.equal(response.missing, 1)
+    assert.deepEqual(response.results.map((result) => result.status), ['purged', 'missing', 'purged'])
+    assert.deepEqual(response.results.map((result) => result.id), [first.id, 'nope', second.id])
+    assert.deepEqual((await engine.trashList()).entries, [])
+  })
+})
+
+describe('trash restore: workspace order and members', () => {
+  test('restores the workspace order and attaches members restored afterwards', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws-a', files: { 'a.txt': 'a' } },
+        { id: 'ws-b', files: { 'b.txt': 'b' }, sessionIds: ['s1', 's2'] },
+        { id: 'ws-c', files: { 'c.txt': 'c' } },
+      ],
+      sessions: [
+        { id: 's1', content: 's1\n', createdAt: 1000 },
+        { id: 's2', content: 's2\n', createdAt: 1001 },
+      ],
+    })
+    for (const id of ['s1', 's2']) world.snapshot(id).header.cwd = world.dirOf('ws-b')
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws-b' }], mode: 'trash', includeSessions: true }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+
+    const entries = await trashEntries(world)
+    const workspaceEntry = entries.find((entry) => entry.meta?.kind === 'workspace-dir')
+    assert.ok(workspaceEntry)
+    assert.deepEqual(workspaceEntry.meta.workspaceState, {
+      title: 'ws-b',
+      sessionIds: ['s1', 's2'],
+      workspaceOrder: ['ws-a', 'ws-b', 'ws-c'],
+    })
+    const sessionEntries = entries.filter((entry) => entry.meta?.kind === 'session')
+    assert.equal(sessionEntries.length, 2)
+    assert.deepEqual(sessionEntries.map((entry) => entry.meta.workspaceMemberState?.workspacePath), [world.dirOf('ws-b'), world.dirOf('ws-b')])
+
+    const restoredWorkspace = await engine.trashRestore({ entryId: workspaceEntry.entryId })
+    assert.equal(restoredWorkspace.ok, true)
+    assert.equal(restoredWorkspace.reRegistered, true)
+    assert.equal(restoredWorkspace.orderRestored, true)
+    assert.deepEqual(restoredWorkspace.membersRestored, { total: 2, attached: 0, missing: 2, failed: 0 })
+    assert.deepEqual([...world.entities.keys()], ['ws-a', 'restored-ws-1', 'ws-c'])
+
+    for (const entry of sessionEntries) {
+      const response = await engine.trashRestore({ entryId: entry.entryId })
+      assert.equal(response.ok, true)
+      assert.equal(response.workspaceAttached, true)
+    }
+    assert.deepEqual(world.entities.get('restored-ws-1').sessionIds, ['s1', 's2'])
+  })
+
+  test('a restored workspace attaches its already-restored members in the recorded order', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws-a' },
+        { id: 'ws-b', sessionIds: ['s2', 's1'] },
+      ],
+      sessions: [
+        { id: 's1', content: 's1\n', createdAt: 1000 },
+        { id: 's2', content: 's2\n', createdAt: 1001 },
+      ],
+    })
+    for (const id of ['s1', 's2']) world.snapshot(id).header.cwd = world.dirOf('ws-b')
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws-b' }], mode: 'trash', includeSessions: true }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const entries = await trashEntries(world)
+    const workspaceEntry = entries.find((entry) => entry.meta?.kind === 'workspace-dir')
+    const sessionEntries = entries.filter((entry) => entry.meta?.kind === 'session')
+    for (const entry of sessionEntries) {
+      const response = await engine.trashRestore({ entryId: entry.entryId })
+      assert.equal(response.ok, true)
+      assert.equal(response.workspaceAttached, null, 'the workspace registration is still absent')
+    }
+    const restored = await engine.trashRestore({ entryId: workspaceEntry.entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(restored.orderRestored, true)
+    assert.deepEqual(restored.membersRestored, { total: 2, attached: 2, missing: 0, failed: 0 })
+    assert.deepEqual(world.entities.get('restored-ws-1').sessionIds, ['s2', 's1'])
+  })
+
+  test('an unavailable workspace ordering API restores the files and reports a structured warning', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws-a', files: { 'a.txt': 'a' } },
+        { id: 'ws-b', files: { 'b.txt': 'b' } },
+      ],
+    })
+    const legacyRegistry = {
+      list: world.registry.list,
+      get: world.registry.get,
+      delete: world.registry.delete,
+      create: world.registry.create,
+      unpinSession: world.registry.unpinSession,
+      unarchiveSession: world.registry.unarchiveSession,
+      archivedSessionIds: [],
+      pinnedSessionIds: [],
+    }
+    const engine = world.engine({ workspaceRegistry: legacyRegistry })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws-b' }], mode: 'trash', includeSessions: false }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const [entry] = (await engine.trashList()).entries
+    const response = await engine.trashRestore({ entryId: entry.id })
+    assert.equal(response.ok, true)
+    assert.equal(response.reRegistered, true)
+    assert.equal(response.orderRestored, false)
+    assert.equal(response.warnings.length, 1)
+    assert.equal(response.warnings[0].code, 'RESTORE_ORDER_UNSUPPORTED')
+    await assertExists(path.join(world.dirOf('ws-b'), 'b.txt'))
+  })
+
+  test('a v2 title-only workspace entry restores without claiming member or order state', async () => {
+    const world = await makeWorld({})
+    const entryId = 'legacy-v2-workspace'
+    const entryDir = path.join(world.trashRoot, entryId)
+    const originalPath = path.join(world.root, 'workspaces', 'legacy-v2')
+    await fsp.mkdir(path.join(entryDir, 'payload'), { recursive: true })
+    await fsp.writeFile(path.join(entryDir, 'payload', 'file.txt'), 'legacy\n')
+    await fsp.writeFile(path.join(entryDir, '.dsh-cleanup-entry'), `${JSON.stringify({ plugin: 'dsh-cleanup', version: 2 })}\n`)
+    await fsp.writeFile(path.join(entryDir, 'meta.json'), `${JSON.stringify({
+      version: 2,
+      kind: 'workspace-dir',
+      title: 'legacy-v2',
+      originalPath,
+      movedAt: 1000,
+      bytes: 7,
+      files: 1,
+      dirs: 0,
+      workspaceId: 'ws-legacy',
+      workspaceState: { title: 'legacy-v2' },
+    })}\n`)
+    await fsp.mkdir(path.dirname(originalPath), { recursive: true })
+    const engine = world.engine()
+    const response = await engine.trashRestore({ entryId })
+    assert.equal(response.ok, true)
+    assert.equal(response.reRegistered, true)
+    assert.equal(response.orderRestored, null)
+    assert.equal(response.membersRestored, null)
+    assert.deepEqual(response.warnings, [])
   })
 })
 
@@ -4088,7 +4681,7 @@ describe('audit log (SPEC §5.9)', () => {
     assert.equal((await engine.execute({ planId: planWs.planId })).ok, true)
     const planS = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
     assert.equal((await engine.execute({ planId: planS.planId })).ok, true)
-    const purged = await engine.trashPurge({ all: true })
+    const purged = await purgeAll(engine)
     assert.equal(purged.ok, true)
     const records = await readAudit(world)
     const purge = records.find((record) => record.action === 'purge')
@@ -5711,7 +6304,9 @@ describe('release hardening: trash entry ownership (SPEC §5.7)', () => {
     assert.deepEqual((await engine.trashList()).entries, [])
     assert.equal((await engine.inventory()).trash.entries, 0)
     assertFail(await engine.trashRestore({ entryId: 'foreign' }), 'TRASH_ENTRY_UNKNOWN')
-    assert.deepEqual(await engine.trashPurge({ all: true }), { ok: true, purged: 0, bytes: 0 })
+    const purged = await purgeAll(engine)
+    assert.equal(purged.purged, 0)
+    assert.equal(purged.bytes, 0)
     assert.equal(await fsp.readFile(path.join(world.trashRoot, 'foreign', 'keep.txt'), 'utf8'), 'keep me')
   })
 
@@ -5724,7 +6319,9 @@ describe('release hardening: trash entry ownership (SPEC §5.7)', () => {
     const markerStat = await fsp.stat(path.join(entry.entryDir, '.dsh-cleanup-entry'))
     assert.equal(markerStat.mode & 0o777, 0o600, 'the ownership marker is owner-only')
     assert.equal((await engine.trashList()).entries.length, 1)
-    assert.deepEqual(await engine.trashPurge({ all: true }), { ok: true, purged: 1, bytes: 5 })
+    const purged = await purgeAll(engine)
+    assert.equal(purged.purged, 1)
+    assert.equal(purged.bytes, 5)
     await assertGone(entry.entryDir)
   })
 
@@ -5737,7 +6334,9 @@ describe('release hardening: trash entry ownership (SPEC §5.7)', () => {
     const engine = world.engine()
     const entries = (await engine.trashList()).entries
     assert.deepEqual(entries.map((entry) => entry.id), ['legacy-entry'])
-    assert.deepEqual(await engine.trashPurge({ all: true }), { ok: true, purged: 1, bytes: 5 })
+    const purged = await purgeAll(engine)
+    assert.equal(purged.purged, 1)
+    assert.equal(purged.bytes, 5)
   })
 
   test('purge-all removes owned entries but leaves a foreign directory alone', async () => {
@@ -5747,7 +6346,9 @@ describe('release hardening: trash entry ownership (SPEC §5.7)', () => {
     const engine = world.engine()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
     assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
-    assert.deepEqual(await engine.trashPurge({ all: true }), { ok: true, purged: 1, bytes: 5 })
+    const purged = await purgeAll(engine)
+    assert.equal(purged.purged, 1)
+    assert.equal(purged.bytes, 5)
     await assertExists(path.join(world.trashRoot, 'not-ours', 'keep.txt'), 'the foreign directory is untouched')
     assert.deepEqual((await engine.trashList()).entries, [])
   })
@@ -5999,12 +6600,20 @@ describe('release hardening: trash operations are serialized with deletions', ()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
     const execution = engine.execute({ planId: plan.planId })
     await renameStarted
-    const purge = engine.trashPurge({ all: true })
+    // The read-only preview is serialized with the in-flight deletion, so it reviews the entry that
+    // deletion is about to move rather than the empty trash it sees mid-move.
+    const previewing = engine.trashPurge({ all: true, preview: true })
     releaseRename()
-    const [executed, purged] = await Promise.all([execution, purge])
+    const [executed, preview] = await Promise.all([execution, previewing])
     assert.equal(executed.ok, true)
     assert.equal(executed.result.items[0].status, 'trashed')
-    assert.deepEqual(purged, { ok: true, purged: 1, bytes: 1 })
+    assert.equal(preview.ok, true)
+    assert.equal(preview.entries, 1)
+    assert.equal(preview.bytes, 1)
+    const purged = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(purged.ok, true)
+    assert.equal(purged.purged, 1)
+    assert.equal(purged.bytes, 1)
     assert.deepEqual(await fsp.readdir(world.trashRoot).catch(() => []), [], 'no orphan payload remains')
     await assertGone(world.dirOf('ws1'))
   })
@@ -6659,7 +7268,7 @@ describe('cross-process mutation lock in the engine (0.6.5)', () => {
     assert.equal(executed.ok, false)
     assert.equal(executed.error.code, 'BUSY')
     assert.equal(executed.error.details.holderPid, process.ppid)
-    const purged = await engine.trashPurge({ all: true })
+    const purged = await engine.trashPurge({ all: true, preview: true })
     assert.equal(purged.error.code, 'BUSY')
     const restored = await engine.trashRestore({ entryId: 'x' })
     assert.equal(restored.error.code, 'BUSY')

@@ -34,7 +34,7 @@ const ROUTE_DEFINITIONS = Object.freeze([
   ['/api/cleanup.candidates', (engine, body, request) => engine.candidates(body, { signal: request?.signal })],
   ['/api/cleanup.plan', (engine, body, request) => engine.plan(body, { signal: request?.signal })],
   ['/api/cleanup.delete', (engine, body, request) => engine.execute(body, { signal: request?.signal })],
-  ['/api/cleanup.trash.list', (engine) => engine.trashList()],
+  ['/api/cleanup.trash.list', (engine, body) => engine.trashList(body)],
   ['/api/cleanup.trash.restore', (engine, body) => engine.trashRestore(body)],
   ['/api/cleanup.trash.purge', (engine, body) => engine.trashPurge(body)],
   // Reveal a Host-resolved directory in the platform file manager (SPEC §4.11); never a caller path.

@@ -162,6 +162,9 @@ async function main() {
       ...matches(engineSource, /\bwarning\(\s*'([A-Z][A-Z0-9_]{2,})'/g),
       // Codes carried by object literals (e.g. git findings, settings warnings, run-plan fallbacks).
       ...matches(engineSource, /\bcode: '([A-Z][A-Z0-9_]{2,})'/g),
+      // Trash-restore warnings are appended through a bounded helper; the code is still the second
+      // argument at every call site.
+      ...matches(engineSource, /\bpushRestoreWarning\(\s*warnings,\s*'([A-Z][A-Z0-9_]{2,})'/g),
     ]),
   }
   const specCodes = unique([
