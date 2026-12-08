@@ -1,9 +1,10 @@
 import { test, describe } from 'node:test'
+import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { acquireMutationLock, mutationLockPath, mutationRecoveryGuardPath } from '../lib/lock.js'
+import { acquireMutationLock, mutationLockPath, mutationRecoveryGuardPath, processStartIdentity } from '../lib/lock.js'
 
 async function tempDir() {
   return fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-lock-'))
@@ -146,4 +147,93 @@ describe('cross-process mutation lock (0.6.5, backlog 2.7)', () => {
       },
     )
   })
+
+  test('the start identity of one process is stable across calls', async (t) => {
+    const first = await processStartIdentity(process.pid)
+    if (first === null) return t.skip('this platform cannot report a process start identity')
+    assert.equal(await processStartIdentity(process.pid), first, 'the same process reports one identity')
+    assert.equal(await processStartIdentity(process.pid), first, 'and keeps reporting it')
+  })
+
+  test('a claim records the start identity of its owner', async () => {
+    const own = await processStartIdentity(process.pid)
+    const lockPath = mutationLockPath(await tempDir())
+    const lock = await acquireMutationLock(lockPath)
+    assert.equal(lock.ok, true)
+    const body = JSON.parse(await fsp.readFile(lockPath, 'utf8'))
+    if (own === null) {
+      assert.equal(body.startedAt, undefined, 'a platform without a start identity records none')
+    } else {
+      assert.equal(body.startedAt, own, 'the claim carries the owner identity')
+    }
+    await lock.release()
+  })
+
+  test('a claim whose pid was reused by an unrelated process is recoverable', async (t) => {
+    const own = await processStartIdentity(process.pid)
+    if (own === null) return t.skip('this platform cannot report a process start identity')
+    const lockPath = mutationLockPath(await tempDir())
+    // The recorded owner crashed and its pid now belongs to a different process, so the identity
+    // written at claim time no longer matches the live one. That is proof of reuse, not of a
+    // paused owner, so the claim may be recovered.
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.pid, at: Date.now(), token: 'crashed-owner', startedAt: `${own}-reused` }))
+    const lock = await acquireMutationLock(lockPath)
+    assert.equal(lock.ok, true, 'a reused pid is not the recorded owner')
+    await lock.release()
+  })
+
+  test('a claim whose pid and start identity both match is never taken over', async (t) => {
+    const own = await processStartIdentity(process.pid)
+    if (own === null) return t.skip('this platform cannot report a process start identity')
+    const lockPath = mutationLockPath(await tempDir())
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.pid, at: 0, token: 'real-owner', startedAt: own }))
+    const result = await acquireMutationLock(lockPath, { now: () => 10_000_000, staleMs: 60_000 })
+    assert.equal(result.ok, false, 'the real owner keeps its lock even when the timestamp is ancient')
+    assert.equal(result.holder.pid, process.pid)
+  })
+
+  test('a legacy claim without a start identity keeps the live-owner rule', async () => {
+    const lockPath = mutationLockPath(await tempDir())
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: 0, token: 'legacy-owner' }))
+    const result = await acquireMutationLock(lockPath, { now: () => 10_000_000, staleMs: 60_000 })
+    assert.equal(result.ok, false, 'without a recorded identity a live pid is still never taken over')
+    assert.equal(result.holder.pid, process.ppid)
+  })
+
+
+  test('a second process is refused while the first still holds the lock', async () => {
+    // Same-process contention is covered above; this proves the exclusion across real processes,
+    // which is the whole point of the file lock.
+    const lockPath = mutationLockPath(await tempDir())
+    const moduleUrl = new URL('../lib/lock.js', import.meta.url).href
+    const script = [
+      `import { acquireMutationLock } from ${JSON.stringify(moduleUrl)}`,
+      'const [target, holdMs] = process.argv.slice(1)',
+      'const result = await acquireMutationLock(target)',
+      "if (!result.ok) { process.stdout.write('BUSY\\n'); process.exit(0) }",
+      "process.stdout.write('ACQUIRED\\n')",
+      'await new Promise((resolve) => setTimeout(resolve, Number(holdMs) || 0))',
+      'await result.release()',
+      "process.stdout.write('RELEASED\\n')",
+    ].join('\n')
+    const start = (holdMs) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script, lockPath, String(holdMs)])
+      const out = { text: '', done: new Promise((resolve) => child.on('close', resolve)) }
+      child.stdout.on('data', (chunk) => { out.text += String(chunk) })
+      return out
+    }
+    const holder = start(1500)
+    const deadline = Date.now() + 8000
+    while (!holder.text.includes('ACQUIRED')) {
+      if (Date.now() > deadline) throw new Error(`the first process never acquired the lock: ${holder.text}`)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    const second = start(0)
+    await second.done
+    assert.match(second.text, /BUSY/, `a second process must be refused, got: ${second.text}`)
+    await holder.done
+    assert.match(holder.text, /RELEASED/, 'the first process released the lock')
+    await assert.rejects(fsp.stat(lockPath), { code: 'ENOENT' }, 'no lock file is left behind')
+  })
+
 })
