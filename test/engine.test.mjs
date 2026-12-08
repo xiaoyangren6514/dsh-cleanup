@@ -8443,3 +8443,117 @@ describe('0.6.3 batch-2 leftovers (0.6.5)', () => {
     assert.equal('itemsTotal' in small, false, 'an uncapped list carries no marker')
   })
 })
+
+describe('deferred claim liveness and startup snapshots (0.6.5 integration)', () => {
+  beforeEach(resetDeferredMarker)
+  afterEach(resetDeferredMarker)
+
+  test('defer refuses to replace an old in-flight entry while the run claim pid is alive', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const claimedAt = world.clock.now() - DEFERRED_CLAIM_STALE_MS - 60_000
+    await writeQueueDocument(world, {
+      entries: [queueEntry({ id: 'active-entry', queuedAt: 900, inFlightAt: claimedAt, targets: [{ kind: 'session', id: 's1' }] })],
+    })
+    const runLockPath = `${world.deferredFile}.run.lock`
+    // The timestamp is old, but the PID is alive: a long start-up run still owns this entry.
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: process.pid, at: claimedAt }))
+    const engine = world.engine()
+    assertFail(await engine.defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }), 'DEFERRED_BUSY')
+    const document = await readQueueFile(world.deferredFile)
+    assert.equal(document.entries.length, 1)
+    assert.equal(document.entries[0].id, 'active-entry')
+    assert.equal(document.entries[0].inFlightAt, claimedAt)
+    await assertExists(runLockPath)
+  })
+
+  test('cancel refuses an old-claimed entry while the run lock pid is alive, and an ESRCH owner releases it', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const claimedAt = world.clock.now() - DEFERRED_CLAIM_STALE_MS - 60_000
+    await writeQueueDocument(world, {
+      entries: [queueEntry({ id: 'active-entry', queuedAt: 900, inFlightAt: claimedAt })],
+    })
+    const runLockPath = `${world.deferredFile}.run.lock`
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: process.pid, at: claimedAt }))
+    const engine = world.engine()
+    assertFail(await engine.deferredCancel({ all: true }), 'DEFERRED_BUSY')
+    assert.equal((await readQueueFile(world.deferredFile)).entries.length, 1)
+
+    // A definitively dead (ESRCH) run owner is not live: cancel proceeds.
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: 999999999, at: claimedAt }))
+    const cancelled = await engine.deferredCancel({ all: true })
+    assert.equal(cancelled.ok, true)
+    assert.equal(cancelled.cancelled, 1)
+    assert.deepEqual((await readQueueFile(world.deferredFile)).entries, [])
+  })
+
+  test('requeue refuses fresh and live-claimed active entries but replaces after an ESRCH owner', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const active = queueEntry({ id: 'active-entry', queuedAt: 900, inFlightAt: world.clock.now(), targets: [{ kind: 'session', id: 's1' }] })
+    const retainedEntry = queueEntry({ id: 'retained-entry', queuedAt: 800, targets: [{ kind: 'session', id: 's1' }] })
+    const retained = [{ at: 0, status: 'skipped', code: null, reason: '', entry: retainedEntry }]
+    await writeQueueDocument(world, { entries: [active], retained })
+    const engine = world.engine()
+    // Fresh in-flight claim: requeue must not clear it (issue 1).
+    assertFail(await engine.deferredRequeue({ all: true }), 'DEFERRED_BUSY')
+    assert.equal((await readQueueFile(world.deferredFile)).entries[0].inFlightAt, world.clock.now())
+
+    // Old timestamp + live run-lock pid: still busy (issue 2).
+    const oldClaim = world.clock.now() - DEFERRED_CLAIM_STALE_MS - 60_000
+    await writeQueueDocument(world, { entries: [{ ...active, inFlightAt: oldClaim }], retained })
+    const runLockPath = `${world.deferredFile}.run.lock`
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: process.pid, at: oldClaim }))
+    assertFail(await engine.deferredRequeue({ all: true }), 'DEFERRED_BUSY')
+
+    // Only a confirmed-dead run owner lets requeue replace; the original active id is preserved.
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: 999999999, at: oldClaim }))
+    const requeued = await engine.deferredRequeue({ all: true })
+    assert.equal(requeued.ok, true)
+    assert.equal(requeued.requeued, 1)
+    const document = await readQueueFile(world.deferredFile)
+    assert.equal(document.entries.length, 1)
+    assert.equal(document.entries[0].id, 'active-entry')
+    assert.equal(document.entries[0].inFlightAt, null)
+    assert.deepEqual(document.retained, [])
+  })
+
+  test('a same-id replacement queued during the startup run waits for the next start', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', createdAt: 1 }, { id: 's2', createdAt: 2 }] })
+    await writeQueueFile(world.deferredFile, [
+      queueEntry({ id: 'entry-a', queuedAt: 900, targets: [{ kind: 'session', id: 's1' }] }),
+      queueEntry({ id: 'entry-b', queuedAt: 901, targets: [{ kind: 'session', id: 's2' }] }),
+    ])
+    let replaced = false
+    const engine = world.engine({
+      fsOps: {
+        rename: async (from, to) => {
+          await nodeFs.rename(from, to)
+          if (!replaced && String(from) === world.dirOfSession('s1')) {
+            replaced = true
+            const document = await readQueueFile(world.deferredFile)
+            document.entries = document.entries.map((entry) => (
+              entry.id === 'entry-b'
+                ? { ...entry, queuedAt: 5000, targets: [{ kind: 'session', id: 's2' }] }
+                : entry
+            ))
+            await fsp.writeFile(world.deferredFile, `${JSON.stringify({ ...document, version: 2 }, null, 2)}\n`)
+          }
+        },
+      },
+    })
+    resetDeferredMarker()
+    const firstRun = await engine.runDeferred()
+    assert.equal(firstRun.ran, true)
+    assert.equal(firstRun.results.length, 1, 'the replaced entry was not claimed by this run')
+    await assertExists(world.dirOfSession('s2'), 'the replacement waits for the next start')
+    const after = await readQueueFile(world.deferredFile)
+    assert.equal(after.entries.length, 1)
+    assert.equal(after.entries[0].id, 'entry-b', 'the replacement keeps the original id')
+    assert.equal(after.entries[0].queuedAt, 5000)
+
+    resetDeferredMarker()
+    const nextRun = await world.engine().runDeferred()
+    assert.equal(nextRun.ran, true)
+    assert.equal(nextRun.results.length, 1)
+    await assertGone(world.dirOfSession('s2'), 'the replacement applies on the next start')
+  })
+})
