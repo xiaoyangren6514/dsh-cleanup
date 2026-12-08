@@ -83,7 +83,7 @@
           for (let i = 0; i < sessions.length; i += 1) {
             const session = sessions[i]
             const measured = state.measured.sessions[session.id]
-            if (!(measured && typeof measured.bytes === 'number') && typeof session.sizeBytes !== 'number') unmeasured += 1
+            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) unmeasured += 1
           }
         } else {
           const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
@@ -115,9 +115,9 @@
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
             t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
-            t('summary.trash', {
+            inventory.trash?.unavailable ? t('error.TRASH_UNAVAILABLE') : t('summary.trash', {
               count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
-              size: (inventory.trash?.truncated ? '≥ ' : '') + formatBytes(summary.trashBytes),
+              size: (inventory.trash?.truncated || inventory.trash?.bytesComplete === false ? '≥ ' : '') + formatBytes(summary.trashBytes),
             })),
           summary.deferred > 0
             ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },

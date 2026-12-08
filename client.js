@@ -447,6 +447,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.inactive': '最久未活动',
       'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
       'measure.logSnapshot': '会话日志文件大小',
+      'measure.sharedStorage': '无独立日志大小',
+      'sessions.usage.partial': '用量不完整',
       'sessions.filter.label': '归档状态',
       'sessions.filter.all': '全部会话',
       'sessions.filter.archived': '仅归档会话',
@@ -588,6 +590,7 @@ window.__ModuleLoader__.load({
       'dialog.expires': '本次检查结果在 {time} 前有效',
       'dialog.blocker.hint': '请先处理上面的问题，然后重试。',
       'dialog.blocker.affected': '涉及 {count} 项',
+      'dialog.blocker.sharedStorage': '此会话存储在共享库中，无法单独删除日志。',
       'dialog.blocker.sessionHeld.title': '本次启动内无法删除',
       'dialog.blocker.sessionHeld.liveItem': '该会话已在本次启动中打开；DSH 会持有它的写入句柄，直到进程退出。',
       'dialog.blocker.sessionHeld.runningItem': '该会话正在运行；DSH 会持有它的写入句柄，直到进程退出。',
@@ -1060,6 +1063,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.inactive': 'Longest inactive',
       'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
       'measure.logSnapshot': 'Session log file size',
+      'measure.sharedStorage': 'No individual log size',
+      'sessions.usage.partial': 'Partial usage',
       'sessions.filter.label': 'Archive status',
       'sessions.filter.all': 'All sessions',
       'sessions.filter.archived': 'Archived only',
@@ -1201,6 +1206,7 @@ window.__ModuleLoader__.load({
       'dialog.expires': 'This check is valid until {time}',
       'dialog.blocker.hint': 'Resolve the issues above, then try again.',
       'dialog.blocker.affected': 'Affected items ({count})',
+      'dialog.blocker.sharedStorage': 'This session uses shared storage and its log cannot be deleted on its own.',
       'dialog.blocker.sessionHeld.title': 'Cannot be deleted in this app run',
       'dialog.blocker.sessionHeld.liveItem': 'This session was opened in this app run; DSH holds its write handle until the process exits.',
       'dialog.blocker.sessionHeld.runningItem': 'This session is running; DSH holds its write handle until the process exits.',
@@ -2173,6 +2179,7 @@ window.__ModuleLoader__.load({
         offset: Number.isSafeInteger(payload.offset) && payload.offset >= 0 ? payload.offset : 0,
         nextOffset: Number.isSafeInteger(payload.nextOffset) && payload.nextOffset > 0 ? payload.nextOffset : null,
         truncated: payload.truncated === true,
+        bytesComplete: payload.bytesComplete !== false,
       }
     }
 
@@ -2194,6 +2201,8 @@ window.__ModuleLoader__.load({
         overRetention: value.overRetention === true,
         overCapacity: value.overCapacity === true,
         truncated: value.truncated === true,
+        unavailable: value.unavailable === true,
+        bytesComplete: value.bytesComplete !== false,
         suggestedEntryIds: suggested,
       }
     }
@@ -4136,7 +4145,7 @@ window.__ModuleLoader__.load({
             ? null
             : h('div', { className: 'dsh-cleanup-totals' },
               h('div', null, t('dialog.totals', {
-                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true }) ? '≥ ' : '')
+                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true || item.bytesSource === 'snapshot' }) ? '≥ ' : '')
                   + formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
                 files: plural(t, 'count.file', totals.files),
                 dirs: plural(t, 'count.dir', totals.dirs),
@@ -4171,7 +4180,10 @@ window.__ModuleLoader__.load({
         const reasons = new Map()
         for (const blocker of blockers) {
           const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
-          const text = deferrability.canDefer && code === 'SESSION_LIVE'
+          const sharedStorage = code === 'SESSION_NOT_DELETABLE' && items.some(function (item) {
+            return item.id === blocker.sessionId && item.bytesUnknown === true
+          })
+          const text = sharedStorage ? t('dialog.blocker.sharedStorage') : deferrability.canDefer && code === 'SESSION_LIVE'
             ? t('dialog.blocker.sessionHeld.liveItem')
             : (deferrability.canDefer && code === 'SESSION_RUNNING'
               ? t('dialog.blocker.sessionHeld.runningItem')
@@ -6000,10 +6012,11 @@ window.__ModuleLoader__.load({
       function usageCell(session) {
         const row = usageById[session.id]
         const ownTokens = row && typeof row.totalTokens === 'number' ? row.totalTokens : null
+        const partial = row?.complete === false
         const hasChildren = childrenByParentForUsage[session.id] !== undefined
         const family = hasChildren ? familyTokens(session.id) : null
         let totalText
-        if (ownTokens === null) totalText = t('sessions.usage.unknown')
+        if (ownTokens === null || (partial && ownTokens === 0)) totalText = t('sessions.usage.unknown')
         else if (family !== null && family !== ownTokens) totalText = formatCompactTokens(ownTokens) + '/' + formatCompactTokens(family)
         else totalText = formatCompactTokens(ownTokens)
         const hitText = row && row.cacheHitRate !== null && row.cacheHitRate !== undefined
@@ -6024,6 +6037,7 @@ window.__ModuleLoader__.load({
             // not reliably named by author-provided labels, while real text always is.
             h('span', { className: 'dsh-cleanup-sr', key: 'label' }, t('sessions.usage.total') + ': '),
             totalText,
+            partial ? h('span', { className: 'dsh-cleanup-muted' }, ' · ', t('sessions.usage.partial')) : null,
           ),
           h('span', {
             className: 'dsh-cleanup-usage-hit',
@@ -6221,6 +6235,7 @@ window.__ModuleLoader__.load({
         const title = resolveSessionLabel(t, catalog, { id: session.id, cwd: session.cwd })
         const sizeKnown = sessionSizeBytes(state, session)
         const measurement = state.measured.sessions[session.id]
+        const sharedStorage = session.sharedStorage === true || measurement?.unknown === true
         const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
         const sizeHint = usedMeasurement
           ? (measurement.truncated === true ? t('measure.truncated') : undefined)
@@ -6266,7 +6281,7 @@ window.__ModuleLoader__.load({
               })),
               h(Sep, null),
               sizeKnown === null
-                ? h('span', null, t('measure.unmeasured'))
+                ? h('span', null, t(sharedStorage ? 'measure.sharedStorage' : 'measure.unmeasured'))
                 : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
                   (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
@@ -6281,7 +6296,7 @@ window.__ModuleLoader__.load({
                 onClick: function () { store.openPath('session', session.id) },
               }, t('open.folder'))
               : null,
-            sizeKnown === null
+            sizeKnown === null && !sharedStorage
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
@@ -6493,7 +6508,7 @@ window.__ModuleLoader__.load({
       ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
         h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
-          size: (trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
+          size: (trash.bytesComplete === false || trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
         inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },
@@ -7729,7 +7744,7 @@ window.__ModuleLoader__.load({
           for (let i = 0; i < sessions.length; i += 1) {
             const session = sessions[i]
             const measured = state.measured.sessions[session.id]
-            if (!(measured && typeof measured.bytes === 'number') && typeof session.sizeBytes !== 'number') unmeasured += 1
+            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) unmeasured += 1
           }
         } else {
           const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
@@ -7761,9 +7776,9 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
             t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
           h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
-            t('summary.trash', {
+            inventory.trash?.unavailable ? t('error.TRASH_UNAVAILABLE') : t('summary.trash', {
               count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
-              size: (inventory.trash?.truncated ? '≥ ' : '') + formatBytes(summary.trashBytes),
+              size: (inventory.trash?.truncated || inventory.trash?.bytesComplete === false ? '≥ ' : '') + formatBytes(summary.trashBytes),
             })),
           summary.deferred > 0
             ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },
@@ -11473,7 +11488,7 @@ window.__ModuleLoader__.load({
           for (let i = 0; i < sessions.length; i += 1) {
             const session = sessions[i]
             const measured = state.measured.sessions[session.id]
-            if (!(measured && typeof measured.bytes === 'number') && typeof session.sizeBytes !== 'number') ids.push(session.id)
+            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) ids.push(session.id)
           }
           return ids.length > 0 ? measure({ sessionIds: ids }) : Promise.resolve()
         }

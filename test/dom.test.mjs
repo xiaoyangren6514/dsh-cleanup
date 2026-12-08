@@ -80,9 +80,10 @@ async function boot(options = {}) {
     const body = init && init.body ? JSON.parse(init.body) : {}
     calls.push({ path, body })
     const respond = (payload) => ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) })
-    if (path.endsWith('cleanup.inventory')) return respond(INVENTORY)
+    if (path.endsWith('cleanup.inventory')) return respond(options.inventory ?? INVENTORY)
     if (path.endsWith('cleanup.trash.list')) return respond(options.trashList?.(body) ?? { ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
     if (path.endsWith('cleanup.trash.purge')) return respond(options.trashPurge?.(body) ?? { ok: false })
+    if (path.endsWith('cleanup.usage')) return respond(options.usage ?? { ok: true, available: false, usage: {} })
     if (path.endsWith('cleanup.plan')) return respond(planResponse(body))
     if (path.endsWith('cleanup.measure')) return respond({ ok: true, workspaces: {}, sessions: {} })
     if (path.endsWith('cleanup.settings.get')) return respond({ ok: true, settings: {}, defaults: {}, persisted: true, warnings: [] })
@@ -344,6 +345,31 @@ test('dom: trash pagination preserves total count and emptying requires a visibl
     await env.act(async () => button('Empty trash').click())
     assert.match(env.container.textContent, /Permanently delete the 101 reviewed entries/)
     assert.deepEqual(env.calls.filter((call) => call.path.endsWith('cleanup.trash.purge')).map((call) => call.body), [{ all: true, preview: true }])
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: partial usage and a session with no independent log have distinct states', { skip }, async () => {
+  const env = await boot({
+    inventory: {
+      ...INVENTORY, capabilities: { usage: true },
+      sessions: [
+        INVENTORY.sessions[0],
+        { ...INVENTORY.sessions[1], sizeBytes: null, bytesSource: 'none', deletable: false, blockerCodes: ['SESSION_NOT_DELETABLE'], sharedStorage: true },
+      ],
+    },
+    usage: { ok: true, available: true, usage: { 'session-a': { totalTokens: 0, requestCount: 1, complete: false } } },
+  })
+  try {
+    await env.render('settings.section')
+    const tab = [...env.container.querySelectorAll('[role="tab"]')].find((element) => element.textContent === 'Sessions')
+    await env.act(async () => tab.click())
+    const usage = env.container.querySelector('.dsh-cleanup-usage-toggle input')
+    await env.act(async () => usage.click())
+    assert.match(env.container.textContent, /Partial usage/)
+    assert.match(env.container.textContent, /No individual log size/)
+    assert.equal([...env.container.querySelectorAll('button')].some((button) => button.textContent === 'Measure size'), false)
   } finally {
     await env.cleanup()
   }

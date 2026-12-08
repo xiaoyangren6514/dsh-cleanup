@@ -1214,7 +1214,7 @@
           for (let i = 0; i < sessions.length; i += 1) {
             const session = sessions[i]
             const measured = state.measured.sessions[session.id]
-            if (!(measured && typeof measured.bytes === 'number') && typeof session.sizeBytes !== 'number') ids.push(session.id)
+            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) ids.push(session.id)
           }
           return ids.length > 0 ? measure({ sessionIds: ids }) : Promise.resolve()
         }

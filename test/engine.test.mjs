@@ -111,6 +111,25 @@ function assertPureJson(value, at = '$') {
 
 const WORKSPACE_ITEM_KEYS = ['bytes', 'dirs', 'files', 'id', 'kind', 'path', 'title', 'truncated']
 const SESSION_ITEM_KEYS = ['bytes', 'bytesSource', 'files', 'id', 'isDescendant', 'kind', 'parentSessionId', 'path', 'title', 'workspaceId']
+
+test('trash capacity accounts for files beyond the snapshot log while keeping previews cheap', async () => {
+  const world = await makeWorld({
+    sessions: [{ id: 'with-generations', content: 'abc', sizeBytes: 3 }],
+    config: { trashMaxBytes: 20 },
+  })
+  const engine = world.engine({ config: { trashMaxBytes: 20 } })
+  const dir = world.dirOfSession('with-generations')
+  await fsp.writeFile(path.join(dir, 'prior.jsonl'), 'x'.repeat(50))
+  const reviewed = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'with-generations' }] }))
+  assert.equal(reviewed.items[0].bytesSource, 'snapshot')
+  assert.equal(reviewed.items[0].bytes, 3)
+  const executed = await engine.execute({ planId: reviewed.planId })
+  assert.equal(executed.result.totals.bytes, 53)
+  const listed = await engine.trashList()
+  assert.equal(listed.entries[0].bytes, 53)
+  assert.equal(listed.entries[0].files, 2)
+  assert.equal((await engine.inventory()).trash.overCapacity, true)
+})
 const PLAN_KEYS = [
   'allowPermanentDeletion',
   'blockers',

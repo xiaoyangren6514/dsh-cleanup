@@ -117,10 +117,11 @@
       function usageCell(session) {
         const row = usageById[session.id]
         const ownTokens = row && typeof row.totalTokens === 'number' ? row.totalTokens : null
+        const partial = row?.complete === false
         const hasChildren = childrenByParentForUsage[session.id] !== undefined
         const family = hasChildren ? familyTokens(session.id) : null
         let totalText
-        if (ownTokens === null) totalText = t('sessions.usage.unknown')
+        if (ownTokens === null || (partial && ownTokens === 0)) totalText = t('sessions.usage.unknown')
         else if (family !== null && family !== ownTokens) totalText = formatCompactTokens(ownTokens) + '/' + formatCompactTokens(family)
         else totalText = formatCompactTokens(ownTokens)
         const hitText = row && row.cacheHitRate !== null && row.cacheHitRate !== undefined
@@ -141,6 +142,7 @@
             // not reliably named by author-provided labels, while real text always is.
             h('span', { className: 'dsh-cleanup-sr', key: 'label' }, t('sessions.usage.total') + ': '),
             totalText,
+            partial ? h('span', { className: 'dsh-cleanup-muted' }, ' · ', t('sessions.usage.partial')) : null,
           ),
           h('span', {
             className: 'dsh-cleanup-usage-hit',
@@ -338,6 +340,7 @@
         const title = resolveSessionLabel(t, catalog, { id: session.id, cwd: session.cwd })
         const sizeKnown = sessionSizeBytes(state, session)
         const measurement = state.measured.sessions[session.id]
+        const sharedStorage = session.sharedStorage === true || measurement?.unknown === true
         const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
         const sizeHint = usedMeasurement
           ? (measurement.truncated === true ? t('measure.truncated') : undefined)
@@ -383,7 +386,7 @@
               })),
               h(Sep, null),
               sizeKnown === null
-                ? h('span', null, t('measure.unmeasured'))
+                ? h('span', null, t(sharedStorage ? 'measure.sharedStorage' : 'measure.unmeasured'))
                 : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
                   (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
@@ -398,7 +401,7 @@
                 onClick: function () { store.openPath('session', session.id) },
               }, t('open.folder'))
               : null,
-            sizeKnown === null
+            sizeKnown === null && !sharedStorage
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',

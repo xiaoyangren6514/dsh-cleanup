@@ -422,6 +422,7 @@
         offset: Number.isSafeInteger(payload.offset) && payload.offset >= 0 ? payload.offset : 0,
         nextOffset: Number.isSafeInteger(payload.nextOffset) && payload.nextOffset > 0 ? payload.nextOffset : null,
         truncated: payload.truncated === true,
+        bytesComplete: payload.bytesComplete !== false,
       }
     }
 
@@ -443,6 +444,8 @@
         overRetention: value.overRetention === true,
         overCapacity: value.overCapacity === true,
         truncated: value.truncated === true,
+        unavailable: value.unavailable === true,
+        bytesComplete: value.bytesComplete !== false,
         suggestedEntryIds: suggested,
       }
     }

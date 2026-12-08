@@ -107,7 +107,7 @@
       ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
         h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
-          size: (trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
+          size: (trash.bytesComplete === false || trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
         inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },

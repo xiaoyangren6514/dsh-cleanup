@@ -180,7 +180,7 @@
             ? null
             : h('div', { className: 'dsh-cleanup-totals' },
               h('div', null, t('dialog.totals', {
-                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true }) ? '≥ ' : '')
+                size: (items.some(function (item) { return item.bytesUnknown === true || item.truncated === true || item.bytesSource === 'snapshot' }) ? '≥ ' : '')
                   + formatBytes(typeof totals.bytes === 'number' ? totals.bytes : 0),
                 files: plural(t, 'count.file', totals.files),
                 dirs: plural(t, 'count.dir', totals.dirs),
@@ -215,7 +215,10 @@
         const reasons = new Map()
         for (const blocker of blockers) {
           const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
-          const text = deferrability.canDefer && code === 'SESSION_LIVE'
+          const sharedStorage = code === 'SESSION_NOT_DELETABLE' && items.some(function (item) {
+            return item.id === blocker.sessionId && item.bytesUnknown === true
+          })
+          const text = sharedStorage ? t('dialog.blocker.sharedStorage') : deferrability.canDefer && code === 'SESSION_LIVE'
             ? t('dialog.blocker.sessionHeld.liveItem')
             : (deferrability.canDefer && code === 'SESSION_RUNNING'
               ? t('dialog.blocker.sessionHeld.runningItem')
