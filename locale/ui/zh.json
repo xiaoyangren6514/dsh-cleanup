@@ -360,6 +360,7 @@
   "common.working": "处理中…",
   "error.network": "网络请求失败，请检查连接后重试。",
   "error.badResponse": "服务器返回了无法解析的响应。",
+  "error.purgeReviewUnavailable": "当前 Host 尚未提供清空回收站复核。请在 Host 更新后重试。",
   "error.timeout": "操作超时，请重试；删除可能仍在后台执行，请先刷新核对。",
   "error.unknown": "操作失败，请重试。",
   "error.CANCELLED": "请求已取消；剩余目标未处理。",

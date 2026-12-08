@@ -7,7 +7,7 @@
  * the allowlist in both directions, installs it into an isolated directory with
  * `--ignore-scripts --offline` (the package has no runtime dependencies, so no registry is needed),
  * and boots the *installed* package through its published specifiers:
- *   - `dsh-cleanup` exports `name`/`inject`/`apply` and registers all 16 routes;
+ *   - `dsh-cleanup` exports `name`/`inject`/`apply` and registers all routes;
  *   - `cordis.patch.yml`, `icon` and every `locale/*.json` subpath resolve and are usable;
  *   - each locale metadata `detail` document is present in the tarball;
  *   - `locale/ui/en.json` and `zh.json` are full dictionaries;
@@ -166,7 +166,7 @@ test('the packed tarball installs into an isolated directory and its entry, patc
       env: { ...process.env, DSH_HOME: path.join(runtimeRoot, 'home') },
     })
     const summary = JSON.parse(verify.stdout.trim().split('\n').pop())
-    assert.equal(summary.routes, 16)
+    assert.equal(summary.routes, 17)
     assert.equal(summary.metaLocales, 8)
     assert.equal(summary.uiLocales, 2)
   } finally {

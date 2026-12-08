@@ -1775,8 +1775,9 @@
       }
 
       function runPurge(payload) {
-        return runAction('purge', payload.all === true ? 'all' : payload.entryIds[0], function (signal) {
-          return request(ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
+        const reviewed = typeof payload.purgePlanId === 'string'
+        return runAction('purge', reviewed ? 'all' : payload.entryIds[0], function (signal) {
+          return request(reviewed ? ROUTE.trashPurgeReview : ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
         })
       }
 
@@ -1798,7 +1799,7 @@
         if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
         if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
-          return runPurge({ all: true, purgePlanId: state.purgeReview.purgePlanId })
+           return runPurge({ purgePlanId: state.purgeReview.purgePlanId })
         }
         lastAction = { kind: 'purge-preview' }
         const handle = requests.begin('purge-preview')
@@ -1806,7 +1807,7 @@
           confirmPurge: 'all', confirmPurgeAt: 0, purgePreviewLoading: true,
           purgeReview: null, purgeSuggestedIds: [], actionError: null,
         })
-        return request(ROUTE.trashPurge, { all: true, preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+         return request(ROUTE.trashPurgeReview, { preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.ok !== true || typeof envelope.purgePlanId !== 'string' || envelope.purgePlanId === ''
@@ -1828,7 +1829,7 @@
         const notice = pageStore.getSnapshot().actionNotice
         if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
         return runPurge(notice.purgePlanId !== null
-          ? { all: true, purgePlanId: notice.purgePlanId }
+           ? { purgePlanId: notice.purgePlanId }
           : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 

@@ -74,6 +74,7 @@
           if (isAbortError(error)) throw error
           return { transport: 'network' }
         }
+        if (path === ROUTE.trashPurgeReview && response.status === 404) return { transport: 'purgeReviewUnavailable' }
         let body
         try {
           body = await response.json()
@@ -146,6 +147,7 @@
       if (!error) return t('error.unknown')
       if (error.transport === 'network') return t('error.network')
       if (error.transport === 'badResponse') return t('error.badResponse')
+      if (error.transport === 'purgeReviewUnavailable') return t('error.purgeReviewUnavailable')
       // The deadline fired: the Host may still be working (a delete can complete after the client
       // gave up), so the copy asks for a refresh before the user retries.
       if (error.transport === 'timeout') return t('error.timeout')
@@ -156,4 +158,3 @@
       if (!error || error.transport) return null
       return typeof error.code === 'string' && error.code !== '' ? error.code : null
     }
-

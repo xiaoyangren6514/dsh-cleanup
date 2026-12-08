@@ -82,7 +82,7 @@ async function boot(options = {}) {
     const respond = (payload) => ({ ok: true, status: 200, json: async () => payload, text: async () => JSON.stringify(payload) })
     if (path.endsWith('cleanup.inventory')) return respond(options.inventory ?? INVENTORY)
     if (path.endsWith('cleanup.trash.list')) return respond(options.trashList?.(body) ?? { ok: true, entries: [], totals: { entries: 0, bytes: 0 } })
-    if (path.endsWith('cleanup.trash.purge')) return respond(options.trashPurge?.(body) ?? { ok: false })
+    if (path.endsWith('cleanup.trash.purge.review')) return respond(options.trashPurge?.(body) ?? { ok: false })
     if (path.endsWith('cleanup.usage')) return respond(options.usage ?? { ok: true, available: false, usage: {} })
     if (path.endsWith('cleanup.plan')) return respond(planResponse(body))
     if (path.endsWith('cleanup.measure')) return respond({ ok: true, workspaces: {}, sessions: {} })
@@ -344,7 +344,7 @@ test('dom: trash pagination preserves total count and emptying requires a visibl
     assert.equal(button('Restore'), undefined)
     await env.act(async () => button('Empty trash').click())
     assert.match(env.container.textContent, /Permanently delete the 101 reviewed entries/)
-    assert.deepEqual(env.calls.filter((call) => call.path.endsWith('cleanup.trash.purge')).map((call) => call.body), [{ all: true, preview: true }])
+    assert.deepEqual(env.calls.filter((call) => call.path.endsWith('cleanup.trash.purge.review')).map((call) => call.body), [{ preview: true }])
   } finally {
     await env.cleanup()
   }

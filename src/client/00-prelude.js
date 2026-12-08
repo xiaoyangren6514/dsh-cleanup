@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
       trashList: '/api/cleanup.trash.list'.slice(1),
       trashRestore: '/api/cleanup.trash.restore'.slice(1),
       trashPurge: '/api/cleanup.trash.purge'.slice(1),
+      trashPurgeReview: '/api/cleanup.trash.purge.review'.slice(1),
       defer: '/api/cleanup.defer'.slice(1),
       deferredList: '/api/cleanup.deferred.list'.slice(1),
       deferredCancel: '/api/cleanup.deferred.cancel'.slice(1),

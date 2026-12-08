@@ -39,6 +39,7 @@ const ROUTE_PATHS = [
   '/api/cleanup.trash.list',
   '/api/cleanup.trash.restore',
   '/api/cleanup.trash.purge',
+  '/api/cleanup.trash.purge.review',
   '/api/cleanup.open',
   '/api/cleanup.defer',
   '/api/cleanup.deferred.list',
@@ -448,7 +449,7 @@ describe('route registration', () => {
   test('registers exactly the sixteen authenticated POST routes, each owning one path', async () => {
     const world = await makeWorld()
     const { registrations, dispose } = startPlugin(world)
-    assert.equal(registrations.length, 16)
+    assert.equal(registrations.length, ROUTE_PATHS.length)
     assert.deepEqual(registrations.map((entry) => entry.path).sort(), [...ROUTE_PATHS].sort())
     assert.equal(new Set(registrations.map((entry) => entry.path)).size, 16)
     for (const registration of registrations) {
@@ -471,7 +472,7 @@ describe('route registration', () => {
     assert.deepEqual([...disposed].sort(), [...ROUTE_PATHS].reverse().sort())
     assert.deepEqual(toolDisposers, ['tool'])
     await assert.doesNotReject(() => dispose())
-    assert.equal(disposed.length, 16)
+    assert.equal(disposed.length, ROUTE_PATHS.length)
   })
 })
 
@@ -888,13 +889,13 @@ describe('route payloads', () => {
     const bare = await call(registrations, '/api/cleanup.trash.purge', { all: true })
     assert.equal(bare.status, 400)
     assert.equal(bare.body.error.code, 'BAD_REQUEST')
-    const preview = await call(registrations, '/api/cleanup.trash.purge', { all: true, preview: true })
+    const preview = await call(registrations, '/api/cleanup.trash.purge.review', { preview: true })
     assert.equal(preview.status, 200)
     assert.equal(preview.body.ok, true)
     assert.equal(preview.body.entries, 0)
     assert.equal(preview.body.bytes, 0)
     assert.equal(typeof preview.body.purgePlanId, 'string')
-    const purge = await call(registrations, '/api/cleanup.trash.purge', { all: true, purgePlanId: preview.body.purgePlanId })
+    const purge = await call(registrations, '/api/cleanup.trash.purge.review', { purgePlanId: preview.body.purgePlanId })
     assert.equal(purge.status, 200)
     assert.deepEqual(purge.body, {
       ok: true,
@@ -936,8 +937,11 @@ describe('route payloads', () => {
       ['/api/cleanup.trash.list', { query: 42 }],
       ['/api/cleanup.trash.purge', {}],
       ['/api/cleanup.trash.purge', { all: 'yes' }],
+      ['/api/cleanup.trash.purge', { all: true, preview: true }],
       ['/api/cleanup.trash.purge', { all: true, preview: true, entryIds: [] }],
       ['/api/cleanup.trash.purge', { entryIds: 'x' }],
+      ['/api/cleanup.trash.purge.review', { all: true }],
+      ['/api/cleanup.trash.purge.review', { preview: true, purgePlanId: 'old' }],
       ['/api/cleanup.deferred.cancel', {}],
       ['/api/cleanup.deferred.cancel', { all: 'yes' }],
       ['/api/cleanup.deferred.cancel', { entryIds: 'x' }],
@@ -1390,7 +1394,7 @@ describe('cleanup_inventory tool', () => {
   test('is omitted without throwing when the tools service is absent', async () => {
     const world = await makeWorld()
     const { registrations, dispose } = startPlugin(world)
-    assert.equal(registrations.length, 16)
+    assert.equal(registrations.length, ROUTE_PATHS.length)
     await dispose()
   })
 
@@ -1402,7 +1406,7 @@ describe('cleanup_inventory tool', () => {
         return world.defaultGet(name)
       },
     })
-    assert.equal(throwing.registrations.length, 16)
+    assert.equal(throwing.registrations.length, ROUTE_PATHS.length)
     await throwing.dispose()
 
     const failing = startPlugin(world, {
@@ -1412,7 +1416,7 @@ describe('cleanup_inventory tool', () => {
         },
       },
     })
-    assert.equal(failing.registrations.length, 16)
+    assert.equal(failing.registrations.length, ROUTE_PATHS.length)
     await failing.dispose()
   })
 
@@ -1539,7 +1543,7 @@ describe('optional service degradation', () => {
   test('missing optional services keep the plugin active', async () => {
     const world = await makeWorld()
     const { registrations, dispose } = startPlugin(world, { noOptionalServices: true })
-    assert.equal(registrations.length, 16)
+    assert.equal(registrations.length, ROUTE_PATHS.length)
     const inventory = await call(registrations, '/api/cleanup.inventory', {})
     assert.equal(inventory.status, 200)
     assert.equal(inventory.body.ok, true)
@@ -1652,7 +1656,7 @@ describe('deferred-deletion routes and start-up hook', () => {
     await writeDeferredQueue(world, [queuedSessionEntry('s1')])
     const logs = []
     const { registrations, dispose } = startPlugin(world, { logger: { info: (message) => logs.push(message) } })
-    assert.equal(registrations.length, 16)
+    assert.equal(registrations.length, ROUTE_PATHS.length)
     const applied = await waitFor(async () => {
       const document = await readDeferredQueue(world)
       return document !== null && document.entries.length === 0 && document.lastRun !== null
@@ -1681,7 +1685,7 @@ describe('deferred-deletion routes and start-up hook', () => {
     // New work queued while this process is still running must wait for the NEXT process start.
     await writeDeferredQueue(world, [queuedSessionEntry('s1')])
     const reloaded = startPlugin(world)
-    assert.equal(reloaded.registrations.length, 16)
+    assert.equal(reloaded.registrations.length, ROUTE_PATHS.length)
     await new Promise((resolve) => setTimeout(resolve, 100))
     const document = await readDeferredQueue(world)
     assert.equal(document.entries.length, 1, 'the hot-reloaded apply must not consume the queue')
@@ -1694,7 +1698,7 @@ describe('deferred-deletion routes and start-up hook', () => {
     await fsp.mkdir(path.dirname(world.deferredFile), { recursive: true })
     await fsp.writeFile(world.deferredFile, '{not json')
     const { registrations, dispose } = startPlugin(world)
-    assert.equal(registrations.length, 16, 'a broken queue must never block activation')
+    assert.equal(registrations.length, ROUTE_PATHS.length, 'a broken queue must never block activation')
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(await fsp.readFile(world.deferredFile, 'utf8'), '{not json', 'the hook leaves the corrupt file alone')
     const inventory = await call(registrations, '/api/cleanup.inventory', {})

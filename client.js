@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
       trashList: '/api/cleanup.trash.list'.slice(1),
       trashRestore: '/api/cleanup.trash.restore'.slice(1),
       trashPurge: '/api/cleanup.trash.purge'.slice(1),
+      trashPurgeReview: '/api/cleanup.trash.purge.review'.slice(1),
       defer: '/api/cleanup.defer'.slice(1),
       deferredList: '/api/cleanup.deferred.list'.slice(1),
       deferredCancel: '/api/cleanup.deferred.cancel'.slice(1),
@@ -527,6 +528,7 @@ window.__ModuleLoader__.load({
       'common.working': '处理中…',
       'error.network': '网络请求失败，请检查连接后重试。',
       'error.badResponse': '服务器返回了无法解析的响应。',
+      'error.purgeReviewUnavailable': '当前 Host 尚未提供清空回收站复核。请在 Host 更新后重试。',
       'error.timeout': '操作超时，请重试；删除可能仍在后台执行，请先刷新核对。',
       'error.unknown': '操作失败，请重试。',
       'error.CANCELLED': '请求已取消；剩余目标未处理。',
@@ -1144,6 +1146,7 @@ window.__ModuleLoader__.load({
       'common.working': 'Working…',
       'error.network': 'The network request failed. Check the connection and try again.',
       'error.badResponse': 'The server returned a response that could not be read.',
+      'error.purgeReviewUnavailable': 'This Host does not yet support reviewing a full trash purge. Try again after the Host is updated.',
       'error.timeout': 'The request timed out. Retry; a deletion may still be running in the background, so refresh to check first.',
       'error.unknown': 'The operation failed. Try again.',
       'error.CANCELLED': 'The request was cancelled; the remaining targets were not processed.',
@@ -2915,6 +2918,7 @@ window.__ModuleLoader__.load({
           if (isAbortError(error)) throw error
           return { transport: 'network' }
         }
+        if (path === ROUTE.trashPurgeReview && response.status === 404) return { transport: 'purgeReviewUnavailable' }
         let body
         try {
           body = await response.json()
@@ -2987,6 +2991,7 @@ window.__ModuleLoader__.load({
       if (!error) return t('error.unknown')
       if (error.transport === 'network') return t('error.network')
       if (error.transport === 'badResponse') return t('error.badResponse')
+      if (error.transport === 'purgeReviewUnavailable') return t('error.purgeReviewUnavailable')
       // The deadline fired: the Host may still be working (a delete can complete after the client
       // gave up), so the copy asks for a refresh before the user retries.
       if (error.transport === 'timeout') return t('error.timeout')
@@ -2997,7 +3002,6 @@ window.__ModuleLoader__.load({
       if (!error || error.transport) return null
       return typeof error.code === 'string' && error.code !== '' ? error.code : null
     }
-
     // ------------------------------------------------------------- stylesheet
 
     const STYLE_ATTR = 'data-dsh-cleanup-styles'
@@ -12054,8 +12058,9 @@ window.__ModuleLoader__.load({
       }
 
       function runPurge(payload) {
-        return runAction('purge', payload.all === true ? 'all' : payload.entryIds[0], function (signal) {
-          return request(ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
+        const reviewed = typeof payload.purgePlanId === 'string'
+        return runAction('purge', reviewed ? 'all' : payload.entryIds[0], function (signal) {
+          return request(reviewed ? ROUTE.trashPurgeReview : ROUTE.trashPurge, payload, signal, LONG_REQUEST_TIMEOUT_MS)
         })
       }
 
@@ -12077,7 +12082,7 @@ window.__ModuleLoader__.load({
         if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
         if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
-          return runPurge({ all: true, purgePlanId: state.purgeReview.purgePlanId })
+           return runPurge({ purgePlanId: state.purgeReview.purgePlanId })
         }
         lastAction = { kind: 'purge-preview' }
         const handle = requests.begin('purge-preview')
@@ -12085,7 +12090,7 @@ window.__ModuleLoader__.load({
           confirmPurge: 'all', confirmPurgeAt: 0, purgePreviewLoading: true,
           purgeReview: null, purgeSuggestedIds: [], actionError: null,
         })
-        return request(ROUTE.trashPurge, { all: true, preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
+         return request(ROUTE.trashPurgeReview, { preview: true }, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.ok !== true || typeof envelope.purgePlanId !== 'string' || envelope.purgePlanId === ''
@@ -12107,7 +12112,7 @@ window.__ModuleLoader__.load({
         const notice = pageStore.getSnapshot().actionNotice
         if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
         return runPurge(notice.purgePlanId !== null
-          ? { all: true, purgePlanId: notice.purgePlanId }
+           ? { purgePlanId: notice.purgePlanId }
           : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 

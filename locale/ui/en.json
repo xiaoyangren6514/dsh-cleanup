@@ -360,6 +360,7 @@
   "common.working": "Working…",
   "error.network": "The network request failed. Check the connection and try again.",
   "error.badResponse": "The server returned a response that could not be read.",
+  "error.purgeReviewUnavailable": "This Host does not yet support reviewing a full trash purge. Try again after the Host is updated.",
   "error.timeout": "The request timed out. Retry; a deletion may still be running in the background, so refresh to check first.",
   "error.unknown": "The operation failed. Try again.",
   "error.CANCELLED": "The request was cancelled; the remaining targets were not processed.",

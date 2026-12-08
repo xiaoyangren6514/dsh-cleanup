@@ -36,7 +36,22 @@ const ROUTE_DEFINITIONS = Object.freeze([
   ['/api/cleanup.delete', (engine, body, request) => engine.execute(body, { signal: request?.signal })],
   ['/api/cleanup.trash.list', (engine, body, request) => engine.trashList(body, { signal: request?.signal })],
   ['/api/cleanup.trash.restore', (engine, body) => engine.trashRestore(body)],
-  ['/api/cleanup.trash.purge', (engine, body) => engine.trashPurge(body)],
+  ['/api/cleanup.trash.purge', (engine, body) => {
+    if (Object.keys(body).length !== 1 || !Array.isArray(body.entryIds)) {
+      return badRequest('Purging requires explicit entryIds. To empty the trash, use cleanup.trash.purge.review.')
+    }
+    return engine.trashPurge(body)
+  }],
+  // Older Hosts treated any `all: true` on the original route as authorization to delete at once.
+  ['/api/cleanup.trash.purge.review', (engine, body) => {
+    if (Object.keys(body).length === 1) {
+      if (body.preview === true) return engine.trashPurge({ all: true, preview: true })
+      if (typeof body.purgePlanId === 'string' && body.purgePlanId !== '') {
+        return engine.trashPurge({ all: true, purgePlanId: body.purgePlanId })
+      }
+    }
+    return badRequest('Trash purge review requires either preview: true or a purgePlanId.')
+  }],
   // Reveal a Host-resolved directory in the platform file manager (SPEC §4.11); never a caller path.
   ['/api/cleanup.open', (engine, body) => engine.open(body)],
   // Deferred deletions: the only safe way to delete a Session opened in this app run, applied at the

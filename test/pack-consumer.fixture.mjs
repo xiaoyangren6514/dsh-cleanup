@@ -60,7 +60,7 @@ const required = [...client.matchAll(/require\(\s*(['"])([^'"]+)\1\s*\)/gu)].map
 assert.ok(required.length > 0, 'the client registers through the module loader')
 assert.deepEqual([...new Set(required)].sort(), ['react'], 'the client only requires react')
 
-// Boot the installed Host entry: exports, the 16 routes and the lifecycle disposer.
+// Boot the installed Host entry and verify routes and the lifecycle disposer.
 const routes = []
 const ctx = {
   connection: {
@@ -90,7 +90,7 @@ const dispose = host.apply(ctx, {
   settingsFile: path.join(runtimeRoot, 'home', 'cleanup', 'settings.json'),
 })
 await new Promise((resolve) => setTimeout(resolve, 50))
-assert.equal(routes.length, 16, 'the installed plugin registers all 16 cleanup routes')
+assert.equal(routes.length, 17, 'the installed plugin registers all cleanup routes')
 assert.ok(routes.every((route) => route.methods.includes('POST')), 'every route is a POST')
 assert.equal(routes[0].path, '/api/cleanup.inventory')
 await dispose()

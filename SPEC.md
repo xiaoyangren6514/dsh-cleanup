@@ -438,9 +438,12 @@ evaluated. A session result reports `workspaceAttached` and `memberOrderRestored
 `RESTORE_ORIGINAL_EXISTS`, `RESTORE_ORIGINAL_MISSING`, `RESTORE_PAYLOAD_INVALID`,
 `RESTORE_PAYLOAD_MISSING`, `RESTORE_UNREADABLE` (the client localizes every one). A workspace entry
 with `RESTORE_ORIGINAL_EXISTS` is still restorable through `restoreMode: "sibling"`.
-`POST /api/cleanup.trash.purge` accepts explicit `{ "entryIds": ["…"] }`. Emptying the trash first
-requests `{ "all": true, "preview": true }` and receives `{ ok, purgePlanId, entries, bytes, expiresAt }`.
-Confirmation submits `{ "all": true, "purgePlanId": "…" }`. The Host binds that plan to the reviewed
+`POST /api/cleanup.trash.purge` accepts explicit `{ "entryIds": ["…"] }` only.
+
+`POST /api/cleanup.trash.purge.review` receives `{ "preview": true }` and returns
+`{ ok, purgePlanId, entries, bytes, expiresAt }`. Confirmation uses the same route with
+`{ "purgePlanId": "…" }`. The dedicated route also isolates preview requests from older Hosts.
+The Host binds the plan to the reviewed
 root and to the exact directory identity of each reviewed entry. Newly added or replaced entries
 remain outside the operation. A bare `all: true` returns `BAD_REQUEST` and must be reviewed again.
 Execution returns `{ ok, purged, bytes, failed, missing, retryable, results }`. Each result contains
@@ -1072,6 +1075,7 @@ $trashRoot/<entryId>/                 entryId = <UTC yyyymmddThhmmssZ>-<slug>-<4
                                         workspaceState?: { title }, sessionState?: { pinned, archived } }
   payload/                            the moved directory (session dir or workspace dir)
   payload.purging/                    remaining payload during an interrupted permanent purge
+  .dsh-cleanup-purging                purge marker retained until metadata cleanup succeeds
 ```
 
 `origin` and `parentSessionId` (new in 0.5.0) are copied from the Session header when a `session`
@@ -1197,6 +1201,7 @@ const ROUTE = {
   trashList: '/api/cleanup.trash.list'.slice(1),
   trashRestore: '/api/cleanup.trash.restore'.slice(1),
   trashPurge: '/api/cleanup.trash.purge'.slice(1),
+  trashPurgeReview: '/api/cleanup.trash.purge.review'.slice(1),
   usage:     '/api/cleanup.usage'.slice(1),
   open:      '/api/cleanup.open'.slice(1),
 }

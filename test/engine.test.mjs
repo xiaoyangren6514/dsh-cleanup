@@ -3410,6 +3410,36 @@ describe('trash purge review protocol', () => {
     await assertGone(entryDir)
   })
 
+  test('a purge interrupted while removing metadata retries only the failed entry', async () => {
+    const world = await makeWorld({ sessions: [{ id: 'left' }, { id: 'right' }] })
+    let failedEntryDir = null
+    let blockMetadata = false
+    const engine = world.engine({ fsOps: {
+      unlink: async (target, ...rest) => {
+        if (blockMetadata && target === path.join(failedEntryDir, 'meta.json')) {
+          throw Object.assign(new Error('metadata temporarily unavailable'), { code: 'EIO' })
+        }
+        return nodeFs.unlink(target, ...rest)
+      },
+    } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'left' }, { kind: 'session', id: 'right' }] }))
+    const done = await engine.execute({ planId: plan.planId })
+    const [left, right] = done.result.items
+    failedEntryDir = left.movedTo
+    const preview = await engine.trashPurge({ all: true, preview: true })
+    blockMetadata = true
+    const first = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.equal(first.results.find((item) => item.id === right.entryId).status, 'purged')
+    assert.equal(first.results.find((item) => item.id === left.entryId).status, 'failed')
+    const [partial] = (await engine.trashList()).entries
+    assert.equal(partial.id, left.entryId)
+    assert.equal(partial.partialPurge, true)
+    assert.equal(partial.restorable, false)
+    blockMetadata = false
+    const retried = await engine.trashPurge({ all: true, purgePlanId: preview.purgePlanId })
+    assert.deepEqual(retried.results.map((item) => [item.id, item.status]), [[left.entryId, 'purged']])
+  })
+
   test('explicit entryIds return a per-entry outcome in request order', async () => {
     const world = await makeWorld({
       workspaces: [

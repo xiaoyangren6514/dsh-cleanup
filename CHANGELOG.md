@@ -14,8 +14,9 @@ runtime dependencies were added; trash metadata v1/v2 and every existing route s
 
 - Bind immediate plans to filesystem identities and recheck them before each mutation. Keep an
   active Host's cross-process lock for the duration of its work, and report unavailable locks.
-- Review the exact set before emptying the trash. Preserve incomplete entries for retry and report
-  the applied, missing and failed entries. Restore known workspace memberships and relative order.
+- Review the exact set before emptying the trash on a dedicated route. Preserve incomplete entries
+  for retry and report the applied, missing and failed entries. Restore known workspace memberships
+  and relative order.
 - Filter the full session inventory before paging, expose scan coverage and distinguish a log
   snapshot from a directory measurement. Sessions stored without an independent JSONL directory
   are blocked from file deletion.

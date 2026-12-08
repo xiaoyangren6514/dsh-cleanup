@@ -165,7 +165,7 @@ function createContext() {
     if (path.endsWith('cleanup.inventory')) return respond(await inventoryResponse())
     if (path.endsWith('cleanup.trash.list')) return respond(trash)
     if (path.endsWith('cleanup.trash.restore')) return respond(restoreResponse())
-    if (path.endsWith('cleanup.trash.purge')) {
+    if (path.endsWith('cleanup.trash.purge') || path.endsWith('cleanup.trash.purge.review')) {
       const deferredResponse = deferred.shift()
       if (deferredResponse) return deferredResponse.promise
       if (body.preview === true) return respond({ ok: true, purgePlanId: 'reviewed-trash', entries: 3, bytes: 1024, expiresAt: Date.now() + 30_000 })
@@ -1632,18 +1632,35 @@ test('page store: emptying the trash executes only the scope returned by the pre
   store.setTab('trash')
   await store.loadTrash()
 
-  const purgeCalls = () => world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge')).map((call) => call.body)
+  const purgeCalls = () => world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge.review')).map((call) => call.body)
   await store.requestPurgeAll()
   assert.equal(store.getSnapshot().confirmPurge, 'all')
   assert.equal(store.getSnapshot().purgeReview?.entries, 3)
-  assert.deepEqual(purgeCalls(), [{ all: true, preview: true }])
+  assert.deepEqual(purgeCalls(), [{ preview: true }])
 
   await store.requestPurgeAll()
   assert.equal(purgeCalls().length, 1, 'a double-click inside the cooldown must not purge')
 
   await sleep(460)
   await store.requestPurgeAll()
-  assert.deepEqual(purgeCalls(), [{ all: true, preview: true }, { all: true, purgePlanId: 'reviewed-trash' }])
+  assert.deepEqual(purgeCalls(), [{ preview: true }, { purgePlanId: 'reviewed-trash' }])
+  store.dispose()
+})
+
+test('page store: a legacy Host with no purge review route receives no purge request', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  await store.loadInventory()
+  store.setTab('trash')
+  await store.loadTrash()
+  world.deferred.push({ promise: Promise.resolve({ status: 404 }) })
+  await store.requestPurgeAll()
+  const calls = world.calls.filter((call) => call.url.includes('cleanup.trash.purge'))
+  assert.deepEqual(calls.map((call) => [call.url, call.body]), [['api/cleanup.trash.purge.review', { preview: true }]])
+  assert.equal(store.getSnapshot().confirmPurge, null)
+  assert.equal(store.getSnapshot().actionError?.transport, 'purgeReviewUnavailable')
   store.dispose()
 })
 
@@ -1677,16 +1694,16 @@ test('page store: a partial purge exposes failures and retries its frozen plan',
   await store.requestPurgeAll()
   const failure = { id: 'entry-2', status: 'failed', code: 'IO_ERROR', message: 'could not remove file' }
   world.deferred.push({ promise: Promise.resolve({ json: async () => ({
-    ok: true, purged: 1, bytes: 10, missing: 1, failures: 1, results: [failure], purgePlanId: 'reviewed-trash', retryable: true,
+    ok: true, purged: 1, bytes: 10, missing: 1, failed: 1, results: [failure], purgePlanId: 'reviewed-trash', retryable: true,
   }) }) })
   await sleep(460)
   await store.requestPurgeAll()
   assert.deepEqual(store.getSnapshot().actionNotice.failures, [failure])
   assert.equal(store.getSnapshot().actionNotice.missing, 1)
   await store.retryPurgeFailures()
-  const attempts = world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge') && call.body.preview !== true)
+  const attempts = world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge.review') && call.body.preview !== true)
   assert.deepEqual(attempts.map((call) => call.body), [
-    { all: true, purgePlanId: 'reviewed-trash' }, { all: true, purgePlanId: 'reviewed-trash' },
+    { purgePlanId: 'reviewed-trash' }, { purgePlanId: 'reviewed-trash' },
   ])
   store.dispose()
 })

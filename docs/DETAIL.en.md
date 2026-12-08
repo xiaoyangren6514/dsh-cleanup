@@ -192,7 +192,7 @@ These are properties of DSH or of this release, not bugs to report:
 
 - **Deferred partial execution has boundaries.** Only blockers attributable to a queued root can be split off; a swept-in subagent log or a cross-process claim on a non-root item keeps the whole entry untouched. A queue write failure after a completed deletion is reported as `persistenceError` and cannot be rolled back.
 - **Audit health is process-local.** `writeFailures`/`lastError` count the current Host's log instance and reset on restart; Recent deletions can prove this process's health, not that every historical deletion was recorded.
-- **Undo exists only for a fully successful trash-mode result.** Permanent deletion and mixed results have no undo; the result page only summarizes them.
+- **Undo uses recorded trash entry IDs.** One action restores up to 512 entries. Any remaining entries can be restored individually in Trash.
 - **Restore restores the files, and best-effort the DSH state.** The payload always comes back; re-registering a workspace and restoring a Session's pin/archive set depend on Host APIs and are reported as `warnings` (with `reRegistered: false`) without failing the restore. An occupied original path can be restored as a copy for a workspace; a Session log directory cannot be renamed.
 - **The cross-process workspace probe uses stored `cwd` values.** It checks all known matches within the scan budget. Effective runtime working directories are visible within one Host.
 - **Settings have explicit effect boundaries.** A `trashRoot` change invalidates all reviewed plans; the permanent-deletion switch is re-read at execute; the audit ceiling applies once the audit log is rebuilt; the remaining fields apply to the next plan/measure.
