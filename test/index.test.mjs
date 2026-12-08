@@ -673,6 +673,7 @@ describe('route payloads', () => {
       'ok',
       'sort',
       'total',
+      'totalComplete',
       'totals',
       'truncated',
     ])
@@ -696,6 +697,7 @@ describe('route payloads', () => {
       'workspaceId',
     ])
     assert.equal(ok.body.total, 1)
+    assert.equal(ok.body.totalComplete, true)
     assert.equal(ok.body.offset, 0)
     assert.equal(ok.body.nextOffset, null)
     assert.equal(ok.body.truncated, false)

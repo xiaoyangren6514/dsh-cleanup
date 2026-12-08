@@ -1175,7 +1175,7 @@ describe('plan: session targets', () => {
     assert.deepEqual(executed.result.items.map((entry) => [entry.id, entry.status]), [['pending', 'deleted']])
   })
 
-  test('a workspace sweep skips a persisted backend session with a warning instead of deleting it', async () => {
+  test('a workspace sweep leaves a persisted backend session to the SESSIONS_FROM_DIR explanation', async () => {
     const world = await makeWorld({
       workspaces: [{ id: 'ws1' }],
       sessions: [{ id: 'sqlite', unborn: true, formatStatus: 'current', eventCount: 2 }],
@@ -1194,10 +1194,44 @@ describe('plan: session targets', () => {
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
     assert.deepEqual(plan.blockers, [], 'the directory itself is still deletable')
     assert.deepEqual(plan.items.map((entry) => entry.kind), ['workspace-dir'])
-    const warning = plan.warnings.find((entry) => entry.code === 'SESSION_NOT_DELETABLE')
-    assert.ok(warning, 'the skipped stored session is reported')
-    assert.equal(warning.sessionId, 'sqlite')
+    assert.equal(
+      plan.warnings.some((entry) => entry.code === 'SESSION_NOT_DELETABLE'),
+      false,
+      'a swept shared-backend row is not a per-item fake blocker or warning',
+    )
+    const warning = plan.warnings.find((entry) => entry.code === 'SESSIONS_FROM_DIR')
+    assert.ok(warning, 'the surviving stored session is still explained')
+    assert.match(warning.message, /\b1\b/, 'the explanation names the session left ungrouped')
     assert.equal(drops.length, 0)
+  })
+
+  test('a workspace sweep excludes 1,001 shared-backend sessions from the real candidates and the hard cap', async () => {
+    const sessions = [{ id: 'jsonl', cwd: undefined }]
+    for (let index = 0; index < 1001; index += 1) {
+      sessions.push({ id: `sqlite-${index}`, unborn: true, formatStatus: 'current', eventCount: 1 })
+    }
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }], sessions })
+    const ws = world.dirOf('ws1')
+    world.snapshot('jsonl').header.cwd = ws
+    for (let index = 0; index < 1001; index += 1) {
+      world.snapshot(`sqlite-${index}`).header.cwd = ws
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(
+      plan.items.filter((item) => item.kind === 'session').map((item) => item.id),
+      ['jsonl'],
+      'only the real file-backed session is a deletion target',
+    )
+    assert.equal(plan.totals.sessions, 1)
+    assert.equal(
+      plan.warnings.some((entry) => entry.code === 'SESSION_NOT_DELETABLE'),
+      false,
+      'no one warning per shared-backend row',
+    )
+    const explanation = plan.warnings.find((entry) => entry.code === 'SESSIONS_FROM_DIR')
+    assert.ok(explanation)
+    assert.match(explanation.message, /\b1001\b/)
   })
 
   test('uses $DSH_HOME/trash/dsh-cleanup as the default trash root (SPEC §3)', async () => {
@@ -2002,6 +2036,36 @@ describe('execute: trash mode', () => {
       ['unpin', 'unborn'],
       ['unarchive', 'unborn'],
     ])
+  })
+
+  test('admission blocks a session that became a persisted no-path backend after review', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', unborn: true }] })
+    const drops = []
+    const engine = world.engine({
+      projectionCache: {
+        available: () => true,
+        drop: async (id) => {
+          drops.push(id)
+          return true
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [], 'the reviewed unmaterialized row has no file path to block')
+    // A backend migration between review and execute: the same header now carries backend metadata
+    // but still no independent location, so the old "null === null" comparison would wrongly pass.
+    world.snapshot('s1').formatStatus = 'current'
+    world.snapshot('s1').eventCount = 3
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    const reason = response.error.details.reasons.find((entry) => entry.code === 'SESSION_NOT_DELETABLE')
+    assert.ok(reason, 'admission re-classifies the snapshot instead of comparing only location')
+    assert.equal(reason.sessionId, 's1')
+    // Nothing mutated: no pin/archive clear, no projection-cache drop, no trash entry.
+    assert.deepEqual(world.registryCalls, [])
+    assert.deepEqual(drops, [])
+    assert.deepEqual(await trashEntries(world), [])
+    assert.notEqual(world.snapshot('s1'), undefined)
   })
 
   test('a session directory that vanished between plan and execute answers STATE_CHANGED with nothing mutated', async () => {
@@ -5927,6 +5991,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       'ok',
       'sort',
       'total',
+      'totalComplete',
       'totals',
       'truncated',
     ])
@@ -5942,6 +6007,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     })
     assert.equal(response.sort, 'oldest')
     assert.equal(response.total, 4)
+    assert.equal(response.totalComplete, true)
     assert.equal(response.offset, 0)
     assert.equal(response.nextOffset, null)
     assert.equal(response.truncated, false)
@@ -6175,6 +6241,31 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     assert.equal(counters.list, 2, 'each preview reads one fresh listing')
   })
 
+  test('derives liveness once per session for the whole candidates request', async () => {
+    const world = await makeWorld({
+      sessions: [{ id: 's1', createdAt: 1 }, { id: 's2', createdAt: 2 }, { id: 's3', createdAt: 3 }],
+    })
+    let sessionProbes = 0
+    let agentProbes = 0
+    const engine = world.engine({
+      sessions: {
+        get: () => {
+          sessionProbes += 1
+          return undefined
+        },
+      },
+      agents: {
+        get: () => {
+          agentProbes += 1
+          return undefined
+        },
+      },
+    })
+    assert.equal((await engine.candidates({})).total, 3)
+    assert.equal(sessionProbes, 3, 'one SessionStore probe per session')
+    assert.equal(agentProbes, 3, 'one AgentRegistry probe per session')
+  })
+
   test('offset + nextOffset paginate the full ordered match set without losing totals', async () => {
     const sessions = Array.from({ length: 5 }, (_, index) => ({ id: `p${index}`, createdAt: 1000 + index, sizeBytes: index + 1 }))
     const world = await makeWorld({ sessions })
@@ -6366,6 +6457,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       unknown: 2,
       truncated: false,
     })
+    assert.equal(filtered.totalComplete, true)
     assert.equal(filtered.filters.inactiveForDays, 10)
     // The age bound is inclusive, like olderThanDays.
     await fsp.utimes(oldPath, new Date(now - 10 * 86_400_000), new Date(now - 10 * 86_400_000))
@@ -6391,6 +6483,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     assert.equal(response.activity.unknown, 2, 'the rows the budget skipped stay unknown, never "inactive"')
     assert.deepEqual(response.candidates.map((candidate) => candidate.id), ['m0', 'm1', 'm2'])
     assert.equal(response.total, 3)
+    assert.equal(response.totalComplete, false, 'a truncated activity scan makes the total a lower bound')
   })
 
   test('2,001 stored sessions keep an exact total and paginate past the inventory list cap', async () => {
@@ -6465,6 +6558,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
       ok: true,
       candidates: [],
       total: 0,
+      totalComplete: true,
       offset: 0,
       nextOffset: null,
       truncated: false,
