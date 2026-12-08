@@ -16,8 +16,8 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 | | |
 |---|---|
 | 包名 | `dsh-cleanup`（不依赖任何 `@deepseek-ai/*` 包，运行时零依赖） |
-| 源码版本 | 0.6.6 |
-| 公共 npm 版本 | 0.6.6 |
+| 源码版本 | 0.6.7 |
+| 公共 npm 版本 | 0.6.7 |
 | 仓库 | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | 作者 | fly |
 | 许可证 | [MIT](LICENSE) |
@@ -102,10 +102,10 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.6
+dsh plugin --profile web add dsh-cleanup@0.6.7
 
-# 从 GitHub 安装已打标签的 0.6.6 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.6
+# 从 GitHub 安装已打标签的 0.6.7 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.7
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"

@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.7] - 2026-12-08
+
+Follow-up to the 0.6.6 review: a stuck cross-process lock can now recover on its own, the contract
+gate covers runtime-built locale keys, and Windows runs the whole suite. No route, error code or
+trash-metadata change.
+
+### Added
+
+- **A lock claim records its owner's process start identity.** A live holder is never taken over, so
+  a claim left behind by a crashed Host whose pid was reused by an unrelated process stayed `BUSY`
+  until someone deleted the file by hand. `processStartIdentity` reads `/proc/<pid>/stat` on Linux
+  and `ps -o lstart=` on macOS; a recorded identity that no longer matches proves reuse and lets the
+  claim be recovered. A claim without an identity, or a platform that cannot report one, keeps the
+  fail-safe rule.
+- **`npm run check` verifies dynamic locale prefixes.** `t('error.' + code)` and
+  `localizedCode(t, 'error', code)` build keys at runtime, so the literal-key gate could not see
+  them; every prefix must now match at least one key.
+
+### Fixed
+
+- **Windows ran a hand-picked file list instead of the suite.** A CRLF checkout broke two static
+  source assertions in `client.test.mjs`, and the per-file exclusion hid the rest of
+  `test/engine.test.mjs`. `.gitattributes` now pins tracked text files to LF, the test reads a
+  normalized source, the three cases that assert POSIX mode bits skip themselves on win32, and
+  `windows-native` runs `npm test`.
+- **The start-up run log is awaited.** `runDeferred()`'s continuation logs after the queue document
+  is on disk, so the test that polled the document and asserted the log immediately raced on
+  Ubuntu / Node 22.
+- **Dropped the unreachable `trash.purgeAllArmed` key** from both dictionaries and both locale
+  mirrors; a test keeps it from coming back.
+
 ## [0.6.6] - 2026-12-08
 
 Review remediation for the 0.6.5 line: two surfaces that hid a broken audit log, a lower-bound byte
