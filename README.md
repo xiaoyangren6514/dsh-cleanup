@@ -108,7 +108,7 @@ dsh plugin --profile web add dsh-cleanup@0.6.3
 dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
 # From the parent of the local checkout with the maintenance fixes
-dsh plugin --profile web add ./dsh-cleanup
+dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
 Use the profile you run (`web`, `demo`, `headless`, …). The npm version and GitHub tag refer to fixed releases. The local checkout contains the subsequent maintenance fixes. `dsh plugin --profile <name> <pnpm args>` forwards to pnpm inside the profile.
@@ -130,6 +130,7 @@ Once `dsh-cleanup` is published and listed in one of those indexes, add that ind
 
 - **DSH 0.2.2-rc.1, 0.2.2-rc.2 and 0.2.2-rc.3** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.3.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2).
 - **Node.js ≥ 20** for the Host half.
+- The 0.6.5 maintenance code was exercised with DSH 0.2.3-alpha.4's JSONL persistence, exact session observations, and workspace registry in an isolated process.
 - **Web GUI.** The browser half is a web client module, registered through `window.__ModuleLoader__` and the `shell.overlay` / `settings.section` / `contextMenu.*` slots.
 - **macOS (`darwin`), Linux, and Windows (`win32`).** The bundle declares `dsh.bundle.platforms: ["darwin", "linux", "win32"]`. On Windows the plugin works with drive roots and backslash paths: drive roots, the system directories (`C:\Windows`, `Program Files`, `ProgramData`), and the home directory's parent are protected, path comparison is case-insensitive, and depth is counted below the drive root, so `C:\proj` is refused as a top-level path just like `/proj`. Junctions are refused like symlinks. These Windows semantics are implemented and unit-tested, but this release was validated on macOS only — see [Known limits](#known-limits).
 - **Local filesystem.** The plugin acts on paths the Host process can see; remote or non-local filesystem providers are not understood.

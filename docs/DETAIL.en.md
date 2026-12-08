@@ -152,7 +152,7 @@ dsh plugin --profile web add dsh-cleanup@0.6.3
 dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
 # From the parent of the local checkout with maintenance fixes
-dsh plugin --profile web add ./dsh-cleanup
+dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
 Then refresh the browser page once: the Host half hot-applies, but the browser half is a client module the page must load again. Remove the bundle with `dsh plugin --profile web remove dsh-cleanup`; the trash and `<DSH_HOME>/cleanup/` state are left in place.

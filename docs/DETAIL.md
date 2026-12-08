@@ -152,7 +152,7 @@ dsh plugin --profile web add dsh-cleanup@0.6.3
 dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
 # 从父目录安装含后续修复的本地 checkout
-dsh plugin --profile web add ./dsh-cleanup
+dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
 安装后**刷新一次浏览器页面**：Host 半部会热更新，但浏览器半部是新的客户端模块，页面需要重新加载。卸载用 `dsh plugin --profile web remove dsh-cleanup`；回收站与 `<DSH_HOME>/cleanup/` 状态会保留。

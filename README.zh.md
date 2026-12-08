@@ -108,7 +108,7 @@ dsh plugin --profile web add dsh-cleanup@0.6.3
 dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
 # 从父目录安装含本次修复的本地 checkout
-dsh plugin --profile web add ./dsh-cleanup
+dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
 `web` 是示例 profile 名，替换成你实际运行的 profile（`demo`、`headless` 等）。公共发布和 GitHub 标签对应各自固定的内容，本地工作区包含后续维护修复。`dsh plugin --profile <name> <pnpm 参数>` 会在 profile 目录里转发给 pnpm 执行，所需的确认由 DSH 自己询问。
@@ -130,6 +130,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 
 - **DSH 0.2.2-rc.1、0.2.2-rc.2 与 0.2.2-rc.3**（已验证）。`package.json` 声明 `engines.dsh: >=0.2.2-alpha.3 <0.3.0`；插件管理器会在安装/启用前检查，版本不兼容时直接拒绝，而不是让插件在半坏的 API 上运行。rc.2 新增了"精确版本插件兼容检查"：它会禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件；本插件只声明版本区间，因此不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收，无需代码改动（rc.3 只新增了一个客户端 slot，插件使用的 Host/Client 接口与 rc.2 相同）。
 - Host 半部需要 **Node.js ≥ 20**。
+- 0.6.5 维护代码已在独立进程中验证 DSH 0.2.3-alpha.4 的 JSONL 持久化、精确会话读取和工作区注册接口。
 - **Web 界面**。浏览器半部是 Web 客户端模块，通过 `window.__ModuleLoader__` 与 `shell.overlay` / `settings.section` / `contextMenu.*` 插槽注册。
 - **macOS（`darwin`）、Linux 与 Windows（`win32`）**。bundle 声明 `dsh.bundle.platforms: ["darwin", "linux", "win32"]`。Windows 上使用盘符根与反斜杠路径：盘符根、系统目录（`C:\Windows`、`Program Files`、`ProgramData`）与家目录的上级均受保护，路径比较不区分大小写，层级按「相对盘符根的段数」计算，所以 `C:\proj` 与 `/proj` 一样被视为顶层目录而拒绝；junction 与符号链接同等拒绝。这些 Windows 语义已实现并有单元测试覆盖，但本版本只在 macOS 上验证过——见[已知限制](#已知限制)。
 - **本地文件系统**。插件操作的是 Host 进程可见的真实路径，不感知远程或非本地文件系统提供者。

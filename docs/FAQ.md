@@ -16,7 +16,7 @@ dsh plugin --profile web add dsh-cleanup@0.6.3
 dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
 
 # 从父目录安装含后续修复的本地 checkout
-dsh plugin --profile web add ./dsh-cleanup
+dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
 `web` 是示例 profile 名，替换成你实际使用的 profile。
