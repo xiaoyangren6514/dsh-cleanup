@@ -39,6 +39,9 @@ test('win32: containment across drives and case', () => {
   assert.equal(isInside('C:\\Work', 'c:\\WORK\\a\\b'), true)
   assert.equal(isInside('C:\\Work', 'C:\\Workshop'), false)
   assert.equal(isInside('C:\\Work', 'D:\\Work\\a'), false)
+  // A directory literally named `..cache` is inside `C:\Work`; only a `..` segment is a parent.
+  assert.equal(isInside('C:\\Work', 'c:\\work\\..cache'), true)
+  assert.equal(isInside('C:\\Work', 'C:\\Work\\..'), false)
 })
 
 test('win32: UNC paths keep their share as root', () => {

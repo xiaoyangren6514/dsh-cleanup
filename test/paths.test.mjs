@@ -107,6 +107,22 @@ describe('isInside', () => {
     assert.equal(isInside('/a/ws', '/a/ws2'), false)
   })
 
+  test('keeps names that begin with two dots inside their parent', () => {
+    // `..cache` is an ordinary (if unusual) directory name, not a parent reference. A raw
+    // `relative.startsWith('..')` test misclassified it as outside its own parent, which turned
+    // every containment guard (cwd, profile home, trash) into a false negative for that path.
+    assert.equal(isInside('/a/ws', '/a/ws/..cache'), true)
+    assert.equal(isInside('/a/ws', '/a/ws/..cache/deep/log.jsonl'), true)
+    assert.equal(isInside('/a/ws', '/a/ws/..cache-other'), true)
+    assert.equal(isInside('/a/ws', '/a/ws-evil/..cache'), false)
+  })
+
+  test('still treats a real parent reference as outside', () => {
+    assert.equal(isInside('/a/ws', '/a/ws/..'), false)
+    assert.equal(isInside('/a/ws', '/a/ws/../../elsewhere'), false)
+    assert.equal(isInside('/a/ws', '/a/ws/../ws'), true, 'normalization resolves back into the parent')
+  })
+
   test('is false for siblings and unrelated paths', () => {
     assert.equal(isInside('/a/b', '/a/c'), false)
     assert.equal(isInside('/a/b', '/x/y'), false)
@@ -272,6 +288,18 @@ describe('classifyTargetPath: refusal rules', () => {
       const inside = classifyTargetPath(path.join(fakeHome, 'sessions'))
       assert.equal(inside.ok, false)
       assert.equal(inside.code, PATH_CODES.PROTECTED)
+    })
+  })
+
+  test('refuses a dot-dot-prefixed directory inside DSH_HOME', async () => {
+    const root = await caseDir()
+    const fakeHome = path.join(root, 'dsh-home')
+    const hidden = path.join(fakeHome, '..sessions')
+    await fsp.mkdir(hidden, { recursive: true })
+    await withDshHome(fakeHome, () => {
+      const result = classifyTargetPath(hidden)
+      assert.equal(result.ok, false, 'a name starting with two dots must not hide a profile-home child')
+      assert.equal(result.code, PATH_CODES.PROTECTED)
     })
   })
 
@@ -471,6 +499,23 @@ describe('process working directory ancestors (release hardening)', () => {
       const sibling = path.join(root, 'other')
       await fsp.mkdir(sibling, { recursive: true })
       assert.equal(classifyTargetPath(sibling).ok, true)
+    } finally {
+      process.chdir(saved)
+      await fsp.rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test('refuses an ancestor when the working directory name starts with two dots', async () => {
+    const root = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-dotcwd-')))
+    const work = path.join(root, 'projects', '..work')
+    await fsp.mkdir(work, { recursive: true })
+    const saved = process.cwd()
+    try {
+      process.chdir(work)
+      const ancestor = classifyTargetPath(path.join(root, 'projects'))
+      assert.equal(ancestor.ok, false)
+      assert.equal(ancestor.code, PATH_CODES.PROTECTED)
+      assert.match(ancestor.message, /working directory/)
     } finally {
       process.chdir(saved)
       await fsp.rm(root, { recursive: true, force: true })

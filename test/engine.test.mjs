@@ -2237,6 +2237,39 @@ describe('admission re-check', () => {
     await assertExists(world.dirOf('ws1'), 'workspace directory')
   })
 
+  test('STATE_CHANGED when a workspace directory is replaced in place with the same path', async () => {
+    // A canonical-path comparison alone cannot see this: the replacement has the same realpath.
+    // Only the planned device/inode identity proves it is a different directory.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', files: { 'reviewed.txt': 'keep' } }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const reviewed = world.dirOf('ws1')
+    await fsp.rename(reviewed, path.join(world.root, 'reviewed-moved-away'))
+    await fsp.mkdir(reviewed)
+    await fsp.writeFile(path.join(reviewed, 'replacement.txt'), 'different directory')
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    assert.ok(response.error.details.reasons.some((reason) => reason.code === 'PATH_CHANGED' && reason.workspaceId === 'ws1'))
+    assert.equal(await fsp.readFile(path.join(reviewed, 'replacement.txt'), 'utf8'), 'different directory')
+    assert.equal(world.entities.has('ws1'), true, 'the registration must survive a rejected admission')
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('STATE_CHANGED when a session directory is replaced in place with the same path', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const reviewed = world.dirOfSession('s1')
+    await fsp.rename(reviewed, path.join(world.root, 'reviewed-session-moved-away'))
+    await fsp.mkdir(reviewed)
+    await fsp.writeFile(path.join(reviewed, 'log.jsonl'), 'replacement\n')
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    assert.ok(response.error.details.reasons.some((reason) => reason.code === 'PATH_CHANGED' && reason.sessionId === 's1'))
+    assert.equal(await fsp.readFile(path.join(reviewed, 'log.jsonl'), 'utf8'), 'replacement\n')
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
   test('STATE_CHANGED when a planned-missing workspace directory reappears', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1', create: false }] })
     const engine = world.engine()
@@ -2275,6 +2308,161 @@ describe('admission re-check', () => {
     assert.ok(response.error.details.reasons.some((reason) => reason.code === 'WORKSPACE_HAS_LIVE_SESSIONS'))
     assert.ok(response.error.details.reasons.some((reason) => reason.message === 'The plan still reports a blocker.'))
     await assertExists(world.dirOf('ws1'), 'workspace directory')
+  })
+})
+
+// #endregion
+
+// #region defensive target identity and lock fencing (0.6.5 hardening) ------------------------
+
+describe('directory identity immediately before mutation', () => {
+  test('a workspace replaced after admission fails alone with PATH_CHANGED', async () => {
+    // Admission proves the whole batch once; a folder can still be swapped inside the execution
+    // window. The per-item re-check must use the planned device/inode, not just the canonical path.
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', files: { 'reviewed.txt': 'keep' } }],
+      sessions: [{ id: 's1' }],
+    })
+    const reviewedWs = world.dirOf('ws1')
+    let replaced = false
+    const fsOps = {
+      rename: async (from, to) => {
+        await nodeFs.rename(from, to)
+        if (replaced || String(from) !== world.dirOfSession('s1')) return
+        replaced = true
+        await nodeFs.rename(reviewedWs, path.join(world.root, 'ws-reviewed-away'))
+        await nodeFs.mkdir(reviewedWs)
+        await nodeFs.writeFile(path.join(reviewedWs, 'replacement.txt'), 'different directory')
+      },
+    }
+    const engine = world.engine({ fsOps })
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }, { kind: 'session', id: 's1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(replaced, true, 'the test must replace the workspace inside the execution window')
+    const byId = new Map(response.result.items.map((item) => [`${item.kind}:${item.id}`, item]))
+    assert.equal(byId.get('session:s1').status, 'trashed')
+    const workspaceItem = byId.get('workspace-dir:ws1')
+    assert.equal(workspaceItem.status, 'failed')
+    assert.equal(workspaceItem.error.code, 'PATH_CHANGED')
+    assert.equal(await fsp.readFile(path.join(reviewedWs, 'replacement.txt'), 'utf8'), 'different directory')
+    assert.equal(world.entities.has('ws1'), true, 'a refused item keeps its registration')
+  })
+
+  test('a session directory replaced after admission fails alone with PATH_CHANGED', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', createdAt: 1 }, { id: 's2', createdAt: 2 }] })
+    const reviewedS2 = world.dirOfSession('s2')
+    let replaced = false
+    const fsOps = {
+      rename: async (from, to) => {
+        await nodeFs.rename(from, to)
+        if (replaced || String(from) !== world.dirOfSession('s1')) return
+        replaced = true
+        await nodeFs.rename(reviewedS2, path.join(world.root, 's2-reviewed-away'))
+        await nodeFs.mkdir(reviewedS2)
+        await nodeFs.writeFile(path.join(reviewedS2, 'log.jsonl'), 'replacement\n')
+      },
+    }
+    const engine = world.engine({ fsOps })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }, { kind: 'session', id: 's2' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(replaced, true)
+    const byId = new Map(response.result.items.map((item) => [item.id, item]))
+    assert.equal(byId.get('s1').status, 'trashed')
+    assert.equal(byId.get('s2').status, 'failed')
+    assert.equal(byId.get('s2').error.code, 'PATH_CHANGED')
+    assert.equal(await fsp.readFile(path.join(reviewedS2, 'log.jsonl'), 'utf8'), 'replacement\n')
+  })
+
+  test('a workspace inside-more-than-the-probe-cap is blocked instead of partially verified', async () => {
+    // Only 32 stored session write leases are probed per workspace. Beyond that bound the plan can
+    // no longer prove no other Host is writing inside the directory, so it must fail closed.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    for (let index = 0; index < 33; index += 1) {
+      world.snapshots.set(`inside-${index}`, { header: { id: `inside-${index}`, cwd: world.dirOf('ws1'), createdAt: index } })
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const blocker = plan.blockers.find((entry) => entry.workspaceId === 'ws1' && entry.code === 'IO_ERROR')
+    assert.ok(blocker, `expected an IO_ERROR blocker: ${JSON.stringify(plan.blockers)}`)
+    assert.match(blocker.message, /32|verify/i)
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+    assert.equal(world.entities.has('ws1'), true)
+  })
+})
+
+describe('mutation lock hardening inside the engine', () => {
+  test('a lock path that cannot be created answers IO_ERROR and mutates nothing', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    await fsp.rm(world.stateDir, { recursive: true, force: true })
+    await fsp.writeFile(world.stateDir, 'not a directory')
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'IO_ERROR')
+    assert.match(response.error.message, /lock/i)
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+    assert.equal(world.entities.has('ws1'), true)
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('a lost lock lease stops every remaining item before it mutates', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const lockPath = path.join(world.stateDir, 'mutation.lock')
+    const originalList = world.persistence.list
+    let swapped = false
+    world.persistence.list = async () => {
+      const snapshots = await originalList()
+      if (!swapped) {
+        swapped = true
+        // Simulate another Host taking the (stale) lock over after this Host acquired it.
+        await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: Date.now(), token: 'foreign-holder' }))
+      }
+      return snapshots
+    }
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(swapped, true)
+    assert.equal(response.ok, true, 'execution reports per-item failures rather than throwing')
+    const [item] = response.result.items
+    assert.equal(item.status, 'failed')
+    assert.equal(item.error.code, 'BUSY')
+    assert.match(item.error.message, /lock/i)
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+    assert.equal(world.entities.has('ws1'), true)
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('the permanent switch is re-read under the mutation lock before the first mutation', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'permanent', includeSessions: false }))
+    const expected = plan.confirmation.expected
+    let pendingSettings = null
+    let flipped = false
+    const originalGet = world.registry.get
+    world.registry.get = (id) => {
+      const entity = originalGet(id)
+      if (!flipped) {
+        flipped = true
+        // A settings save that lands after the pre-lock switch check but while the plan is being
+        // admitted: the execution boundary must notice it under the lock.
+        pendingSettings = engine.settingsSet({ patch: { allowPermanentDeletion: false } })
+      }
+      return entity
+    }
+    const response = await engine.execute({ planId: plan.planId, confirmationText: expected })
+    if (pendingSettings !== null) await pendingSettings
+    assertFail(response, 'PERMANENT_DISABLED')
+    assert.equal(flipped, true)
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+    assert.equal(world.entities.has('ws1'), true, 'the registration is untouched')
   })
 })
 
@@ -4835,11 +5023,14 @@ describe('audit log (SPEC §5.9)', () => {
     assert.ok((await engine.inventory()).audit.recent.length <= 10)
   })
 
-  test('an unwritable audit directory never fails the deletion and the inventory still answers', { skip: process.platform === 'win32' }, async () => {
+  test('an unwritable audit log never fails the deletion and the inventory still answers', { skip: process.platform === 'win32' }, async () => {
     const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
     const engine = world.engine()
+    // Only the audit log is made unwritable (a directory where the JSONL file should be): auditing
+    // is diagnostic, while the mutation lock in the same state directory stays usable. A lock I/O
+    // failure is a different, safety-critical refusal (see the mutation-lock hardening tests).
     await fsp.mkdir(world.stateDir, { recursive: true })
-    await fsp.chmod(world.stateDir, 0o500)
+    await fsp.mkdir(world.auditFile)
     try {
       const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
       const executed = await engine.execute({ planId: plan.planId })
@@ -4856,7 +5047,7 @@ describe('audit log (SPEC §5.9)', () => {
       assert.ok(inventory.audit.writeFailures >= 1)
       assert.equal(typeof inventory.audit.lastError, 'string')
     } finally {
-      await fsp.chmod(world.stateDir, 0o700)
+      await fsp.rm(world.auditFile, { recursive: true, force: true })
     }
   })
 })
