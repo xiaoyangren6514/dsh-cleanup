@@ -615,6 +615,8 @@ describe('route payloads', () => {
     assert.deepEqual(response.body.audit, {
       enabled: true, healthy: true, writeFailures: 0, lastWriteAt: null,
       lastError: null, lastRotationError: null, lastStartup: null, recent: [],
+      // 0.6.6: the page reads the block; the flat fields stay for older clients.
+      health: { healthy: true, writeFailures: 0, lastWriteAt: null, lastError: null, lastRotationError: null },
     })
     // SPEC §3: all three optional-capability flags are reported as plain booleans.
     assert.deepEqual(response.body.capabilities, {
@@ -918,6 +920,19 @@ describe('route payloads', () => {
       missing: 0,
       retryable: false,
     })
+    await dispose()
+  })
+
+  test('a 0.6.3 `{ all: true }` purge is refused with an instruction to reload the page', async () => {
+    const world = await makeWorld()
+    const { registrations, dispose } = startPlugin(world)
+    // A page still holding the pre-review client sends `{ all: true }`. The Host must not purge, and
+    // the refusal has to say what to do: an opaque 400 leaves the user thinking the trash is broken.
+    const legacy = await call(registrations, '/api/cleanup.trash.purge', { all: true })
+    assert.equal(legacy.status, 400)
+    assert.equal(legacy.body.error.code, 'BAD_REQUEST')
+    assert.match(legacy.body.error.message, /reload/i)
+    assert.equal((await call(registrations, '/api/cleanup.trash.list', {})).body.total, 0, 'nothing was purged')
     await dispose()
   })
 

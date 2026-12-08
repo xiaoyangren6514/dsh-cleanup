@@ -37,6 +37,11 @@ const ROUTE_DEFINITIONS = Object.freeze([
   ['/api/cleanup.trash.list', (engine, body, request) => engine.trashList(body, { signal: request?.signal })],
   ['/api/cleanup.trash.restore', (engine, body) => engine.trashRestore(body)],
   ['/api/cleanup.trash.purge', (engine, body) => {
+    // A page still holding the pre-review client empties the trash with a bare `{ all: true }`. It
+    // cannot review the exact set, so refuse — but say what to do instead of answering an opaque 400.
+    if (body.all === true && Object.keys(body).length === 1) {
+      return badRequest('This page still runs an older cleanup client that cannot review the exact set. Reload the page, then empty the trash again.')
+    }
     if (Object.keys(body).length !== 1 || !Array.isArray(body.entryIds)) {
       return badRequest('Purging requires explicit entryIds. To empty the trash, use cleanup.trash.purge.review.')
     }

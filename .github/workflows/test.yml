@@ -3,6 +3,7 @@ name: test
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -116,3 +117,26 @@ jobs:
             test/lock.test.mjs \
             test/contract.test.mjs \
             test/package.test.mjs
+  # Manual probe for the one measured exclusion above. `test/engine.test.mjs` is the destructive-path
+  # suite (delete/restore/purge/lease/admission/deferred) and already skips its own win32 cases
+  # individually, so the per-file exclusion may be narrower than it needs to be. Run this job to see
+  # the real NTFS failure list before deciding whether `windows-native` can simply run `npm test`.
+  windows-full:
+    name: Windows / Node 22 full suite (manual)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install devDependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Full suite on NTFS
+        run: npm test

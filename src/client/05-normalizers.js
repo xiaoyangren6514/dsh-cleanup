@@ -595,9 +595,20 @@
       }
       // 0.6.3 A2/H: write health. A Host that could not read the log also reports healthy:false with
       // `lastError`, so the section can explain an empty-looking history instead of hiding it.
-      const rawHealth = value.health && typeof value.health === 'object' && !Array.isArray(value.health)
+      // 0.6.6: a Host older than 0.6.6 reports the same fields at the top level. Read the block when
+      // it exists and fall back to the flat payload; a payload carrying neither stays `null`, so an
+      // ancient Host cannot turn "unknown" into a false "the audit log is broken" banner.
+      const nestedHealth = value.health && typeof value.health === 'object' && !Array.isArray(value.health)
         ? value.health
         : null
+      const flatHealth = typeof value.healthy === 'boolean'
+        || typeof value.writeFailures === 'number'
+        || typeof value.lastWriteAt === 'number'
+        || typeof value.lastError === 'string'
+        || typeof value.lastRotationError === 'string'
+        ? value
+        : null
+      const rawHealth = nestedHealth !== null ? nestedHealth : flatHealth
       const health = rawHealth === null
         ? null
         : {

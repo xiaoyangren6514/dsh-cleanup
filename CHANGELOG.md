@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.6] - 2026-12-08
+
+Review remediation for the 0.6.5 line: two surfaces that hid a broken audit log, a lower-bound byte
+total that was never projected, a dead plural key, and documentation that described the opposite of
+the shipped lock behaviour. No route, error code or trash-metadata change; every 0.6.5 payload stays
+valid, and a 0.6.5 page keeps working against a 0.6.6 Host.
+
+### Added
+
+- **`inventory.audit.health`.** The write-health fields are now also grouped in a `health` object.
+  The flat fields stay for older clients and always carry the same values.
+- **`inventory.trash.bytesComplete`.** The overview reports `bytesComplete: false` when an entry's
+  metadata could not be read, so the storage header marks the byte total as a lower bound — the same
+  fact `trash.list` already reported.
+- **`BUSY` names the lock file.** A conflict answers `details.lockPath` next to `holderPid` /
+  `heldSince`. A live holder is never taken over, so a claim left behind by a crashed Host whose PID
+  was reused by an unrelated process stays `BUSY` until someone inspects and removes that file.
+
+### Fixed
+
+- **The audit warnings could never appear.** The page read `inventory.audit.health` while every
+  shipped Host reported those fields at the top level, so "the audit log stopped recording" and
+  "rotation failed" were never shown — the one signal that deletions left no trail. The page now
+  reads either shape, and the Host sends both.
+- **A legacy `{ all: true }` purge says what to do.** A page still running the pre-review client is
+  refused with an instruction to reload instead of an opaque `BAD_REQUEST`.
+- **`trash.restored.membersOmitted` rendered its raw key.** Its variants were written as
+  `…membersOmitted.one` / `.other`, while `plural()` resolves `…_one` / `…_other`.
+- **`usage` de-duplicates before the 200-id cap.** Repeating an id no longer turns into a refusal;
+  the cap counts distinct ids, exactly like `measure`.
+
+### Changed
+
+- **`npm run check` verifies every `plural()` call.** A base with no `base`, `_one` or `_other`
+  variant now fails the contract gate instead of shipping a raw key.
+
+### Documentation
+
+- The 0.6.5 lock entry described the opposite of the shipped behaviour: it claimed an unwritable
+  state directory "degrades to in-process serialization" and that a live owner may be taken over
+  after 5 minutes. The implementation refuses loudly (`IO_ERROR`, nothing mutated) and never takes
+  over a live owner. The entry now describes the shipped protocol (atomic `link` of a `wx`-created
+  record holding `{ pid, at, token }`). The annotation of the already-published `v0.6.5` tag still
+  carries the old wording and cannot be rewritten.
+
 ## [0.6.5] - 2026-11-27
 
 Correctness and safety patch for backlog §2.2–§2.8 and the 0.6.3 batch-2 review leftovers. No
@@ -31,11 +76,13 @@ runtime dependencies were added; trash metadata v1/v2 and every existing route s
 ### Added
 
 - **Cross-process mutation lock.** Delete, restore, empty-trash and clear-workspace now also take
-  `<state dir>/mutation.lock` (atomic `wx` create holding `{ pid, at }`; a dead pid is taken over
-  immediately, a live or unknown owner after 5 minutes). A conflict answers the structured
-  `BUSY` error (`details.holderPid`, `details.heldSince`) and the page shows a localized retry
-  message (`error.BUSY`, zh/en). The lock is always released in `finally`; reads never take it; an
-  unwritable state directory degrades to in-process serialization instead of blocking deletion.
+  `<state dir>/mutation.lock` (atomic `link` of a `wx`-created record holding `{ pid, at, token }`;
+  a dead pid is taken over immediately, an unreadable owner after 5 minutes, a live owner never).
+  A conflict answers the structured `BUSY` error (`details.holderPid`, `details.heldSince`,
+  `details.lockPath` since 0.6.6) and the page shows a localized retry message (`error.BUSY`,
+  zh/en). The lock is always released in `finally`; reads never take it; a lock that cannot be
+  created, read or recovered answers `IO_ERROR` and mutates nothing — it never degrades to
+  in-process serialization, which would let a second Host race a delete.
 - **`cleanup_inventory` reports the queue and trash warnings.** The tool value gains
   `deferred: { count, retained, lastRun }` and `trash.overRetention` / `trash.overCapacity`, with
   matching notes.

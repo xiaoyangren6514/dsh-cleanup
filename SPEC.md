@@ -160,6 +160,10 @@ Request: `{}`.
   "trash": { "root": "/Users/x/.dsh/trash/dsh-cleanup", "entries": 2, "bytes": 4096,
              "oldestMovedAt": 1730000000000, "overRetention": false, "overCapacity": false,
              "suggestedEntryIds": [] },   // oldest entries whose purge gets under trashMaxBytes
+             // optional, present only when they apply:
+             //   "truncated": true       — enumeration hit its cap, so counts/bytes are lower bounds
+             //   "bytesComplete": false  — an entry meta was unreadable, so `bytes` is a lower bound
+             //   "unavailable": true, "code": "TRASH_UNAVAILABLE" — the configured root cannot be used
   "workspaces": [{
     "id": "ws-…",
     "path": "/abs/dir",            // registry canonical path
@@ -201,6 +205,9 @@ Request: `{}`.
     "lastError": null,               // last append failure message, or null
     "lastRotationError": null,       // last rotation trouble, or null
     "lastStartup": { "at": 0, "applied": 0, "skipped": 0, "failed": 0 },   // or null
+    // 0.6.6: the same five health fields grouped; the flat fields above stay for older clients
+    "health": { "healthy": true, "writeFailures": 0, "lastWriteAt": 1730000000000,
+                "lastError": null, "lastRotationError": null },
     "recent": [ { "at": 0, "source": "immediate", "action": "delete", "mode": "trash",
                   "targets": [ { "kind": "session", "id": "session-…" } ],
                   "status": "trashed", "code": null, "bytes": 0,
@@ -220,7 +227,9 @@ health: auditing never blocks a deletion (§5.9), so this is how the UI can tell
 trail stopped recording. `healthy` describes the **current** append state (a later success clears
 `lastError` and is healthy again); `writeFailures` is the cumulative count since start. A rotation
 failure leaves `lastRotationError` while appends continue — the file may stay above `auditMaxBytes`
-until a rotation succeeds. A record's `items` (≤64), `entries` (≤50, purge) and `entryIds` (≤200) are
+until a rotation succeeds. Since 0.6.6 the same five fields are also grouped as `audit.health`; the
+flat fields stay and always carry the same values, so a client may read either shape — a Host older
+than 0.6.6 sends only the flat fields. A record's `items` (≤64), `entries` (≤50, purge) and `entryIds` (≤200) are
 optional bounded detail; they are omitted when empty.
 
 ### 4.2 `POST /api/cleanup.measure`
@@ -607,7 +616,9 @@ settings object). Bounds: `maxScanEntries`
 ### 4.10 `POST /api/cleanup.usage`
 
 Request `{ "sessionIds": ["session-…", …] }` — 1 to 200 ids, each a non-empty string; an empty list,
-a non-array, a non-string element, or more than 200 ids answers `BAD_REQUEST`.
+a non-array, a non-string element, or more than 200 ids answers `BAD_REQUEST`. Duplicates are
+de-duplicated **before** the cap is applied, so the cap counts distinct ids — the same order
+`measure` uses.
 
 ```jsonc
 {
@@ -1117,7 +1128,10 @@ discards the restoration metadata. Incomplete entries remain visible for retry. 
 directories are created with mode `0o700`. The marker and `meta.json` are `0o600`.
 
 Restore, purge and planned execution share the mutation lock across cooperating Hosts in the same
-state directory. A read can briefly show a prepared entry whose payload has yet to move.
+state directory. A read can briefly show a prepared entry whose payload has yet to move. A conflict
+answers `BUSY` with `details.holderPid`, `details.heldSince` and, since 0.6.6, `details.lockPath`.
+A live holder is never taken over, so a claim left behind by a crashed Host whose pid was reused by
+an unrelated process stays `BUSY` until someone inspects and removes that file.
 
 ## 6. Host: read-only agent tool
 

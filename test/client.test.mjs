@@ -1693,9 +1693,13 @@ test('page store: a partial purge exposes failures and retries its frozen plan',
   await store.loadTrash()
   await store.requestPurgeAll()
   const failure = { id: 'entry-2', status: 'failed', code: 'IO_ERROR', message: 'could not remove file' }
-  world.deferred.push({ promise: Promise.resolve({ json: async () => ({
+  world.deferred.push({
+    promise: Promise.resolve({
+      json: async () => ({
     ok: true, purged: 1, bytes: 10, missing: 1, failed: 1, results: [failure], purgePlanId: 'reviewed-trash', retryable: true,
-  }) }) })
+      })
+    })
+  })
   await sleep(460)
   await store.requestPurgeAll()
   assert.deepEqual(store.getSnapshot().actionNotice.failures, [failure])
@@ -4703,6 +4707,57 @@ test('0.6.3 audit: write health, per-item outcome and purged entries are shown',
   assert.match(text, /共 2 项 · 1 项失败/, 'per-item outcomes are summarized')
   assert.match(text, /回收站条目 2 项/, 'purged entries are summarized')
   store.dispose()
+})
+
+test('0.6.6 audit: a flat write-health payload from an older Host still surfaces both warnings', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  // A Host older than 0.6.6 reports the health fields at the top level of `inventory.audit`. These
+  // warnings are the only trace of "deletions happened with no audit trail", so they must not
+  // depend on the newer `health` block being present.
+  world.setAudit(() => ({
+    enabled: true,
+    healthy: false,
+    writeFailures: 3,
+    lastWriteAt: 5,
+    lastError: 'disk full: audit.jsonl is not writable',
+    lastRotationError: 'EBUSY: rotated file is locked',
+    recent: [],
+    lastStartup: null,
+  }))
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  store.setTab('settings')
+  await waitFor(() => store.getSnapshot().settingsLoaded === true, 'settings loaded')
+  const page = mountSettingsPage(world, store)
+  const text = collectText(page.render())
+  assert.match(text, /审计日志写入异常/, 'a flat unhealthy payload is surfaced above the list')
+  assert.match(text, /disk full/, 'the last error is shown')
+  assert.match(text, /审计日志轮转失败/, 'a rotation failure is reported separately')
+  assert.match(text, /EBUSY/, 'the rotation error text is shown')
+  store.dispose()
+})
+
+test('0.6.6 locale: every plural() base resolves to a dictionary variant', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const dicts = world.localeState.dicts
+  assert.ok(dicts && dicts.zh && dicts.en, 'the client registers zh and en dictionaries')
+  const bases = new Set()
+  for (const match of source.matchAll(/plural\(\s*t\s*,\s*'([a-zA-Z0-9_.]+)'/g)) bases.add(match[1])
+  assert.ok(bases.size > 0, 'the client calls plural() with literal bases')
+  for (const base of bases) {
+    for (const locale of ['zh', 'en']) {
+      const dict = dicts[locale]
+      const resolvable = Object.prototype.hasOwnProperty.call(dict, base)
+        || Object.prototype.hasOwnProperty.call(dict, `${base}_other`)
+        || Object.prototype.hasOwnProperty.call(dict, `${base}_one`)
+      assert.ok(resolvable, `plural('${base}') has no ${locale} variant (base, _one or _other)`)
+    }
+  }
 })
 
 test('0.6.3 deferred: a persistenceError is surfaced in the last-run details', async () => {

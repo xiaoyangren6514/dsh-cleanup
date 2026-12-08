@@ -51,6 +51,7 @@ test('the contract script passes on this checkout and prints its summaries', asy
   assert.match(stdout, /routes: (\d+) implemented, \1 documented/)
   assert.match(stdout, /error \+ \d+ warning emitted/)
   assert.match(stdout, /client locale: \d+ keys, \d+ plural bases/)
+  assert.match(stdout, /plural calls: \d+ bases, all resolvable/)
 })
 
 test('the contract script fails with a named drift on a throw-away copy and never touches the checkout', async () => {
@@ -108,6 +109,40 @@ test('the contract script fires on a new route that is documented but not implem
       },
     )
     assert.equal(await sha256Of(path.join(ROOT, 'index.js')), indexBefore, 'the checkout must stay untouched')
+  } finally {
+    await fsp.rm(tempRoot, { recursive: true, force: true })
+  }
+})
+
+test('the contract script fires on a plural() base with no resolvable variant, and never touches the checkout', async () => {
+  // `plural()` resolves `base_<category>` → `base_other` → `base_one` → the bare base. A base whose
+  // variants were written with a dotted suffix renders the raw key at runtime, which the literal-key
+  // gate cannot see because `plural(t, 'base'` is not a `t('base'` call. The gate must name it.
+  const clientBefore = await sha256Of(path.join(ROOT, 'client.js'))
+  const tempRoot = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-contract-plural-')))
+  try {
+    const copyRoot = path.join(tempRoot, 'plugin')
+    await copyPluginSurface(copyRoot)
+    // The generated client.js and its source fragment must drift together, or the stale-client gate
+    // fires first and hides the plural drift this case is about.
+    for (const relative of ['client.js', path.join('src', 'client', '14-trash.js')]) {
+      const file = path.join(copyRoot, relative)
+      const text = await fsp.readFile(file, 'utf8')
+      const drifted = text.split("plural(t, 'trash.restored.membersOmitted'").join("plural(t, 'trash.restored.omittedProbe'")
+      assert.notEqual(drifted, text, `the plural-drift fixture must rewrite ${relative}`)
+      await fsp.writeFile(file, drifted)
+    }
+    await assert.rejects(
+      () => runContractCheck(copyRoot),
+      (error) => {
+        assert.notEqual(error.code, 0, 'drift must exit non-zero')
+        const output = `${error.stdout ?? ''}${error.stderr ?? ''}`
+        assert.match(output, /contract check failed/)
+        assert.match(output, /plural\(\) base "trash\.restored\.omittedProbe" has no base, _one or _other variant/, 'the failure names the unresolvable base')
+        return true
+      },
+    )
+    assert.equal(await sha256Of(path.join(ROOT, 'client.js')), clientBefore, 'the checkout must stay untouched')
   } finally {
     await fsp.rm(tempRoot, { recursive: true, force: true })
   }

@@ -519,6 +519,8 @@ describe('inventory', () => {
     assert.deepEqual(response.audit, {
       enabled: true, healthy: true, writeFailures: 0, lastWriteAt: null,
       lastError: null, lastRotationError: null, lastStartup: null, recent: [],
+      // 0.6.6: the page reads the block; the flat fields stay for older clients.
+      health: { healthy: true, writeFailures: 0, lastWriteAt: null, lastError: null, lastRotationError: null },
     })
     assert.equal(response.truncated, false)
     // SPEC §4.1: the cap is on the wire so consumers never hardcode it.
@@ -762,6 +764,8 @@ describe('inventory', () => {
       overRetention: false,
       overCapacity: false,
       suggestedEntryIds: [],
+      // entry-b has no readable meta, so its 0 bytes make the total a lower bound.
+      bytesComplete: false,
     })
   })
 
@@ -2597,6 +2601,21 @@ describe('mutation lock hardening inside the engine', () => {
     assert.deepEqual(await trashEntries(world), [])
   })
 
+  test('a BUSY answer names the lock file so a stuck claim can be inspected', async () => {
+    // A live holder is never taken over, so a claim left behind by a crashed Host whose PID was
+    // reused by an unrelated process stays BUSY forever. The user needs the path to inspect it.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    await fsp.mkdir(world.stateDir, { recursive: true })
+    const lockPath = path.join(world.stateDir, 'mutation.lock')
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: 0, token: 'stuck-live-holder' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'BUSY')
+    assert.equal(response.error.details.lockPath, lockPath)
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+  })
+
   test('the permanent switch is re-read under the mutation lock before the first mutation', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
     const engine = world.engine()
@@ -3228,6 +3247,23 @@ describe('trash list query and pagination', () => {
     assert.equal(rest.truncated, false)
     assert.equal(rest.nextOffset, null)
   })
+
+  test('inventory.trash marks an unreadable entry meta as an incomplete byte total', async () => {
+    // The overview header prints `>=` when the byte total is a lower bound. An entry whose meta
+    // cannot be read contributes 0 bytes, so the total must be reported as incomplete rather than
+    // exact — the same fact trash.list already reports.
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'abc' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const [entry] = await trashEntries(world)
+    await fsp.rm(path.join(entry.entryDir, 'meta.json'))
+    const inventory = await engine.inventory()
+    assert.equal(inventory.trash.entries, 1)
+    assert.equal(inventory.trash.bytesComplete, false, 'the overview reports its byte total as a lower bound')
+    const listed = await engine.trashList()
+    assert.equal(listed.bytesComplete, false, 'trash.list already reported the same fact')
+  })
 })
 
 describe('trash current-root validation', () => {
@@ -3414,14 +3450,16 @@ describe('trash purge review protocol', () => {
     const world = await makeWorld({ sessions: [{ id: 'left' }, { id: 'right' }] })
     let failedEntryDir = null
     let blockMetadata = false
-    const engine = world.engine({ fsOps: {
+    const engine = world.engine({
+      fsOps: {
       unlink: async (target, ...rest) => {
         if (blockMetadata && target === path.join(failedEntryDir, 'meta.json')) {
           throw Object.assign(new Error('metadata temporarily unavailable'), { code: 'EIO' })
         }
         return nodeFs.unlink(target, ...rest)
       },
-    } })
+      }
+    })
     const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'left' }, { kind: 'session', id: 'right' }] }))
     const done = await engine.execute({ planId: plan.planId })
     const [left, right] = done.result.items
@@ -5148,6 +5186,39 @@ describe('audit log (SPEC §5.9)', () => {
     assert.equal(typeof inventory.audit.lastWriteAt, 'number')
   })
 
+  test('inventory.audit carries the write-health block as `health` next to the flat fields', async () => {
+    // The page reads `inventory.audit.health`; the flat fields stay for older clients. Both must
+    // describe the same log, so the block can never disagree with the top-level values.
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const engine = world.engine()
+    const healthy = await engine.inventory()
+    assert.equal(healthy.audit.healthy, true)
+    assert.deepEqual(healthy.audit.health, {
+      healthy: true,
+      writeFailures: 0,
+      lastWriteAt: null,
+      lastError: null,
+      lastRotationError: null,
+    })
+  })
+
+  test('a failed audit write is reported through inventory.audit.health', async () => {
+    // A log that cannot be written is a silent data-loss mode: the deletion still happens, so the
+    // only trace is the health block. The page must be able to show it.
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'abc' }] })
+    const blocker = path.join(world.root, 'not-a-directory')
+    await fsp.writeFile(blocker, 'x')
+    const engine = world.engine({ config: { auditFile: path.join(blocker, 'audit.jsonl') } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true, 'auditing never blocks the deletion')
+    const inventory = await engine.inventory()
+    assert.equal(inventory.audit.healthy, false)
+    assert.equal(inventory.audit.health.healthy, false, 'the health block says the log is broken')
+    assert.equal(inventory.audit.health.writeFailures, 1)
+    assert.equal(typeof inventory.audit.health.lastError, 'string')
+    assert.equal(inventory.audit.health.lastError, inventory.audit.lastError, 'block and flat field agree')
+  })
+
   test('a trash purge records the entries it actually removed', async () => {
     const world = await makeWorld({
       workspaces: [{ id: 'ws1', files: { 'a.txt': 'hello' } }],
@@ -5249,6 +5320,7 @@ describe('audit log (SPEC §5.9)', () => {
     assert.deepEqual(inventory.audit, {
       enabled: false, healthy: true, writeFailures: 0, lastWriteAt: null,
       lastError: null, lastRotationError: null, lastStartup: null, recent: [],
+      health: { healthy: true, writeFailures: 0, lastWriteAt: null, lastError: null, lastRotationError: null },
     })
   })
 
@@ -7506,6 +7578,20 @@ describe('usage (SPEC §4.10/§5.11)', () => {
     assert.equal(deduped.ok, true)
     assert.deepEqual(Object.keys(deduped.usage).sort(), [ids[0], ids[1]].sort())
     assert.equal(deduped.usage[ids[0]].requestCount, 1, 'a duplicate id is one row, not two requests')
+  })
+
+  test('de-duplicates before the 200-id cap, so 201 repeated ids are accepted', async () => {
+    // SPEC §4.10 promises "1 to 200 ids … duplicate ids are de-duplicated silently". The cap counts
+    // distinct ids, exactly like `measure`, so a client that repeats an id is not punished for it.
+    const world = await makeWorld({})
+    const sessionQuery = makeSessionQuery()
+    sessionQuery.sessions.set('s1', readableSession('s1', [usageEvent('m-1', 1, 0, 0, 1)]))
+    const engine = world.engine({ sessionQuery: sessionQuery.query })
+    const response = await engine.usage({ sessionIds: Array.from({ length: 201 }, () => 's1') })
+    assert.equal(response.ok, true, `201 repeated ids are one distinct id: ${JSON.stringify(response)}`)
+    assert.deepEqual(Object.keys(response.usage), ['s1'])
+    const overCap = await engine.usage({ sessionIds: Array.from({ length: 201 }, (_, index) => `session-${index}`) })
+    assertFail(overCap, 'BAD_REQUEST', '201 distinct ids are still refused')
   })
 
   test('folds through the seam and omits an empty failed map', async () => {

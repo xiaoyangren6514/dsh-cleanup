@@ -449,8 +449,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
       'measure.logSnapshot': '会话日志文件大小',
       'measure.sharedStorage': '无独立日志大小',
-      'trash.restored.membersOmitted.one': '{count} 个会话超出成员记录上限',
-      'trash.restored.membersOmitted.other': '{count} 个会话超出成员记录上限',
+      'trash.restored.membersOmitted_one': '{count} 个会话超出成员记录上限',
+      'trash.restored.membersOmitted_other': '{count} 个会话超出成员记录上限',
       'sessions.wizard.partialSummary': '至少匹配 {count} 个会话 · {size}',
       'sessions.usage.partial': '用量不完整',
       'sessions.filter.label': '归档状态',
@@ -1070,8 +1070,8 @@ window.__ModuleLoader__.load({
       'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
       'measure.logSnapshot': 'Session log file size',
       'measure.sharedStorage': 'No individual log size',
-      'trash.restored.membersOmitted.one': '{count} session exceeded the saved membership limit',
-      'trash.restored.membersOmitted.other': '{count} sessions exceeded the saved membership limit',
+      'trash.restored.membersOmitted_one': '{count} session exceeded the saved membership limit',
+      'trash.restored.membersOmitted_other': '{count} sessions exceeded the saved membership limit',
       'sessions.wizard.partialSummary': 'At least {count} matching sessions · {size}',
       'sessions.usage.partial': 'Partial usage',
       'sessions.filter.label': 'Archive status',
@@ -2363,9 +2363,20 @@ window.__ModuleLoader__.load({
       }
       // 0.6.3 A2/H: write health. A Host that could not read the log also reports healthy:false with
       // `lastError`, so the section can explain an empty-looking history instead of hiding it.
-      const rawHealth = value.health && typeof value.health === 'object' && !Array.isArray(value.health)
+      // 0.6.6: a Host older than 0.6.6 reports the same fields at the top level. Read the block when
+      // it exists and fall back to the flat payload; a payload carrying neither stays `null`, so an
+      // ancient Host cannot turn "unknown" into a false "the audit log is broken" banner.
+      const nestedHealth = value.health && typeof value.health === 'object' && !Array.isArray(value.health)
         ? value.health
         : null
+      const flatHealth = typeof value.healthy === 'boolean'
+        || typeof value.writeFailures === 'number'
+        || typeof value.lastWriteAt === 'number'
+        || typeof value.lastError === 'string'
+        || typeof value.lastRotationError === 'string'
+        ? value
+        : null
+      const rawHealth = nestedHealth !== null ? nestedHealth : flatHealth
       const health = rawHealth === null
         ? null
         : {

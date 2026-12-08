@@ -221,6 +221,17 @@ async function main() {
   for (const base of pluralBases) {
     if (!enKeys.includes(`${base}_other`)) fail(`locale: plural base "${base}" has no _other variant`)
   }
+  // `plural(t, 'base', n)` resolves `base_<category>` → `base_other` → `base_one` → the bare base.
+  // The literal-key gate above cannot see these calls (they are `plural(t, 'base'`, not `t('base')`),
+  // so a base whose variants were written with a dotted suffix (`base.one`) would silently render
+  // the raw key at runtime.
+  const pluralCalls = unique(matches(clientSource, /\bplural\(\s*t\s*,\s*'([a-zA-Z0-9_.]+)'/g))
+  for (const base of pluralCalls) {
+    const resolvable = enKeys.includes(base)
+      || enKeys.includes(`${base}_other`)
+      || enKeys.includes(`${base}_one`)
+    if (!resolvable) fail(`locale: plural() base "${base}" has no base, _one or _other variant`)
+  }
   // Only settings-response codes rendered from the Host message by design are exempt: every
   // envelope/warning code the engine can put in front of a user MUST have a translation.
   const translationExempt = new Set(['EXISTING_DATA_STAYS'])
@@ -235,6 +246,7 @@ async function main() {
     }
   }
   notes.push(`client locale: ${enKeys.length} keys, ${pluralBases.length} plural bases, ${literalKeys.length} literal keys`)
+  notes.push(`plural calls: ${pluralCalls.length} bases, all resolvable`)
 
   // Published mirrors: `locale/ui/en.json` and `locale/ui/zh.json` are generated from the inline
   // dictionaries above and ship in the package, so a packaged copy must stay identical to the
