@@ -563,7 +563,7 @@ describe('inventory', () => {
     assert.equal(byId.get('s1').archived, false)
     assert.equal(byId.get('s1').pinned, true)
     assert.equal(byId.get('s1').deletable, true)
-    assert.equal(byId.get('s2').workspaceId, null)
+    assert.equal(byId.get('s2').workspaceId, 'ws1', 'a subagent inherits its known ancestor workspace')
     assert.equal(byId.get('s2').origin, 'subagent')
     assert.equal(byId.get('s2').parentSessionId, 's1')
     assert.equal(byId.get('s2').archived, true)
@@ -689,6 +689,26 @@ describe('inventory', () => {
     assert.equal(pending.deletable, true)
     assert.deepEqual(pending.blockerCodes, [])
     assert.equal(pending.bytesSource, 'none')
+  })
+
+  test('projects an unregistered subagent into its nearest explicit ancestor workspace', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws1', sessionIds: ['root'] },
+        { id: 'ws2', sessionIds: ['adopted'] },
+      ],
+      sessions: [
+        { id: 'root', createdAt: 1000 },
+        { id: 'child', createdAt: 1100, origin: 'subagent', parentSession: 'root' },
+        { id: 'adopted', createdAt: 1200, origin: 'subagent', parentSession: 'root' },
+        { id: 'side', createdAt: 1300, origin: 'side', parentSession: 'root' },
+      ],
+    })
+    const response = await world.engine().inventory()
+    const byId = new Map(response.sessions.map((row) => [row.id, row]))
+    assert.equal(byId.get('child').workspaceId, 'ws1')
+    assert.equal(byId.get('adopted').workspaceId, 'ws2', 'explicit membership wins over the ancestor')
+    assert.equal(byId.get('side').workspaceId, null)
   })
 
   test('truncates the session list at 2000 and reports it', async () => {
@@ -1063,6 +1083,26 @@ describe('plan: session targets', () => {
     assert.deepEqual(plan.warnings, [])
   })
 
+  test('a session plan projects an unregistered subagent into its ancestor workspace', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', sessionIds: ['root'] }],
+      sessions: [
+        { id: 'root', createdAt: 1 },
+        { id: 'mid', createdAt: 2, origin: 'subagent', parentSession: 'root' },
+        { id: 'leaf', createdAt: 3, origin: 'subagent', parentSession: 'mid' },
+      ],
+    })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 'leaf' }], mode: 'trash' }))
+    assert.equal(plan.items.find((item) => item.id === 'leaf').workspaceId, 'ws1')
+    // Even when descendants are not included (the plan does not otherwise need the full listing),
+    // the projection still comes from the one loaded snapshot rather than a cwd guess.
+    const single = planOf(
+      await engine.plan({ targets: [{ kind: 'session', id: 'mid' }], mode: 'trash', includeDescendants: false }),
+    )
+    assert.equal(single.items.find((item) => item.id === 'mid').workspaceId, 'ws1')
+  })
+
   test('a session with no stored location is a registration-only item', async () => {
     const world = await makeWorld({ sessions: [{ id: 'unborn', unborn: true }] })
     const engine = world.engine()
@@ -1310,6 +1350,8 @@ describe('plan: workspace targets', () => {
     ])
     assert.equal(sessions[0].workspaceId, 'ws1')
     assert.equal(sessions[1].workspaceId, null)
+    assert.equal(sessions[2].workspaceId, 'ws1', 'the subagent descendant inherits its parent workspace')
+    assert.equal(sessions[3].workspaceId, 'ws1', 'the grandchild inherits through the known ancestor chain')
     assert.deepEqual(plan.totals, { workspaces: 1, sessions: 4, files: 6, dirs: 1, bytes: 13 })
     assert.deepEqual(plan.warnings, [])
   })
@@ -5700,7 +5742,7 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     const engine = world.engine()
     assert.deepEqual(
       (await engine.candidates({ filters: { workspaceId: 'ws1' } })).candidates.map((candidate) => candidate.id),
-      ['sOld'],
+      ['sSubagent', 'sOld'],
     )
     const emptyWorkspace = await engine.candidates({ filters: { workspaceId: 'wsEmpty' } })
     assert.deepEqual(emptyWorkspace.candidates, [])
@@ -5940,6 +5982,61 @@ describe('cleanup wizard candidates (SPEC §4.9)', () => {
     assert.deepEqual(response.totals, { count: 3, bytes: 12, bytesComplete: false, unknownSizeCount: 2 })
     const deletable = await engine.candidates({ filters: { requireDeletable: true } })
     assert.deepEqual(deletable.candidates.map((candidate) => candidate.id).sort(), ['jsonl', 'pending'])
+  })
+
+  test('a subagent without explicit registry membership inherits its nearest known ancestor workspace', async () => {
+    const world = await makeWorld({
+      workspaces: [
+        { id: 'ws1', sessionIds: ['root'] },
+        { id: 'ws2', sessionIds: ['adopted'] },
+      ],
+      sessions: [
+        { id: 'root', createdAt: 1000 },
+        { id: 'mid', createdAt: 1100, origin: 'subagent', parentSession: 'root' },
+        { id: 'leaf', createdAt: 1200, origin: 'subagent', parentSession: 'mid' },
+        { id: 'adopted', createdAt: 1300, origin: 'subagent', parentSession: 'root' },
+        { id: 'side', createdAt: 1400, origin: 'side', parentSession: 'root' },
+        { id: 'orphan', createdAt: 1500, origin: 'subagent', parentSession: 'missing' },
+        { id: 'cycleA', createdAt: 1600, origin: 'subagent', parentSession: 'cycleB' },
+        { id: 'cycleB', createdAt: 1700, origin: 'subagent', parentSession: 'cycleA' },
+      ],
+    })
+    const engine = world.engine()
+    const response = await engine.candidates({})
+    const byId = new Map(response.candidates.map((candidate) => [candidate.id, candidate]))
+    assert.equal(byId.get('root').workspaceId, 'ws1')
+    assert.equal(byId.get('mid').workspaceId, 'ws1', 'a direct subagent inherits the explicit parent membership')
+    assert.equal(byId.get('leaf').workspaceId, 'ws1', 'the nearest known ancestor is inherited transitively')
+    assert.equal(byId.get('adopted').workspaceId, 'ws2', 'explicit registry membership always wins')
+    assert.equal(byId.get('side').workspaceId, null, 'a non-subagent Session is never guessed into a workspace')
+    assert.equal(byId.get('orphan').workspaceId, null, 'an unknown parent chain contributes nothing')
+    assert.equal(byId.get('cycleA').workspaceId, null, 'a parent cycle never hangs or inherits')
+    assert.equal(byId.get('cycleB').workspaceId, null)
+    // The workspace filter must use the same projection, otherwise the UI cannot select the family.
+    const inWs1 = await engine.candidates({ filters: { workspaceId: 'ws1' } })
+    assert.deepEqual(inWs1.candidates.map((candidate) => candidate.id), ['root', 'mid', 'leaf'])
+    assert.equal(inWs1.total, 3)
+    const inWs2 = await engine.candidates({ filters: { workspaceId: 'ws2' } })
+    assert.deepEqual(inWs2.candidates.map((candidate) => candidate.id), ['adopted'])
+  })
+
+  test('ancestor inheritance stops at the chain depth ceiling', async () => {
+    const sessions = [{ id: 'c0', unborn: true, createdAt: 1000 }]
+    for (let index = 1; index <= 130; index += 1) {
+      sessions.push({
+        id: `c${index}`,
+        unborn: true,
+        createdAt: 1000 + index,
+        origin: 'subagent',
+        parentSession: `c${index - 1}`,
+      })
+    }
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', sessionIds: ['c0'] }], sessions })
+    const response = await world.engine().candidates({ limit: 500 })
+    const byId = new Map(response.candidates.map((candidate) => [candidate.id, candidate]))
+    assert.equal(byId.get('c128').workspaceId, 'ws1', '128 parent hops are still followed')
+    assert.equal(byId.get('c129').workspaceId, null, 'the chain depth ceiling stops the walk')
+    assert.equal(byId.get('c130').workspaceId, null)
   })
 
   test('inactiveForDays uses only a labelled JSONL artifact mtime; unreliable sources are skipped', async () => {
