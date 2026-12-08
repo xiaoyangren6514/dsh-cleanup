@@ -1682,7 +1682,10 @@ describe('deferred-deletion routes and start-up hook', () => {
     assert.equal(trashEntries.length, 1)
     const document = await readDeferredQueue(world)
     assert.equal(document.lastRun.results[0].status, 'trashed')
-    assert.ok(logs.some((message) => /applied 1 deferred deletion/.test(message)), 'the start-up run is logged')
+    // The log line is written from runDeferred()'s continuation, which runs after the queue document
+    // is already on disk: wait for it instead of assuming it landed inside the polling interval.
+    const logged = await waitFor(() => logs.some((message) => /applied 1 deferred deletion/.test(message)))
+    assert.equal(logged, true, 'the start-up run is logged')
     await dispose()
   })
 
