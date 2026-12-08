@@ -2377,26 +2377,101 @@ describe('directory identity immediately before mutation', () => {
     assert.equal(await fsp.readFile(path.join(reviewedS2, 'log.jsonl'), 'utf8'), 'replacement\n')
   })
 
-  test('a workspace inside-more-than-the-probe-cap is blocked instead of partially verified', async () => {
-    // Only 32 stored session write leases are probed per workspace. Beyond that bound the plan can
-    // no longer prove no other Host is writing inside the directory, so it must fail closed.
-    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
-    for (let index = 0; index < 33; index += 1) {
+  /**
+   * Seed `count` stored sessions whose recorded cwd is the workspace directory, without materializing
+   * logs: the write-lease probe still has to verify every one of them.
+   */
+  function seedInsideSessions(world, count) {
+    for (let index = 0; index < count; index += 1) {
       world.snapshots.set(`inside-${index}`, { header: { id: `inside-${index}`, cwd: world.dirOf('ws1'), createdAt: index } })
+    }
+  }
+
+  test('33 writer-free inside sessions are exhaustively verified and the directory is deleted', async () => {
+    // The old probe stopped after 32 sessions and refused the plan. A normal workspace with a few
+    // dozen historical sessions must still be deletable when every lease is free.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    seedInsideSessions(world, 33)
+    const opened = []
+    world.persistence.open = async (id) => {
+      opened.push(id)
+      return { close: async () => {} }
     }
     const engine = world.engine()
     const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
-    const blocker = plan.blockers.find((entry) => entry.workspaceId === 'ws1' && entry.code === 'IO_ERROR')
-    assert.ok(blocker, `expected an IO_ERROR blocker: ${JSON.stringify(plan.blockers)}`)
-    assert.match(blocker.message, /32|verify/i)
+    assert.equal(plan.blockers.some((entry) => entry.code === 'IO_ERROR' || entry.code === 'WORKSPACE_HAS_LIVE_SESSIONS'), false)
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true)
+    assert.deepEqual(response.result.items.map((item) => item.status), ['trashed'])
+    assert.equal(new Set(opened).size, 33, 'every inside session was probed, not just the first 32')
+    await assertGone(world.dirOf('ws1'), 'the workspace directory')
+  })
+
+  test('a busy 33rd session blocks the workspace only after the whole set is probed', async () => {
+    // The lease conflict is on the last session, beyond the old 32-session window. The chunked probe
+    // must reach it and fail closed instead of deleting while an unseen writer holds it.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    seedInsideSessions(world, 33)
+    const opened = []
+    world.persistence.open = async (id) => {
+      opened.push(id)
+      if (id === 'inside-32') {
+        const error = new Error('Session log is already owned by another writer')
+        error.name = 'SessionAlreadyOwnedError'
+        throw error
+      }
+      return { close: async () => {} }
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const blocker = plan.blockers.find((entry) => entry.workspaceId === 'ws1' && entry.code === 'WORKSPACE_HAS_LIVE_SESSIONS')
+    assert.ok(blocker, `expected a live-writer blocker: ${JSON.stringify(plan.blockers)}`)
+    assert.match(blocker.message, /inside-32/)
+    assert.equal(opened.length, 33, 'the probe reached the last session')
     const response = await engine.execute({ planId: plan.planId })
     assertFail(response, 'STATE_CHANGED')
     await assertExists(world.dirOf('ws1'), 'the workspace directory')
     assert.equal(world.entities.has('ws1'), true)
   })
+
+  test('a writer probe that exceeds the verified budget fails closed', async () => {
+    // Exhaustive probing is bounded by the existing scan budget. A slow backend must block the plan
+    // (IO_ERROR) instead of deleting after a partial check.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    seedInsideSessions(world, 33)
+    world.persistence.open = async () => {
+      world.clock.advance(60_000)
+      return { close: async () => {} }
+    }
+    const engine = world.engine({ config: { scanTimeoutMs: 1 } })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    const blocker = plan.blockers.find((entry) => entry.workspaceId === 'ws1' && entry.code === 'IO_ERROR')
+    assert.ok(blocker, `expected an IO_ERROR blocker: ${JSON.stringify(plan.blockers)}`)
+    assert.match(blocker.message, /budget/i)
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+  })
 })
 
 describe('mutation lock hardening inside the engine', () => {
+  test('a lock held by a live process answers BUSY even when its timestamp is ancient', async () => {
+    // The holder may be paused (debugger, suspended laptop) rather than dead. A live PID is a
+    // confirmed owner, so age alone must never let this Host take the lock and delete concurrently.
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', includeSessions: false }))
+    await fsp.mkdir(world.stateDir, { recursive: true })
+    const lockPath = path.join(world.stateDir, 'mutation.lock')
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: 0, token: 'old-live-holder' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'BUSY')
+    assert.equal(response.error.details.holderPid, process.ppid)
+    await assertExists(world.dirOf('ws1'), 'the workspace directory')
+    assert.equal(world.entities.has('ws1'), true)
+    assert.equal(JSON.parse(await fsp.readFile(lockPath, 'utf8')).token, 'old-live-holder', 'the live claim is untouched')
+  })
+
   test('a lock path that cannot be created answers IO_ERROR and mutates nothing', async () => {
     const world = await makeWorld({ workspaces: [{ id: 'ws1' }] })
     const engine = world.engine()
