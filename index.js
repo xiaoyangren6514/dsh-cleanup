@@ -60,7 +60,7 @@ const ROUTE_DEFINITIONS = Object.freeze([
   // Reveal a Host-resolved directory in the platform file manager (SPEC §4.11); never a caller path.
   ['/api/cleanup.open', (engine, body) => engine.open(body)],
   // Deferred deletions: the only safe way to delete a Session opened in this app run, applied at the
-  // next Host start before any Agent exists.
+  // next Host start, with browser transports gated until the start-up run settles.
   ['/api/cleanup.defer', (engine, body) => engine.defer(body)],
   ['/api/cleanup.deferred.list', (engine) => engine.deferredList()],
   ['/api/cleanup.deferred.cancel', (engine, body) => engine.deferredCancel(body)],
@@ -112,6 +112,56 @@ export function resolveHostHome(ctx) {
     /* fall back */
   }
   return undefined
+}
+
+/**
+ * Hold browser transports at the WebServer waterfall until the start-up deferred run settles.
+ *
+ * The WebServer starts listening independently of this plugin's activation, and an already-open
+ * browser tab reconnects and restores its selected Session as soon as the socket accepts it. That
+ * activation used to win the race against the asynchronous queue run: the Session acquired its
+ * write lease first, so the run could only record `WORKSPACE_HAS_LIVE_SESSIONS` and move the entry
+ * to the retained list. Gating `webserver/request` and `webserver/upgrade` at this plugin boundary
+ * makes the documented ordering real for browser clients without blocking plugin activation itself.
+ * Registration is best-effort: a Host without a WebServer (or a minimal test context without
+ * `inject`/`on`) simply has no transport to gate, and the ordinary liveness checks still refuse to
+ * delete under a live writer.
+ * @param {object} ctx - plugin context.
+ * @param {Promise<unknown>} startupPromise - resolves when the once-per-process deferred run settles.
+ * @param {Function[]} disposers - plugin disposers this registration must join.
+ */
+function registerDeferredStartupGate(ctx, startupPromise, disposers) {
+  if (typeof ctx?.inject !== 'function' || typeof startupPromise?.then !== 'function') return
+  try {
+    ctx.inject(['webServer'], (webCtx) => {
+      try {
+        if (typeof webCtx?.on !== 'function') return
+        let settled = false
+        const gate = async (...args) => {
+          if (!settled) await startupPromise
+          settled = true
+          const next = args[args.length - 1]
+          if (typeof next === 'function') await next()
+        }
+        const offRequest = webCtx.on('webserver/request', gate)
+        const offUpgrade = webCtx.on('webserver/upgrade', gate)
+        let removed = false
+        const release = () => {
+          if (removed) return
+          removed = true
+          settled = true
+          try { offRequest?.() } catch { /* already gone */ }
+          try { offUpgrade?.() } catch { /* already gone */ }
+        }
+        disposers.push(release)
+        void startupPromise.then(release, release)
+      } catch {
+        /* the gate is an ordering hardening, never an activation requirement */
+      }
+    })
+  } catch {
+    /* the gate is an ordering hardening, never an activation requirement */
+  }
 }
 
 export function apply(ctx, config) {
@@ -181,10 +231,15 @@ export function apply(ctx, config) {
   const toolDisposer = registerInventoryTool(ctx, engine)
   if (toolDisposer !== null) disposers.push(toolDisposer)
 
-  // Apply the deferred-deletion queue once per process, right after activation: at Host start the
-  // queue runs before any client can resume a Session, which is exactly why it is safe. A plugin
-  // hot-reload re-enters apply() in the same process and must NOT consume the queue, so the engine
-  // guards this with a process-global marker. Errors are never fatal for boot.
+  // Apply the deferred-deletion queue once per process, right after activation. The WebServer can
+  // already be listening by now, and an open browser tab reconnects immediately, so browser
+  // transports are held at the WebServer waterfall until this run settles; otherwise that reconnect
+  // resumes the very Session the queue is about to delete and the entry is skipped every restart.
+  // A plugin hot-reload re-enters apply() in the same process and must NOT consume the queue, so the
+  // engine guards this with a process-global marker. Errors are never fatal for boot.
+  let settleStartupGate
+  const startupGate = new Promise((resolve) => { settleStartupGate = resolve })
+  registerDeferredStartupGate(ctx, startupGate, disposers)
   void engine
     .runDeferred()
     .then((outcome) => {
@@ -195,6 +250,7 @@ export function apply(ctx, config) {
     .catch(() => {
       /* a deferred-run failure is reported through the next inventory's lastRun, never by blocking boot */
     })
+    .then(() => settleStartupGate(), () => settleStartupGate())
 
   return async () => {
     for (const dispose of disposers.splice(0).reverse()) {

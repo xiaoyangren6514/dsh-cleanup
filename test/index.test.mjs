@@ -147,7 +147,26 @@ function startPlugin(world, options = {}) {
   const tools = []
   /** @type {[string, unknown][]} */
   const emits = []
+  /** @type {{ event: string, listener: Function, removed: boolean }[]} */
+  const webListeners = []
   const toolsService = options.toolsService ?? null
+  const webCtx = {
+    webServer: {},
+    effect(fn) {
+      return fn()
+    },
+    on(event, listener) {
+      const record = { event, listener, removed: false }
+      webListeners.push(record)
+      return () => {
+        record.removed = true
+        return true
+      }
+    },
+    get(name) {
+      return name === 'webServer' ? this.webServer : undefined
+    },
+  }
   const ctx = {
     connection: {
       fetch: {
@@ -165,6 +184,10 @@ function startPlugin(world, options = {}) {
     effect(fn) {
       return fn()
     },
+    inject(deps, callback) {
+      if (options.webGate === true && Array.isArray(deps) && deps.includes('webServer')) callback(webCtx)
+      return Promise.resolve()
+    },
     // SPEC §3: a context without emit is legal; the recorder proves the best-effort call happened.
     emit: options.emit === undefined
       ? (event, payload) => {
@@ -172,6 +195,7 @@ function startPlugin(world, options = {}) {
         }
       : options.emit,
     get(name) {
+      if (name === 'webServer' && options.webGate === true) return webCtx.webServer
       if (options.get !== undefined) return options.get(name, world)
       if (name === 'tools') {
         if (toolsService === null) return undefined
@@ -194,7 +218,7 @@ function startPlugin(world, options = {}) {
       ...(options.config ?? {}),
     })
   })
-  return { registrations, disposed, tools, dispose, ctx, emits }
+  return { registrations, disposed, tools, dispose, ctx, emits, webListeners }
 }
 
 /** A fake ToolRegistry whose `register` captures the tool definition. */
@@ -1686,6 +1710,32 @@ describe('deferred-deletion routes and start-up hook', () => {
     // is already on disk: wait for it instead of assuming it landed inside the polling interval.
     const logged = await waitFor(() => logs.some((message) => /applied 1 deferred deletion/.test(message)))
     assert.equal(logged, true, 'the start-up run is logged')
+    await dispose()
+  })
+
+  test('the web startup gate holds browser requests until the deferred queue has run', async () => {
+    const world = await makeWorld()
+    await writeDeferredQueue(world, [queuedSessionEntry('s1')])
+    let releaseList
+    const listGate = new Promise((resolve) => { releaseList = resolve })
+    const listed = world.persistence.list
+    world.persistence.list = async () => {
+      await listGate
+      return listed()
+    }
+    const { webListeners, dispose } = startPlugin(world, { webGate: true })
+    const requestListener = webListeners.find((entry) => entry.event === 'webserver/request')?.listener
+    const upgradeListener = webListeners.find((entry) => entry.event === 'webserver/upgrade')?.listener
+    assert.equal(typeof requestListener, 'function', 'apply must register a webserver/request startup gate')
+    assert.equal(typeof upgradeListener, 'function', 'apply must register a webserver/upgrade startup gate')
+    let nextCalls = 0
+    const pending = requestListener({}, {}, async () => { nextCalls += 1 })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(nextCalls, 0, 'a reconnecting browser must not reach session activation while the startup queue is running')
+    releaseList()
+    await pending
+    assert.equal(nextCalls, 1)
+    assert.equal(await pathExists(world.sessionDir), false, 'the queued deletion ran before the gated request proceeded')
     await dispose()
   })
 

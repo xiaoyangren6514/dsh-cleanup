@@ -468,8 +468,9 @@ cannot be restored as a complete item. Read and write operations validate the co
 
 DSH keeps every Session's Agent alive for the process lifetime and exposes no API to release one, so
 a Session that was opened in this app run cannot have its log deleted now without corrupting it. The
-plugin queues the reviewed deletion instead and applies it at the next Host start, before any Agent
-exists.
+plugin queues the reviewed deletion instead and applies it at the next Host start. Browser
+transports are held at the WebServer waterfall until that start-up run settles, so a reconnecting
+page cannot resume a Session (and take its write lease) ahead of the queued deletion.
 
 `POST /api/cleanup.defer` — request:
 
@@ -957,8 +958,12 @@ whose `version` is neither 1 nor 2 is treated as empty (the queue is destructive
 schema is never guessed at), and the 100-entry cap is enforced on read as well as on write, so a hand-written
 document cannot make the boot run unbounded.
 
-At plugin activation the plugin applies the queue **once per process**, which in a normal start is
-before the browser can resume anything. The run first takes the queue's cross-process **run claim**
+At plugin activation the plugin applies the queue **once per process**. Because the WebServer can
+already be listening while this plugin activates, registration first installs a start-up gate on
+`webserver/request` and `webserver/upgrade`: until the run settles, browser HTTP requests and
+upgrades wait at the waterfall instead of reaching session follow/activation. The gate is removed
+when the run settles (including a hot-reload no-op run), and a Host without a WebServer simply has
+no transport to gate. The run first takes the queue's cross-process **run claim**
 (`deferred.json.run.lock`, atomic create, owner-only). The claim records its pid and time: a claim whose
 process no longer exists is removed immediately, a claim whose pid is still alive is kept regardless of
 age (a legitimately long run owns the queue), and a claim without a usable pid is taken over after
@@ -968,10 +973,9 @@ a second Host never breaks a live run; only the pid-aware check above may take i
 (queue, cancel, start-up run) use the separate `deferred.json.lock` with a 30 s stale takeover; a
 second Host that finds a mutation lock held answers `DEFERRED_BUSY` instead of reporting success while
 being overridden. A second Host that finds the run claim held applies nothing (the holder applies the
-queue), so two processes sharing `$DSH_HOME` never double-delete. This is best-effort rather than a hard ordering guarantee: the
-run is started asynchronously so plugin activation never blocks on it, and a page that reconnects
-immediately could resume a Session while the run is in flight. Safety therefore does not rely on the
-ordering — each entry runs through the ordinary `plan` → admission → `execute` pipeline **including
+queue), so two processes sharing `$DSH_HOME` never double-delete. The run is still started
+asynchronously so plugin activation never blocks on it; the transport gate above supplies the
+ordering for browser clients. Safety does not rely on ordering alone — each entry runs through the ordinary `plan` → admission → `execute` pipeline **including
 the per-item pre-mutation re-check**, so a Session that became live in the meantime is recorded as
 `skipped`/`SESSION_LIVE` and its log is left alone. Because §5.2 liveness is process-local, the start-up
 run additionally proves each planned Session is writable by opening the persistence write handle and

@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The deferred start-up run no longer loses the race against a reconnecting browser.** The
+  WebServer starts listening independently of this plugin and an already-open tab reconnects and
+  restores its selected Session immediately; that activation took the Session's write lease ahead
+  of the asynchronous queue run, so every restart recorded `WORKSPACE_HAS_LIVE_SESSIONS` and moved
+  the entry to the retained list. `apply()` now installs a gate on `webserver/request` and
+  `webserver/upgrade` before starting the run and removes it once the run settles, so browser
+  transports cannot reach session activation until the queued deletions have been applied. The
+  ordinary liveness and writability checks remain in force for non-browser activation paths.
+
 ## [0.6.7] - 2026-12-08
 
 Follow-up to the 0.6.6 review: a stuck cross-process lock can now recover on its own, the contract
