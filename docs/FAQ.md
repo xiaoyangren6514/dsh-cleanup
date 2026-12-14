@@ -10,10 +10,10 @@
 
 ```sh
 # npm 已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.3
+dsh plugin --profile web add dsh-cleanup@0.6.8
 
-# GitHub 的 0.6.5 基线标签
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
+# GitHub 的 0.6.8 基线标签
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
 
 # 从父目录安装含后续修复的本地 checkout
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -48,8 +48,8 @@ Windows 上的行为：
 ### 它和「插件市场」是什么关系？
 DSH 0.2.2（rc.1 / rc.2 / rc.3）没有官方插件市场或官方索引。Discover 页签由可选的实验性 plugin-market bundle 提供，默认不配置任何索引；社区索引（例如 awesome-dsh-plugin.com、dshopen.org）需要用户自己添加索引 URL。安装本身始终是上面那条 `dsh plugin ... add` 命令。
 
-### dsh-cleanup 支持 DSH 0.2.2-rc.3 吗？
-支持。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过：宿主侧全部接口（盘点与 capabilities、用量折叠与缓存、计划 → 回收站 → 恢复、打开目录的错误路径、64 目标边界）行为一致，浏览器侧加载无报错。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.3.0` 表示可接受的版本区间，rc.2/rc.3 落在区间内；rc.2 新增的"精确版本插件兼容检查"只禁用那些把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。rc.3 的兼容性已在隔离实例上重新验证：用 rc.3 的插件管理器安装本包、启动 Host、跑完盘点/计划/回收站/恢复/审计与 in-flight 队列路径，并在真实 GUI 中确认设置页与工作区右键菜单，全部通过且无需代码改动。升级：`dsh plugin --profile web add dsh-cleanup@0.6.3`，然后刷新页面。
+### dsh-cleanup 支持 DSH 0.3.0-rc.1 吗？
+支持。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过；0.6.8 又在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，设置页、`shell.overlay` 与右键菜单图标三个客户端 slot 均已注册，盘点接口正常应答，且全部测试通过。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.4.0` 表示可接受的版本区间；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate（预发布版本排在正式版之前），却会让插件管理器在 0.3.0 正式版上拒绝本插件，因此 0.6.8 将上限放宽到 `<0.4.0`。rc.2 新增的"精确版本插件兼容检查"只禁用那些把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。升级：`dsh plugin --profile web add dsh-cleanup@0.6.8`，然后刷新页面。
 
 ## 删除与恢复
 

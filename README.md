@@ -16,12 +16,12 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Source version | 0.6.7 |
-| Public npm version | 0.6.7 |
+| Source version | 0.6.8 |
+| Public npm version | 0.6.8 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
-| Tested with | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 |
+| Tested with | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 |
 | Host platforms | macOS (`darwin`), Linux, and Windows (`win32`) |
 
 ## Features
@@ -102,10 +102,10 @@ Install the bundle into a DSH profile, then refresh the Web page once. The Host 
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.6.7
+dsh plugin --profile web add dsh-cleanup@0.6.8
 
-# Tagged 0.6.7 release on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.7
+# Tagged 0.6.8 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
 
 # From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -128,7 +128,7 @@ Once `dsh-cleanup` is published and listed in one of those indexes, add that ind
 
 ## Requirements and compatibility
 
-- **DSH 0.2.2-rc.1, 0.2.2-rc.2 and 0.2.2-rc.3** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.3.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2).
+- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3 and 0.3.0-rc.1** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.4.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2). 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile — bundle active with no compatibility error, all three client slots registered, and the inventory route answering — again with no code change beyond widening the range: the previous `<0.3.0` bound admitted the 0.3.0 release candidates (a prerelease sorts below its release) but would have refused the 0.3.0 release itself.
 - **Node.js ≥ 20** for the Host half.
 - The 0.6.5 maintenance code was exercised with DSH 0.2.3-alpha.4's JSONL persistence, exact session observations, and workspace registry in an isolated process.
 - **Web GUI.** The browser half is a web client module, registered through `window.__ModuleLoader__` and the `shell.overlay` / `settings.section` / `contextMenu.*` slots.

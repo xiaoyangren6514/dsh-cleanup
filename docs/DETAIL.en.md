@@ -18,7 +18,7 @@ DSH itself only unregisters a workspace — the folder, its files, and its Sessi
 - Package: `dsh-cleanup`. The source is at 0.6.5. The public npm package is at 0.6.3.
 - Repository: <https://github.com/xiaoyangren6514/dsh-cleanup>
 - License: MIT © 2026 fly
-- Tested with: DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3
+- Tested with: DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1
 
 ## What you get
 
@@ -146,10 +146,10 @@ For Sessions opened in the current Host, the review dialog offers **Schedule del
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.6.3
+dsh plugin --profile web add dsh-cleanup@0.6.8
 
-# Tagged 0.6.5 baseline on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
+# Tagged 0.6.8 baseline on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
 
 # From the parent of the local checkout with maintenance fixes
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -165,7 +165,7 @@ DSH 0.2.2 (rc.1 / rc.2 / rc.3) ships **no official plugin market or index**. The
 
 ## Requirements and compatibility
 
-- **DSH 0.2.2-rc.1, 0.2.2-rc.2 and 0.2.2-rc.3** tested; `engines.dsh: >=0.2.2-alpha.3 <0.3.0` is enforced before install/enable, and incompatible runtimes are refused rather than half-supported. rc.2 also added an exact-version plugin guard that disables plugins pinning exact `@deepseek-ai/*` peer requirements; this plugin declares only a semver range, so it stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance: rc.3 adds only one client slot, and the Host services / client seams this plugin uses are unchanged from rc.2, so no code change was needed.
+- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3 and 0.3.0-rc.1** tested; `engines.dsh: >=0.2.2-alpha.3 <0.4.0` is enforced before install/enable, and incompatible runtimes are refused rather than half-supported. rc.2 also added an exact-version plugin guard that disables plugins pinning exact `@deepseek-ai/*` peer requirements; this plugin declares only a semver range, so it stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance: rc.3 adds only one client slot, and the Host services / client seams this plugin uses are unchanged from rc.2, so no code change was needed. 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile: the bundle is active with no compatibility error, all three client slots (`settings.section` / `shell.overlay` / `contextMenu.icon`) are registered, and the inventory route answers; every relevant rc.1 contract was re-checked first (`sessionQuery` `observeSession`/`readSession`, the `sessionPersistence` snapshot including the SQLite no-`location` classification, the `workspaceRegistry` ordering APIs, the `storageDomain` `session_projcache` table, `agents`/`sessions`/`workingDirectory`, `tools.register`, `connection.fetch.register`, the `webserver` waterfall events, and the React 19 client runtime) and is unchanged from rc.3, so no code change was needed beyond widening the range — the previous `<0.3.0` bound admitted the 0.3.0 release candidates but would have refused the 0.3.0 release itself.
 - **Node.js ≥ 20** (Host half).
 - **Web GUI** — the browser half registers through the DSH client module loader and the `shell.overlay`, `settings.section`, and `contextMenu.*` extension points.
 - **macOS (`darwin`), Linux, and Windows (`win32`)** — `dsh.bundle.platforms: ["darwin", "linux", "win32"]`. On Windows the plugin works with drive roots and backslash paths: drive roots (`C:\`), the system directories (`C:\Windows`, `Program Files`, `ProgramData`), and the home directory's parent are protected, path comparison is case-insensitive, and directory depth is counted in segments below the drive root, so `C:\proj` is refused as a top-level directory just like `/proj`. Junctions, which appear as symlinks, are refused like symlinks. POSIX-only permission cases are skipped on Windows. These Windows semantics are implemented and unit-tested, but this release was validated on macOS only — see [Known limits](#known-limits).

@@ -16,12 +16,12 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 | | |
 |---|---|
 | 包名 | `dsh-cleanup`（不依赖任何 `@deepseek-ai/*` 包，运行时零依赖） |
-| 源码版本 | 0.6.7 |
-| 公共 npm 版本 | 0.6.7 |
+| 源码版本 | 0.6.8 |
+| 公共 npm 版本 | 0.6.8 |
 | 仓库 | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | 作者 | fly |
 | 许可证 | [MIT](LICENSE) |
-| 验证环境 | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 |
+| 验证环境 | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 |
 | Host 平台 | macOS（`darwin`）、Linux 与 Windows（`win32`） |
 
 ## 能做什么
@@ -102,10 +102,10 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.7
+dsh plugin --profile web add dsh-cleanup@0.6.8
 
-# 从 GitHub 安装已打标签的 0.6.7 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.7
+# 从 GitHub 安装已打标签的 0.6.8 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -128,7 +128,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 
 ## 环境与兼容性
 
-- **DSH 0.2.2-rc.1、0.2.2-rc.2 与 0.2.2-rc.3**（已验证）。`package.json` 声明 `engines.dsh: >=0.2.2-alpha.3 <0.3.0`；插件管理器会在安装/启用前检查，版本不兼容时直接拒绝，而不是让插件在半坏的 API 上运行。rc.2 新增了"精确版本插件兼容检查"：它会禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件；本插件只声明版本区间，因此不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收，无需代码改动（rc.3 只新增了一个客户端 slot，插件使用的 Host/Client 接口与 rc.2 相同）。
+- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3 与 0.3.0-rc.1**（已验证）。`package.json` 声明 `engines.dsh: >=0.2.2-alpha.3 <0.4.0`；插件管理器会在安装/启用前检查，版本不兼容时直接拒绝，而不是让插件在半坏的 API 上运行。rc.2 新增了"精确版本插件兼容检查"：它会禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件；本插件只声明版本区间，因此不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收，无需代码改动（rc.3 只新增了一个客户端 slot，插件使用的 Host/Client 接口与 rc.2 相同）。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 处于启用状态且无兼容性错误，三个客户端 slot 均已注册，盘点接口正常应答——同样无需代码改动，仅放宽了版本区间：旧的 `<0.3.0` 上限能放行 0.3.0 的 release candidate（预发布版本排在正式版之前），却会拒绝 0.3.0 正式版本身。
 - Host 半部需要 **Node.js ≥ 20**。
 - 0.6.5 维护代码已在独立进程中验证 DSH 0.2.3-alpha.4 的 JSONL 持久化、精确会话读取和工作区注册接口。
 - **Web 界面**。浏览器半部是 Web 客户端模块，通过 `window.__ModuleLoader__` 与 `shell.overlay` / `settings.section` / `contextMenu.*` 插槽注册。

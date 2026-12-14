@@ -18,7 +18,7 @@ DSH 本身对工作区只做「移除注册」——目录、文件与会话历�
 - 包名：`dsh-cleanup`。源码版本为 0.6.5，公共 npm 版本为 0.6.3。
 - 仓库：<https://github.com/xiaoyangren6514/dsh-cleanup>
 - 许可证：MIT © 2026 fly
-- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3
+- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1
 
 ## 能做什么
 
@@ -146,10 +146,10 @@ DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.3
+dsh plugin --profile web add dsh-cleanup@0.6.8
 
-# 从 GitHub 安装已打标签的 0.6.5 基线
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.5
+# 从 GitHub 安装已打标签的 0.6.8 基线
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
 
 # 从父目录安装含后续修复的本地 checkout
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -165,7 +165,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 
 ## 环境与兼容性
 
-- **DSH 0.2.2-rc.1、0.2.2-rc.2 与 0.2.2-rc.3** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.3.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。
+- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3 与 0.3.0-rc.1** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.4.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。
 - Host 半部需要 **Node.js ≥ 20**。
 - **Web 界面**——浏览器半部通过 DSH 客户端模块加载器与 `shell.overlay`、`settings.section`、`contextMenu.*` 扩展点注册。
 - **macOS（`darwin`）、Linux 与 Windows（`win32`）**——`dsh.bundle.platforms: ["darwin", "linux", "win32"]`。Windows 上使用盘符根与反斜杠路径：盘符根（`C:\`）、系统目录（`C:\Windows`、`Program Files`、`ProgramData`）与家目录的上级都受保护，路径比较按不区分大小写处理，目录层级按「相对盘符根的段数」计算，因此 `C:\proj` 与 `/proj` 一样被视为顶层目录而拒绝。映射为符号链接的 junction 与符号链接同等拒绝。POSIX 专属的权限用例在 Windows 上跳过。这些 Windows 语义已实现并有单元测试覆盖，但本版本只在 macOS 上做过完整验证（见[已知限制](#已知限制)）。

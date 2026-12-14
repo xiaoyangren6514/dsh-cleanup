@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-14
+
+Compatibility release for DSH 0.3.0-rc.1, carrying the deferred start-up gate fix that was
+waiting unreleased. No route, error code or trash-metadata change.
+
 ### Fixed
 
 - **The deferred start-up run no longer loses the race against a reconnecting browser.** The
@@ -17,6 +22,42 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `webserver/upgrade` before starting the run and removes it once the run settles, so browser
   transports cannot reach session activation until the queued deletions have been applied. The
   ordinary liveness and writability checks remain in force for non-browser activation paths.
+
+### Changed
+
+- **DSH 0.3.0-rc.1 verified.** The plugin was installed into a live desktop profile running
+  0.3.0-rc.1 and re-checked seam by seam against that release's contracts: the bundle loads
+  active with no compatibility error, all three client slots (`settings.section`,
+  `shell.overlay`, `contextMenu.icon`) register, and the inventory route answers. Every Host
+  surface this plugin uses is unchanged from rc.3 — `sessionQuery` `observeSession`/
+  `readSession`, the `sessionPersistence` snapshot (including the SQLite no-`location`
+  classification), the `workspaceRegistry` ordering APIs, the `storageDomain`
+  `session_projcache` table delete, `agents`/`sessions`/`workingDirectory` liveness probes,
+  `tools.register`, `connection.fetch.register`, and the `webserver/request` /
+  `webserver/upgrade` waterfall signatures the new start-up gate relies on — and the client
+  half uses no API React 19 removes. No code change was needed beyond the range widening
+  below, so no route, payload or trash-metadata shape changed.
+- **`engines.dsh` widened from `<0.3.0` to `<0.4.0`.** The previous bound admitted the 0.3.0
+  release candidates (a prerelease sorts below its release in semver) but would have made the
+  plugin manager refuse this plugin on the 0.3.0 release itself — a stale declaration, not a
+  code incompatibility. The 0.2.2 line stays the floor because the persistence snapshot's
+  `location` field this plugin needs only exists from there.
+- **Test dependencies follow the host's React major.** `react`/`react-dom` devDependencies move
+  from `^18.3.1` to `^19.3.1`, so the jsdom suite exercises the same React the Web shell now
+  provides. The shipped client still loads `react` externally through the module loader and
+  bundles no React copy, so this changes no shipped bytes.
+- **Client `inject` list re-checked, unchanged.** In 0.3.0 the `ui-slots`/`ui-primitives`/
+  `ui-dockkit` packages are composition-level `immediately` rows rather than per-plugin inject
+  entries (no shipped client plugin lists them), and this plugin already declares the slot
+  owners it registers into (`dsh-client-ui-layout`, `dsh-client-ui-settings`,
+  `dsh-client-ui-context-menu`, `dsh-client-locale`, `dsh-api-session-controller`,
+  `dsh-client-ui-workspace`), so the list stays as it was.
+
+### Documentation
+
+- README (both languages), DETAIL (both languages) and the FAQ now name DSH 0.3.0-rc.1 as a
+  tested environment, state the widened `engines.dsh` range, and point the install commands
+  at 0.6.8.
 
 ## [0.6.7] - 2026-12-08
 
