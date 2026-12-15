@@ -140,6 +140,12 @@
       const t = registerLocale(ctx, locale)
       if (t === null) return
 
+      // The expand/collapse-all toggle lives in the DSH Workspaces header (ui-workspace has no
+      // header slot); the installer owns its DOM node, observer and store subscription.
+      ctx.effect(function () {
+        return installWorkspaceHeaderControls(ctx, t)
+      }, 'dsh-cleanup: workspace header controls')
+
       const mutations = createMutationEmitter()
       const notifyMutation = createMutationNotifier(ctx, mutations)
       const catalog = createSessionCatalogBridge(ctx)

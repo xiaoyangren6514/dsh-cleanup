@@ -110,6 +110,12 @@ async function boot(options = {}) {
     slots: {
       inject(_slot, factory) { factory(); return () => { } },
       register(options, component) { registrations.push({ options, component }); return () => { } },
+      entries(key) {
+        if (key === 'sidebar.workspaces' && options.workspaceBrowserStore) {
+          return [{ store: { create: () => options.workspaceBrowserStore } }]
+        }
+        return []
+      },
     },
     locale: {
       register(_ns, dicts) { localeState.dicts = dicts; return () => { } },
@@ -124,7 +130,9 @@ async function boot(options = {}) {
     },
     contextMenus: { register(c) { menus.push(c); return () => { } }, notify() { } },
     effect(factory) { const cleanup = factory(); effects.push(cleanup); return () => cleanup?.() },
-    get() { return undefined },
+    get(name) {
+      return name === 'workspaces' ? options.workspaces : undefined
+    },
   }
   plugin.apply(ctx)
 
@@ -141,16 +149,19 @@ async function boot(options = {}) {
     await flush()
     return entry
   }
+  const disposeEffects = () => {
+    for (const dispose of effects.splice(0)) { try { if (typeof dispose === 'function') dispose() } catch { } }
+  }
   const cleanup = async () => {
     await act(async () => { root.unmount() })
-    for (const dispose of effects.splice(0)) { try { if (typeof dispose === 'function') dispose() } catch { } }
+    disposeEffects()
     w.close()
     for (const [key, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor)
       else delete globalThis[key]
     }
   }
-  return { w, container, calls, menus, render, flush, act, cleanup, setPlanResponse(fn) { planResponse = fn } }
+  return { w, container, calls, menus, render, flush, act, cleanup, disposeEffects, setPlanResponse(fn) { planResponse = fn } }
 }
 
 test('dom: storage page renders a labelled tablist and switches tabs', { skip }, async () => {
@@ -370,6 +381,164 @@ test('dom: partial usage and a session with no independent log have distinct sta
     assert.match(env.container.textContent, /Partial usage/)
     assert.match(env.container.textContent, /No individual log size/)
     assert.equal([...env.container.querySelectorAll('button')].some((button) => button.textContent === 'Measure size'), false)
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: sidebar workspace header has one state-aware expand/collapse toggle with a tooltip', { skip }, async () => {
+  const calls = []
+  const listeners = new Set()
+  let doc = null
+  let snapshot = { groupBy: 'workspace', groupExpansion: {} }
+  const actionsById = { setGroupExpanded(key, expanded) {
+    calls.push([key, expanded])
+    snapshot = { ...snapshot, groupExpansion: { ...snapshot.groupExpansion, [key]: expanded } }
+    if (doc !== null) {
+      for (const row of doc.querySelectorAll('[data-row-key^="workspace:"]')) {
+        if (row.getAttribute('data-row-key') === 'workspace:' + key) row.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+      }
+    }
+    for (const listener of listeners) listener()
+  } }
+  const workspaceStore = {
+    getSnapshot: () => snapshot,
+    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+    actions: actionsById,
+    clearPersisted() { },
+  }
+  const workspaces = {
+    list: { getSnapshot: () => ({ items: [{ workspaceId: 'ws-a' }, { workspaceId: 'ws-b' }] }) },
+  }
+  const env = await boot({ workspaceBrowserStore: workspaceStore, workspaces })
+  try {
+    doc = env.w.document
+    const header = doc.createElement('div')
+    header.setAttribute('data-sidebar-workspace-header', '')
+    const label = doc.createElement('span')
+    label.className = 'x_sectionLabel'
+    label.textContent = 'Workspaces'
+    header.appendChild(label)
+    const actions = doc.createElement('div')
+    actions.className = 'x_headerActions'
+    const nativeOne = doc.createElement('button')
+    nativeOne.className = 'x_iconButton'
+    nativeOne.setAttribute('aria-label', 'View options')
+    const nativeTwo = doc.createElement('button')
+    nativeTwo.className = 'x_iconButton'
+    nativeTwo.setAttribute('aria-label', 'Add workspace')
+    actions.appendChild(nativeOne)
+    actions.appendChild(nativeTwo)
+    header.appendChild(actions)
+    doc.body.appendChild(header)
+    const rows = []
+    for (const key of ['ws-a', 'ws-b', 'ws-dom']) {
+      const row = doc.createElement('div')
+      row.setAttribute('data-row-key', 'workspace:' + key)
+      row.setAttribute('aria-expanded', 'false')
+      doc.body.appendChild(row)
+      rows.push(row)
+    }
+    await env.flush()
+
+    const toggle = () => actions.querySelector('[data-dsh-cleanup-sidebar-action]')
+    const toggles = () => actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]')
+    assert.equal(toggles().length, 1, 'only one of expand/collapse is on screen')
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'with every project collapsed the toggle offers expand')
+    assert.equal(actions.firstElementChild, toggle(), 'the toggle leads the native action cluster')
+    assert.equal(actions.children.length, 3, 'both native header actions are preserved')
+    assert.equal(actions.getAttribute('data-dsh-cleanup-workspace-actions'), '')
+    assert.equal(toggle().getAttribute('aria-label'), 'Expand all projects')
+    assert.ok(toggle().querySelector('svg'), 'the toggle draws its icon')
+
+    // Hovering shows the portalled tooltip after the shared 500 ms delay; leaving hides it.
+    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseenter')) })
+    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)) })
+    const tip = doc.getElementById('dsh-cleanup-sidebar-tooltip')
+    assert.ok(tip, 'the tooltip is appended outside the clipped header')
+    assert.equal(tip.getAttribute('role'), 'tooltip')
+    assert.equal(tip.hidden, false)
+    assert.equal(tip.textContent, 'Expand all projects')
+    assert.equal(toggle().getAttribute('aria-describedby'), tip.id)
+    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseleave')) })
+    assert.equal(tip.hidden, true, 'mouseleave hides the tooltip')
+    assert.equal(toggle().getAttribute('aria-describedby'), null)
+
+    // Expand all drives the browser's own view store for every workspace, ungrouped and DOM row,
+    // then flips the same control to Collapse all once any project is open.
+    await env.act(async () => { toggle().click() })
+    await env.flush(6)
+    assert.deepEqual(calls, [['', true], ['ws-a', true], ['ws-b', true], ['ws-dom', true]])
+    assert.equal(toggles().length, 1, 'the control stays a single button')
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'collapse-all')
+    assert.equal(toggle().getAttribute('aria-label'), 'Collapse all projects')
+    calls.length = 0
+    await env.act(async () => { toggle().click() })
+    await env.flush(6)
+    assert.deepEqual(calls, [['', false], ['ws-a', false], ['ws-b', false], ['ws-dom', false]], 'collapse all clears every group key')
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'with every project closed the toggle offers expand again')
+
+    // Manually opening one project (a row aria-expanded change, not our action) flips the control.
+    await env.act(async () => { rows[0].setAttribute('aria-expanded', 'true') })
+    await env.flush(6)
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'collapse-all', 'one expanded project is enough to offer collapse')
+    await env.act(async () => { rows[0].setAttribute('aria-expanded', 'false') })
+    await env.flush(6)
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'collapsing the last project restores expand')
+
+    // Flat list grouping has no groups: the control stands down and restores on grouped views.
+    // A hover timer still pending when the control is removed must not later orphan a tooltip.
+    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseenter')) })
+    snapshot = { ...snapshot, groupBy: 'flat' }
+    await env.act(async () => { for (const listener of listeners) listener() })
+    await env.flush(6)
+    assert.equal(toggles().length, 0, 'flat mode removes the project-only control')
+    assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false)
+    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)) })
+    const orphanTip = doc.getElementById('dsh-cleanup-sidebar-tooltip')
+    assert.ok(orphanTip === null || orphanTip.hidden === true, 'a pending hover timer cannot orphan the tooltip after removal')
+    snapshot = { ...snapshot, groupBy: 'workspace-tree' }
+    await env.act(async () => { for (const listener of listeners) listener() })
+    await env.flush(6)
+    assert.equal(toggles().length, 1, 'grouped mode brings the control back')
+
+    // The collapsed rail has no section label; the wide-only control stands down there too.
+    header.removeChild(label)
+    await env.flush(6)
+    assert.equal(toggles().length, 0, 'rail mode removes the wide-only control')
+    header.insertBefore(label, actions)
+    await env.flush(6)
+    assert.equal(toggles().length, 1, 'returning to wide mode restores it')
+
+    env.disposeEffects()
+    assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'dispose removes the injected control')
+    assert.equal(doc.getElementById('dsh-cleanup-sidebar-tooltip'), null, 'dispose removes the tooltip')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: sidebar toggle stays absent without a live workspace view store', { skip }, async () => {
+  const env = await boot()
+  try {
+    const doc = env.w.document
+    const header = doc.createElement('div')
+    header.setAttribute('data-sidebar-workspace-header', '')
+    const label = doc.createElement('span')
+    label.className = 'x_sectionLabel'
+    label.textContent = 'Workspaces'
+    header.appendChild(label)
+    const actions = doc.createElement('div')
+    actions.className = 'x_headerActions'
+    const nativeButton = doc.createElement('button')
+    nativeButton.className = 'x_iconButton'
+    actions.appendChild(nativeButton)
+    header.appendChild(actions)
+    doc.body.appendChild(header)
+    await env.flush(6)
+    assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'no dead control without a store')
+    assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false, 'native cluster width is untouched')
+    assert.equal(actions.children.length, 1, 'the native header actions are untouched')
   } finally {
     await env.cleanup()
   }

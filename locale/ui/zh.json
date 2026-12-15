@@ -18,6 +18,8 @@
   "workspace.search": "搜索工作区",
   "workspace.noMatches": "没有匹配的工作区。",
   "workspace.sort.registry": "工作区顺序",
+  "sidebar.expandAllProjects": "展开全部项目",
+  "sidebar.collapseAllProjects": "收起全部项目",
   "page.empty.sessions": "还没有会话记录。",
   "page.empty.sessionsFiltered": "没有符合当前筛选条件的会话。",
   "page.empty.trash": "回收站是空的。",

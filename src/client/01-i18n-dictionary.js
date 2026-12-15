@@ -20,6 +20,9 @@
       'workspace.search': '搜索工作区',
       'workspace.noMatches': '没有匹配的工作区。',
       'workspace.sort.registry': '工作区顺序',
+      // Sidebar workspace header controls (DSH ui-workspace) — label and hover tooltip.
+      'sidebar.expandAllProjects': '展开全部项目',
+      'sidebar.collapseAllProjects': '收起全部项目',
       'page.empty.sessions': '还没有会话记录。',
       'page.empty.sessionsFiltered': '没有符合当前筛选条件的会话。',
       'page.empty.trash': '回收站是空的。',
@@ -640,6 +643,9 @@
       'workspace.search': 'Search workspaces',
       'workspace.noMatches': 'No matching workspaces.',
       'workspace.sort.registry': 'Workspace order',
+      // Sidebar workspace header controls (DSH ui-workspace) — label and hover tooltip.
+      'sidebar.expandAllProjects': 'Expand all projects',
+      'sidebar.collapseAllProjects': 'Collapse all projects',
       'page.empty.sessions': 'No sessions yet.',
       'page.empty.sessionsFiltered': 'No sessions match the current filter.',
       'page.empty.trash': 'The trash is empty.',

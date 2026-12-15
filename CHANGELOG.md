@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **One-click expand/collapse for every workspace group in the sidebar.** The DSH sidebar's
+  Workspaces header now receives one icon toggle, **展开全部项目** / **收起全部项目**, with a
+  DSH-style hover/focus tooltip. It shows only its current state: **收起全部项目** while any
+  project group is expanded (including Ungrouped and nested workspaces in the Workspace-tree
+  view), otherwise **展开全部项目**; the two states never appear together. Clicking it sets every
+  workspace group through the `setGroupExpanded` action of the `dsh-client-ui-workspace` view
+  store, so the choice is persisted by DSH and survives a reload. The toggle appears only in wide,
+  grouped views; the flat list, collapsed rail and a missing view store remove it automatically.
+  The installer owns its observer, store subscription, tooltip and DOM node, and removes all of
+  them on unload or hot reload. No route, setting or stored state is added; DSH 0.3.0 exposes no
+  header-action slot, so this is a version-coupled DOM-edge integration (a missing header/store
+  hides the toggle; a changed header cluster, group-row marker or store interface needs an update).
+
+### Documentation
+
+- **SPEC §7, README (both languages), DETAIL (both languages) and the FAQ** describe the sidebar
+  header controls, their lifecycle and the grouping-mode limits.
+
 ## [0.6.8] - 2026-12-14
 
 Compatibility release for DSH 0.3.0-rc.1, carrying the deferred start-up gate fix that was

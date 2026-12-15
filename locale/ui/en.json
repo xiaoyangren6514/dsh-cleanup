@@ -18,6 +18,8 @@
   "workspace.search": "Search workspaces",
   "workspace.noMatches": "No matching workspaces.",
   "workspace.sort.registry": "Workspace order",
+  "sidebar.expandAllProjects": "Expand all projects",
+  "sidebar.collapseAllProjects": "Collapse all projects",
   "page.empty.sessions": "No sessions yet.",
   "page.empty.sessionsFiltered": "No sessions match the current filter.",
   "page.empty.trash": "The trash is empty.",

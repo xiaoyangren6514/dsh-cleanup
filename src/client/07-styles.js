@@ -51,6 +51,18 @@
       '.dsh-cleanup-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 16%,transparent)}',
       '.dsh-cleanup-btn-danger:disabled{color:var(--dsw-alias-state-idle-primary);border-color:var(--dsw-alias-border-l1);background:transparent}',
       '.dsh-cleanup-btn-accent{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent)}',
+      // 0.7.0 sidebar workspace header controls (injected into the DSH ui-workspace header).
+      // The native action cluster hugs two 28px icon buttons (max-width 60px); the added toggle
+      // makes three, so the cluster needs 92px while it is present.
+      '.dsh-cleanup-sidebar-action{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;margin:0;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;-webkit-app-region:no-drag}',
+      '.dsh-cleanup-sidebar-action:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
+      '.dsh-cleanup-sidebar-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4176e6));outline-offset:-2px}',
+      '.dsh-cleanup-sidebar-action svg{display:block;flex:none;width:16px;height:16px}',
+      '[data-dsh-cleanup-workspace-actions]{max-width:92px!important}',
+      '[data-dsh-cleanup-workspace-actions][class*="headerActionsHidden"]{max-width:0!important}',
+      '.dsh-cleanup-sidebar-tooltip{position:fixed;z-index:1100;display:inline-flex;align-items:center;box-sizing:border-box;max-width:min(50vw,calc(100vw - 24px));padding:3px 7px;border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-tooltip-bg,#393939);color:var(--dsw-alias-tooltip-label,#fff);font-size:13px;line-height:20px;white-space:nowrap;pointer-events:none;animation:dsh-cleanup-sidebar-tip-in 150ms var(--ds-ease-in-out,ease)}',
+      '.dsh-cleanup-sidebar-tooltip[hidden]{display:none}',
+      '@keyframes dsh-cleanup-sidebar-tip-in{from{opacity:0}}',
       '.dsh-cleanup-banner{display:flex;align-items:flex-start;gap:10px;padding:8px 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;background:var(--dsw-alias-bg-layer-2)}',
       '.dsh-cleanup-banner-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent)}',
       '.dsh-cleanup-banner-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent)}',
@@ -217,7 +229,7 @@
       // inline text buttons were effectively invisible on the coloured cards).
       '.dsh-cleanup-tab:focus-visible,.dsh-cleanup-inline-action:focus-visible,.dsh-cleanup-target-more:focus-visible,.dsh-cleanup-open:focus-visible,.dsh-cleanup-usage-toggle input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
       '.dsh-cleanup-tree-node:focus-within,.dsh-cleanup-checkrow:focus-within,.dsh-cleanup-target:focus-within{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-radius:8px}',
-      '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}}',
+      '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}.dsh-cleanup-sidebar-tooltip{animation:none}}',
       '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-page-head{flex-direction:column;align-items:stretch}.dsh-cleanup-item{flex-wrap:wrap}.dsh-cleanup-item-actions{justify-content:flex-start;flex-wrap:wrap}.dsh-cleanup-toolbar-field:has(input[type="search"]){flex:1 1 100%}.dsh-cleanup-search-input{width:100%;min-width:0}.dsh-cleanup-row-select{min-width:40px;min-height:40px}.dsh-cleanup-batchbar{position:static}}',
     ].join('')
 

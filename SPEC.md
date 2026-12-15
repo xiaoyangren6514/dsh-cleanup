@@ -1201,6 +1201,36 @@ window.__ModuleLoader__.load({
    - Reading `target.value` twice is a bug: the registry passes the *value*, so implement
      `resolve(target)` against the plain `{ sessionId, displayTitle }` / `{ workspaceId, path, displayTitle }`.
 
+6. **Workspace header toggle (0.7.0)** — one icon button in the DSH sidebar's Workspaces header,
+   labelled and tooltipped `展开全部项目` / `收起全部项目` (`sidebar.expandAllProjects` /
+   `sidebar.collapseAllProjects`). Only one state exists at a time: the button paints and labels
+   itself `collapse-all` while any rendered workspace group row
+   (`[data-row-key^="workspace:"][aria-expanded="true"]`, Ungrouped included) is expanded, and
+   `expand-all` while none is; the two never both appear. DSH 0.3.0's `dsh-client-ui-workspace`
+   browser exposes no header-action slot, so the client integrates at the DOM edge: it prepends
+   the button to the action cluster of every `[data-sidebar-workspace-header]`, marking the
+   cluster with `data-dsh-cleanup-workspace-actions`, and removes it again when the header is not
+   wide or the view is the flat list. It reads the browser's persisted view store from
+   `ctx.slots.entries('sidebar.workspaces')` (the entry's declared `store` handle); clicking the
+   button calls its `setGroupExpanded(key, expanded)` for the ungrouped key `''`, every current
+   workspace id (from the optional `ctx.get('workspaces').list` snapshot), previously recorded
+   expansion keys and rendered `[data-row-key^="workspace:"]` rows, with `expanded` true for
+   `expand-all` and false for `collapse-all`. It never simulates clicks and keeps no expansion
+   state of its own; the button state follows rendered group rows, and the observer also watches
+   their `aria-expanded` attribute and addition/removal so manually opening or closing one project
+   flips the button immediately. A nested workspace that is hidden under a collapsed parent is not
+   rendered and therefore does not count toward that state; clicking the toggle still expands or
+   collapses every workspace key, including those descendants. Tooltips are portalled to
+   `document.body` (role `tooltip`, with
+   `aria-describedby` while shown) because the header clips its overflow; hover waits 500 ms and
+   keyboard focus shows immediately. A missing ui-workspace store or header element leaves the
+   header untouched rather than showing a dead control; the action-cluster class, the group-row
+   `data-row-key`/`aria-expanded` markers and the store interface are the version-coupled seams
+   this integration relies on. The installer owns its MutationObserver, view-store subscription,
+   locale subscription, listeners, tooltip and injected node; `ctx.effect` disposal removes all
+   of them (plugin unload / HMR). No new HTTP route, setting or plugin-owned storage is
+   introduced.
+
 A Session row's `⋯` menu and its right-click menu are the **same** context-menu target: the shipped
 row opens `contextMenus.open({ kind: 'session', value: { sessionId, displayTitle } })` for both, and
 the `sidebar.workspaces.session.menu.item` slot the row's menu renders consumes the same registered
