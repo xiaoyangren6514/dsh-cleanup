@@ -6,8 +6,21 @@
       const store = props.store
       const onDelete = props.onDelete
       const inventory = state.inventory
-      const [search, setSearch] = useState('')
-      const [sort, setSort] = useState('registry')
+      const search = state.workspaceSearch
+      const sort = state.workspaceSort
+      // Match the Sessions filter, including inherited subagent membership. Registry counts
+      // alone can point to an empty list or omit a child that appears after navigation.
+      const sessionCounts = useMemo(function () {
+        const counts = new Map()
+        const byId = Object.create(null)
+        const sessions = inventory?.sessions || []
+        for (const session of sessions) byId[session.id] = session
+        for (const session of sessions) {
+          const workspaceId = sessionWorkspaceOf(session, byId)
+          counts.set(workspaceId, (counts.get(workspaceId) || 0) + 1)
+        }
+        return counts
+      }, [inventory])
 
       if (!inventory) {
         if (state.inventoryError) return renderErrorBlock(t, state.inventoryError, function () { store.loadInventory() })
@@ -24,36 +37,24 @@
       // 0.6.0 "Open": only offered when the Host has a platform folder opener. The payload is the
       // workspace id; the Host resolves the canonical directory itself (SPEC §4.11).
       const openPath = !!(inventory.capabilities && inventory.capabilities.openPath === true)
-      const query = search.trim().toLocaleLowerCase()
-      const visible = workspaces.filter(function (row) {
-        return query === '' || [rowTitle(t, row), row.path].some(function (value) {
-          return typeof value === 'string' && value.toLocaleLowerCase().includes(query)
-        })
-      })
-      if (sort === 'largest') {
-        visible.sort(function (left, right) {
-          return (state.measured.workspaces[right.id]?.bytes ?? -1) - (state.measured.workspaces[left.id]?.bytes ?? -1)
-        })
-      }
+      const truncated = inventory.truncated === true
+      const visible = props.matches
       const visibleIds = new Set(visible.map(function (row) { return row.id }))
       const selected = state.selected.filter(function (id) { return visibleIds.has(id) })
-      function setWorkspaceSearch(value) {
-        setSearch(value)
-        store.clearSelection()
-      }
-      const toolbar = h('div', { className: 'dsh-cleanup-toolbar' },
-        h('label', { className: 'dsh-cleanup-toolbar-field' },
+      const toolbar = h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters' },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search' },
           h('span', null, t('workspace.search')),
           h('input', {
             type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
-            value: search, onChange: function (event) { setWorkspaceSearch(event.target.value) },
+            placeholder: t('workspace.searchHint'),
+            value: search, onChange: function (event) { store.setWorkspaceSearch(event.target.value) },
           }),
         ),
         h('label', { className: 'dsh-cleanup-toolbar-field' },
           h('span', null, t('sessions.sort.label')),
           h('select', {
             className: 'dsh-cleanup-select', value: sort,
-            onChange: function (event) { setSort(event.target.value) },
+            onChange: function (event) { store.setWorkspaceSort(event.target.value) },
           },
             h('option', { value: 'registry' }, t('workspace.sort.registry')),
             h('option', { value: 'largest' }, t('sessions.sort.largest')),
@@ -63,7 +64,7 @@
 
       const batch = selected.length > 0
         ? h('div', { className: 'dsh-cleanup-batchbar' },
-          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', selected.length)),
+          h('span', { className: 'dsh-cleanup-batchbar-text', role: 'status' }, plural(t, 'page.selectedCount', selected.length)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn',
@@ -77,17 +78,19 @@
               onDelete(targets)
             },
           }, plural(t, 'action.deleteSelected', selected.length)),
-          state.selectionNotice === true ? renderSelectionCapNotice(t) : null,
+          state.selectionNotice && selected.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
 
       const rows = visible.map(function (row) {
         const title = rowTitle(t, row)
+        const count = sessionCounts.get(row.id) || 0
         const measured = state.measured.workspaces[row.id]
         const missing = row.state === 'missing'
         const unsafe = row.state === 'unsafe'
-        const blocked = Array.isArray(row.blockerCodes) && row.blockerCodes.length > 0
-        const blockedTitle = blocked
+        const hasReasons = Array.isArray(row.blockerCodes) && row.blockerCodes.length > 0
+        const blocked = row.deletable === false || hasReasons
+        const blockedTitle = hasReasons
           ? row.blockerCodes.map(function (code) { return localizedCode(t, 'error', code, null) }).join('\n')
           : undefined
         return h('div', { className: 'dsh-cleanup-item', key: row.id },
@@ -110,37 +113,28 @@
             h('div', { className: 'dsh-cleanup-path', title: typeof row.path === 'string' ? row.path : '' },
               middleEllipsis(typeof row.path === 'string' ? row.path : '', 64)),
             h('div', { className: 'dsh-cleanup-item-meta' },
-              h('span', null, plural(t, 'workspace.sessions', row.sessionCount)),
-              h(Sep, null),
-              measured && typeof measured.bytes === 'number'
-                ? h('span', {
-                  className: 'dsh-cleanup-size',
-                  title: measured.truncated === true ? t('measure.truncated') : undefined,
-                }, (measured.truncated === true ? '≥ ' : '') + formatBytes(measured.bytes))
-                : h('span', null, t('measure.unmeasured')),
+              count > 0
+                ? h('button', {
+                  type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-session-link',
+                  'aria-label': t(truncated ? 'workspace.showSessionsAtLeast' : 'workspace.showSessions', {
+                    title, count: formatNumber(count),
+                  }),
+                  onClick: function () { props.onShowSessions(row.id) },
+                }, truncated ? '≥ ' : '', plural(t, 'workspace.sessions', count))
+                : truncated
+                  ? h('span', { className: 'dsh-cleanup-muted' }, t('workspace.sessionsIncomplete'))
+                  : plural(t, 'workspace.sessions', 0),
             ),
           ),
+          h(RowSize, { t, bytes: missing ? null : measured?.bytes, maximum: props.maximum, truncated: measured?.truncated },
+            missing ? t('common.none') : h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: state.measuring,
+              'aria-label': t('a11y.rowAction', { action: t('measure.button'), title }),
+              onClick: function () { store.measure({ workspaceIds: [row.id] }) },
+            }, t('measure.button')),
+          ),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            openPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('workspace', row.id) },
-              }, t('open.folder'))
-              : null,
-            measured && typeof measured.bytes === 'number'
-              ? null
-              : h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                disabled: state.measuring,
-                'aria-label': t('a11y.rowAction', {
-                  action: state.measuring ? t('measure.measuring') : t('measure.button'),
-                  title: title,
-                }),
-                onClick: function () { store.measure({ workspaceIds: [row.id] }) },
-              }, state.measuring ? t('measure.measuring') : t('measure.button')),
+            openPath && !missing ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('workspace', row.id) } }) : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
@@ -151,9 +145,16 @@
         )
       })
 
-      return h('div', { className: 'dsh-cleanup-panel' }, toolbar, batch,
+      return h('div', { className: 'dsh-cleanup-panel' }, toolbar,
+        search.trim() ? h('div', { className: 'dsh-cleanup-panel-head' },
+          h('span', { role: 'status' }, t('sessions.countLine', { shown: formatNumber(visible.length), total: formatNumber(workspaces.length) })),
+          h('button', { type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+            onClick: function () { store.setWorkspaceSearch('') } }, t('action.clearSearch'))) : null,
+        sort === 'largest' && visible.length > 0 && visible.every(function (row) { return !Number.isFinite(state.measured.workspaces[row.id]?.bytes) && row.state !== 'missing' })
+          ? h('div', { className: 'dsh-cleanup-muted', role: 'status' }, t('workspace.measureHint')) : null,
+        batch,
         rows.length > 0
-          ? h('div', { className: 'dsh-cleanup-list' }, rows)
+          ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)
           : h('div', { className: 'dsh-cleanup-empty', role: 'status' }, t('workspace.noMatches')),
       )
     }

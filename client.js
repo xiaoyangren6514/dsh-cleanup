@@ -169,7 +169,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'section.label': '存储清理',
       'page.title': '存储清理',
-      'page.intro': '删除工作区目录或会话记录前先预览影响范围；默认移入可恢复的回收站。',
+      'page.intro': '删除前会先复核范围。默认移入回收站，彻底删除后才释放空间。',
       'page.refresh': '刷新',
       'page.measure': '测量大小',
       'page.footer.note': '回收站不会自动清理，可随时恢复；彻底删除无法撤销。',
@@ -184,6 +184,12 @@ window.__ModuleLoader__.load({
       'page.error': '加载失败',
       'page.empty.workspaces': '还没有已注册的工作区。',
       'workspace.search': '搜索工作区',
+      'workspace.searchHint': '名称或路径',
+      'workspace.showSessions': '查看「{title}」的会话（{count}）',
+      'workspace.showSessionsAtLeast': '查看「{title}」的会话（至少 {count} 个，会话列表已截断）',
+      'workspace.sessionsIncomplete': '会话数未完整统计',
+      'workspace.measureHint': '还没有大小数据。点击上方的测量按钮后，较大的工作区会排在前面。',
+      'sessions.resetFilters': '清除全部筛选',
       'workspace.noMatches': '没有匹配的工作区。',
       'workspace.sort.registry': '工作区顺序',
       // Sidebar workspace header controls (DSH ui-workspace) — label and hover tooltip.
@@ -249,12 +255,15 @@ window.__ModuleLoader__.load({
       'trash.retention.age_other': '最旧条目已保留 {days} 天，超过保留期 {maxDays} 天',
       'trash.retention.ageGeneric_one': '最旧条目已保留 {days} 天，超过保留期提醒阈值',
       'trash.retention.ageGeneric_other': '最旧条目已保留 {days} 天，超过保留期提醒阈值',
-      'trash.retention.note': '插件不会自动删除任何条目；可以手动清理最旧条目，或选择条目“彻底删除”。',
+      'trash.retention.note': '回收站不会自动清理。你可以选择要彻底删除的条目。',
+      'trash.retention.filtered': '此提醒针对整个回收站。清除搜索后可清理最旧条目。',
       'trash.retention.manual': '没有可直接建议清理的条目，请手动选择“彻底删除”。',
       'trash.retention.purgeSuggested_one': '清理最旧条目（{count} 项）',
       'trash.retention.purgeSuggested_other': '清理最旧条目（{count} 项）',
-      'trash.retention.armed_one': '已选择清理最旧 {count} 项，再次点击确认',
-      'trash.retention.armed_other': '已选择清理最旧 {count} 项，再次点击确认',
+      'trash.retention.armed_one': '将彻底删除最旧的 {count} 项，无法撤销。',
+      'trash.retention.armed_other': '将彻底删除最旧的 {count} 项，无法撤销。',
+      'trash.purgeRetryNotice_one': '将彻底删除上次失败的 {count} 项，无法撤销。',
+      'trash.purgeRetryNotice_other': '将彻底删除上次失败的 {count} 项，无法撤销。',
       'deferred.retained.title': '上次未完成',
       'deferred.retained.empty': '没有未完成的条目。',
       'deferred.retainedNotice_one': '另有 {count} 项上次未完成',
@@ -306,6 +315,10 @@ window.__ModuleLoader__.load({
       'audit.notice.link': '查看清理设置',
       'audit.notice.dismiss': '知道了',
       'measure.button': '测量',
+      'measure.matches': '测量匹配项',
+      'measure.again': '重新测量',
+      'measure.relative': '条形长度以列表中最大已知值 {size} 为基准',
+      'measure.stopping': '本批完成后停止',
       'measure.measuring': '测量中…',
       'measure.progress': '测量中… {done}/{total}',
       'measure.stop': '停止测量',
@@ -356,6 +369,8 @@ window.__ModuleLoader__.load({
       'a11y.rowAction': '{action}：{title}',
       'trash.summary_one': '共 {count} 项 · {size}',
       'trash.summary_other': '共 {count} 项 · {size}',
+      'trash.matches_one': '匹配 {count} 项 · {size}',
+      'trash.matches_other': '匹配 {count} 项 · {size}',
       'trash.movedAt': '移入时间',
       'trash.search': '搜索回收站',
       'trash.sort.newest': '最近移入',
@@ -398,7 +413,7 @@ window.__ModuleLoader__.load({
       'warn.RESTORE_STATE_UNREADABLE': '文件已恢复，但记录的注册状态未能应用。',
       'trash.restored.to': '恢复到 {path}',
       'trash.restoreUnavailable': '无法恢复',
-      'trash.purgeArmed': '已进入确认状态：再次激活将永久删除“{title}”，此操作不可撤销。',
+      'trash.purgeArmed': '将彻底删除「{title}」，此操作无法撤销。',
       'trash.announce.restored': '已从回收站恢复：{title}',
       'trash.announce.purged_one': '已从回收站永久删除 {count} 项。',
       'trash.announce.purged_other': '已从回收站永久删除 {count} 项。',
@@ -446,7 +461,7 @@ window.__ModuleLoader__.load({
       'sessions.workspaceFilter.ungrouped': '未分组',
       'sessions.sort.newest': '最新更新',
       'sessions.sort.oldest': '最旧更新',
-      'sessions.sort.largest': '已测量大小',
+      'sessions.sort.largest': '大小从大到小',
       'sessions.sort.inactive': '最久未活动',
       'sessions.sort.largestHint': '按已知大小排序，未知大小排在最后。',
       'measure.logSnapshot': '会话日志文件大小',
@@ -470,6 +485,7 @@ window.__ModuleLoader__.load({
       'sessions.wizard.close': '收起筛选规则',
       'sessions.wizard.title': '按规则选择会话',
       'sessions.wizard.legend': '筛选规则',
+      'sessions.wizard.scope': '预览只使用下方规则。列表中的搜索词和「未分组」筛选不适用于此处。',
       'sessions.wizard.olderThanDays': '早于（天）',
       'sessions.wizard.olderThanDaysHint': '0 = 不限',
       'sessions.wizard.inactiveForDays': '日志无写入超过（天）',
@@ -792,7 +808,7 @@ window.__ModuleLoader__.load({
     const en = {
       'section.label': 'Storage cleanup',
       'page.title': 'Storage cleanup',
-      'page.intro': 'Review the impact before deleting workspace folders or session logs; by default they move to a recoverable trash.',
+      'page.intro': 'Review what will be deleted first. Items move to trash by default and take up space until permanently deleted.',
       'page.refresh': 'Refresh',
       'page.measure': 'Measure sizes',
       'page.footer.note': 'The trash is never emptied on a timer and can be restored at any time; permanent deletion cannot be undone.',
@@ -807,6 +823,12 @@ window.__ModuleLoader__.load({
       'page.error': 'Could not load',
       'page.empty.workspaces': 'No registered workspaces yet.',
       'workspace.search': 'Search workspaces',
+      'workspace.searchHint': 'Name or path',
+      'workspace.showSessions': 'View sessions for {title} ({count})',
+      'workspace.showSessionsAtLeast': 'View sessions for {title} (at least {count}; session list is truncated)',
+      'workspace.sessionsIncomplete': 'Session count incomplete',
+      'workspace.measureHint': 'Measure sizes above to see the largest workspaces first.',
+      'sessions.resetFilters': 'Clear all filters',
       'workspace.noMatches': 'No matching workspaces.',
       'workspace.sort.registry': 'Workspace order',
       // Sidebar workspace header controls (DSH ui-workspace) — label and hover tooltip.
@@ -872,12 +894,15 @@ window.__ModuleLoader__.load({
       'trash.retention.age_other': 'The oldest entry is {days} days old, over the {maxDays}-day retention period',
       'trash.retention.ageGeneric_one': 'The oldest entry is {days} day old, over the retention warning threshold',
       'trash.retention.ageGeneric_other': 'The oldest entry is {days} days old, over the retention warning threshold',
-      'trash.retention.note': 'The plugin never deletes anything automatically; clean the oldest entries manually or delete entries permanently yourself.',
+      'trash.retention.note': 'Trash is never emptied automatically. Choose which entries to delete permanently.',
+      'trash.retention.filtered': 'This warning covers all trash. Clear the search to clean the oldest entries.',
       'trash.retention.manual': 'No entries can be suggested for cleanup; choose "Delete permanently" on individual entries.',
       'trash.retention.purgeSuggested_one': 'Clean the oldest entry ({count} item)',
       'trash.retention.purgeSuggested_other': 'Clean the oldest entries ({count} items)',
-      'trash.retention.armed_one': 'Armed to clean the oldest {count} item; activate again to confirm',
-      'trash.retention.armed_other': 'Armed to clean the oldest {count} items; activate again to confirm',
+      'trash.retention.armed_one': 'Permanently delete the oldest {count} item? This cannot be undone.',
+      'trash.retention.armed_other': 'Permanently delete the oldest {count} items? This cannot be undone.',
+      'trash.purgeRetryNotice_one': 'Permanently delete the {count} failed item? This cannot be undone.',
+      'trash.purgeRetryNotice_other': 'Permanently delete the {count} failed items? This cannot be undone.',
       'deferred.retained.title': 'Unfinished from last start',
       'deferred.retained.empty': 'Nothing is left unfinished.',
       'deferred.retainedNotice_one': '{count} unfinished entry from the last start',
@@ -929,6 +954,10 @@ window.__ModuleLoader__.load({
       'audit.notice.link': 'Open cleanup settings',
       'audit.notice.dismiss': 'Got it',
       'measure.button': 'Measure',
+      'measure.matches': 'Measure matches',
+      'measure.again': 'Measure again',
+      'measure.relative': 'Bars are relative to the largest known size in the list ({size})',
+      'measure.stopping': 'Stopping after this batch',
       'measure.measuring': 'Measuring…',
       'measure.progress': 'Measuring… {done}/{total}',
       'measure.stop': 'Stop measuring',
@@ -979,6 +1008,8 @@ window.__ModuleLoader__.load({
       'a11y.rowAction': '{action}: {title}',
       'trash.summary_one': '{count} item · {size}',
       'trash.summary_other': '{count} items · {size}',
+      'trash.matches_one': '{count} match · {size}',
+      'trash.matches_other': '{count} matches · {size}',
       'trash.movedAt': 'Moved',
       'trash.search': 'Search trash',
       'trash.sort.newest': 'Recently moved',
@@ -1021,7 +1052,7 @@ window.__ModuleLoader__.load({
       'warn.RESTORE_STATE_UNREADABLE': 'The files were restored, but the recorded registry state could not be applied.',
       'trash.restored.to': 'Restored to {path}',
       'trash.restoreUnavailable': 'Cannot be restored',
-      'trash.purgeArmed': 'Confirmation required: activate again to permanently delete "{title}". This cannot be undone.',
+      'trash.purgeArmed': 'Permanently delete “{title}”? This cannot be undone.',
       'trash.announce.restored': 'Restored from the trash: {title}',
       'trash.announce.purged_one': 'Permanently deleted {count} item from the trash.',
       'trash.announce.purged_other': 'Permanently deleted {count} items from the trash.',
@@ -1069,7 +1100,7 @@ window.__ModuleLoader__.load({
       'sessions.workspaceFilter.ungrouped': 'Ungrouped',
       'sessions.sort.newest': 'Newest first',
       'sessions.sort.oldest': 'Oldest first',
-      'sessions.sort.largest': 'Largest measured',
+      'sessions.sort.largest': 'Largest first',
       'sessions.sort.inactive': 'Longest inactive',
       'sessions.sort.largestHint': 'Largest known sizes first, followed by unknown sizes.',
       'measure.logSnapshot': 'Session log file size',
@@ -1093,6 +1124,7 @@ window.__ModuleLoader__.load({
       'sessions.wizard.close': 'Close rule selection',
       'sessions.wizard.title': 'Select sessions by rules',
       'sessions.wizard.legend': 'Filter rules',
+      'sessions.wizard.scope': 'Only the rules below apply to this preview. The list search and Ungrouped filter do not apply.',
       'sessions.wizard.olderThanDays': 'Older than (days)',
       'sessions.wizard.olderThanDaysHint': '0 = any',
       'sessions.wizard.inactiveForDays': 'No log activity for (days)',
@@ -3028,23 +3060,23 @@ window.__ModuleLoader__.load({
     const STYLE_ATTR = 'data-dsh-cleanup-styles'
 
     const STYLE_TEXT = [
-      '.dsh-cleanup-page{display:flex;flex-direction:column;gap:14px;padding-top:16px;color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}',
-      '.dsh-cleanup-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}',
+      '.dsh-cleanup-page{container:cleanup / inline-size;display:flex;flex-direction:column;gap:12px;min-width:0;padding-block:14px max(16px,env(safe-area-inset-bottom));color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px;overflow-wrap:anywhere}',
+      '.dsh-cleanup-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px 16px;flex-wrap:wrap}',
       '.dsh-cleanup-page-heading{display:flex;flex-direction:column;gap:4px;min-width:0}',
-      '.dsh-cleanup-page-title{margin:0;font-size:15px;line-height:22px;font-weight:600}',
+      '.dsh-cleanup-page-title{margin:0;font-size:17px;line-height:24px;font-weight:600}',
       '.dsh-cleanup-page-intro{margin:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
-      '.dsh-cleanup-page-updated{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
-      '.dsh-cleanup-summary-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-summary-chip-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent)}',
-      '.dsh-cleanup-page-actions{display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}',
+      '.dsh-cleanup-page-updated{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}',
+      '.dsh-cleanup-summary{display:flex;align-items:center;gap:4px 18px;flex-wrap:wrap;padding:10px 12px;background:var(--dsw-alias-bg-layer-2);border-radius:8px}',
+      '.dsh-cleanup-summary-chip{font-size:12px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums}',
+      '.dsh-cleanup-summary-chip-warn{color:var(--dsw-alias-state-warn-primary)}',
+      '.dsh-cleanup-page-actions{display:flex;align-items:center;gap:8px;max-width:100%;flex-wrap:wrap;justify-content:flex-end}',
       '.dsh-cleanup-page-foot{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:10px}',
       '.dsh-cleanup-tabs{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-cleanup-tab{appearance:none;border:0;background:transparent;font:inherit;font-size:13px;line-height:20px;padding:6px 10px;margin-bottom:-1px;color:var(--dsw-alias-label-secondary);border-bottom:2px solid transparent;cursor:pointer;border-radius:6px 6px 0 0}',
       '.dsh-cleanup-tab:hover{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent)}',
       '.dsh-cleanup-tab[aria-selected="true"]{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:500}',
       '.dsh-cleanup-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;margin-left:5px;padding:0 4px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent);color:var(--dsw-alias-brand-primary);font-size:10.5px;line-height:16px;font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-panel{display:flex;flex-direction:column;gap:10px;min-height:120px}',
+      '.dsh-cleanup-panel{display:flex;flex-direction:column;gap:10px;min-height:120px;min-width:0}',
       '.dsh-cleanup-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;flex-wrap:wrap}',
       '.dsh-cleanup-list{display:flex;flex-direction:column;gap:8px}',
       '.dsh-cleanup-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);min-width:0}',
@@ -3242,7 +3274,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-wizard-selectall{display:flex;align-items:center;gap:8px;cursor:pointer}',
       '.dsh-cleanup-wizard-results{display:flex;flex-direction:column;gap:8px;min-width:0}',
       '.dsh-cleanup-wizard-list{display:flex;flex-direction:column;gap:6px;max-height:360px;overflow:auto;min-width:0}',
-      '.dsh-cleanup-wizard-row{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--dsh-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);min-width:0}',
+      '.dsh-cleanup-wizard-row{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);min-width:0}',
       '.dsh-cleanup-wizard-row-blocked{opacity:.72}',
       '.dsh-cleanup-wizard-row-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}',
       '.dsh-cleanup-wizard-blockers{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}',
@@ -3250,12 +3282,64 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-progress-items{font-variant-numeric:tabular-nums}',
       '.dsh-cleanup-progress-elapsed{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-measure-progress{display:inline-flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}',
+      '.dsh-cleanup-measure-progress progress{width:70px;height:6px;accent-color:var(--dsw-alias-brand-primary)}',
+      // The settings sheet can be narrow on a wide monitor. Keep the list responsive to its own width.
+      '.dsh-cleanup-page-heading{flex:1 1 300px}',
+      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-select,.dsh-cleanup-input){min-height:32px;min-width:0;max-width:100%;box-sizing:border-box}',
+      '.dsh-cleanup-page .dsh-cleanup-btn{white-space:normal;overflow-wrap:anywhere}',
+      '.dsh-cleanup-page .dsh-cleanup-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-filters{gap:8px 12px;align-items:flex-end}',
+      '.dsh-cleanup-filters .dsh-cleanup-toolbar-field:not(.dsh-cleanup-usage-toggle){flex:1 1 130px;flex-direction:column;align-items:stretch;gap:3px}',
+      '.dsh-cleanup-filters .dsh-cleanup-toolbar-field.dsh-cleanup-search{flex:2 1 170px}',
+      '.dsh-cleanup-filters .dsh-cleanup-search-input{width:100%}',
+      '.dsh-cleanup-usage-toggle{min-height:32px;cursor:pointer}',
+      '.dsh-cleanup-filter-actions{flex-basis:100%}.dsh-cleanup-filter-actions>button{margin-inline-start:auto}',
+      '.dsh-cleanup-session-count{gap:4px}.dsh-cleanup-session-count>span{margin-inline-end:auto}',
+      '.dsh-cleanup-wizard-quick{display:flex;align-items:center;flex-wrap:wrap;gap:8px;flex-basis:100%;font-size:12px}',
+      '.dsh-cleanup-wizard-field{flex:1 1 145px;max-width:100%}.dsh-cleanup-wizard-field .dsh-cleanup-input{width:100%}',
+      '.dsh-cleanup-records{gap:0;border-block:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-records>*+*,.dsh-cleanup-records .dsh-cleanup-target-child-list>*{border-top:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-records .dsh-cleanup-item{display:grid;grid-template-columns:32px minmax(0,1fr) 96px 138px;gap:8px;padding:10px 6px;background:transparent;border:0;border-radius:0;scroll-margin-top:72px}',
+      '.dsh-cleanup-records .dsh-cleanup-trash-item{grid-template-columns:minmax(0,1fr) 96px 236px;padding-inline:10px}',
+      '.dsh-cleanup-records>.dsh-cleanup-item+.dsh-cleanup-item{border-top:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-records .dsh-cleanup-item:hover{background:color-mix(in srgb,var(--dsw-alias-label-primary) 4%,transparent)}',
+      '.dsh-cleanup-records .dsh-cleanup-item:has(>.dsh-cleanup-row-select input:checked){background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,transparent);box-shadow:inset 3px 0 var(--dsw-alias-brand-primary)}',
+      '.dsh-cleanup-records .dsh-cleanup-item-title{font-weight:600}',
+      '.dsh-cleanup-records :is(.dsh-cleanup-item-meta,.dsh-cleanup-path),.dsh-cleanup-settings .dsh-cleanup-setting-hint{font-size:12px;line-height:18px}',
+      '.dsh-cleanup-records .dsh-cleanup-item-actions{gap:4px;min-width:0}',
+      '.dsh-cleanup-records .dsh-cleanup-open{padding:0;width:32px;flex-shrink:0}',
+      '.dsh-cleanup-records .dsh-cleanup-purge{color:var(--dsw-alias-state-error-primary);border-color:transparent}',
+      '.dsh-cleanup-purge-warning{grid-column:1/-1;font-size:12px;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-row-size{display:grid;justify-items:end;align-content:center;gap:5px;text-align:right;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
+      '.dsh-cleanup-row-size .dsh-cleanup-size{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.dsh-cleanup-size-track{display:flex;width:76px;height:4px;background:var(--dsw-alias-border-l1);border-radius:4px;overflow:hidden}',
+      '.dsh-cleanup-size-track>span{background:var(--dsw-alias-brand-primary);border-radius:inherit}',
+      '.dsh-cleanup-session-link{font-size:12px;color:var(--dsw-alias-brand-primary);text-decoration:underline;text-underline-offset:3px;min-height:24px}',
+      '.dsh-cleanup-records :is(.dsh-cleanup-session-group,.dsh-cleanup-target-child-list){gap:0}',
+      '.dsh-cleanup-records .dsh-cleanup-target-children{padding-left:16px;gap:0;border-left:2px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-records .dsh-cleanup-target-more{padding:0 0 6px 26px;min-height:28px;font-size:12px}',
+      '.dsh-cleanup-records .dsh-cleanup-target-children .dsh-cleanup-target-children{padding-left:4px}',
+      '.dsh-cleanup-settings .dsh-cleanup-group{padding:14px;gap:12px}',
+      '.dsh-cleanup-settings .dsh-cleanup-section-title{font-size:13px;color:var(--dsw-alias-label-primary)}',
+      '.dsh-cleanup-settings .dsh-cleanup-setting+.dsh-cleanup-setting{padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}',
+      '.dsh-cleanup-settings .dsh-cleanup-setting-main{flex-basis:180px}',
+      '.dsh-cleanup-settings .dsh-cleanup-setting-control{max-width:100%}',
       // 0.6.3 a11y: one visible focus ring for the controls that relied on the UA default (tabs and
       // inline text buttons were effectively invisible on the coloured cards).
       '.dsh-cleanup-tab:focus-visible,.dsh-cleanup-inline-action:focus-visible,.dsh-cleanup-target-more:focus-visible,.dsh-cleanup-open:focus-visible,.dsh-cleanup-usage-toggle input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
       '.dsh-cleanup-tree-node:focus-within,.dsh-cleanup-checkrow:focus-within,.dsh-cleanup-target:focus-within{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-radius:8px}',
       '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}.dsh-cleanup-sidebar-tooltip{animation:none}}',
-      '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-page-head{flex-direction:column;align-items:stretch}.dsh-cleanup-item{flex-wrap:wrap}.dsh-cleanup-item-actions{justify-content:flex-start;flex-wrap:wrap}.dsh-cleanup-toolbar-field:has(input[type="search"]){flex:1 1 100%}.dsh-cleanup-search-input{width:100%;min-width:0}.dsh-cleanup-row-select{min-width:40px;min-height:40px}.dsh-cleanup-batchbar{position:static}}',
+      '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-item{flex-wrap:wrap}}',
+      '@container cleanup (max-width:560px){',
+      '.dsh-cleanup-page-heading{flex-basis:100%}.dsh-cleanup-page-actions{justify-content:flex-start}',
+      '.dsh-cleanup-records .dsh-cleanup-item{grid-template-columns:36px minmax(0,1fr) 88px;gap:4px;padding-inline:2px}',
+      '.dsh-cleanup-records .dsh-cleanup-trash-item{grid-template-columns:minmax(0,1fr) 88px}',
+      '.dsh-cleanup-records .dsh-cleanup-item-actions{grid-column:1/-1;gap:8px}',
+      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-tab,.dsh-cleanup-select,.dsh-cleanup-input,.dsh-cleanup-row-select,.dsh-cleanup-usage-toggle){min-height:40px}',
+      '.dsh-cleanup-tab{padding-inline:6px}.dsh-cleanup-batchbar{gap:6px;padding:6px}.dsh-cleanup-batchbar-text{flex-basis:100%}',
+      '.dsh-cleanup-banner{flex-wrap:wrap}.dsh-cleanup-banner:not(.dsh-cleanup-retention)>.dsh-cleanup-banner-text{flex-basis:200px}.dsh-cleanup-usage{flex-wrap:wrap;margin-left:0;gap:4px}',
+      '.dsh-cleanup-wizard-field{max-width:100%}.dsh-cleanup-wizard-footer{flex-wrap:wrap}',
+      '}',
     ].join('')
 
     /**
@@ -3686,6 +3770,47 @@ window.__ModuleLoader__.load({
       if (typeof row.title === 'string' && row.title !== '') return row.title
       const base = baseName(row.path)
       return base !== '' ? base : t('dialog.items.workspace')
+    }
+
+    function filteredWorkspaceRows(t, state) {
+      const query = state.workspaceSearch.trim().toLocaleLowerCase()
+      const rows = state.inventory.workspaces.filter(function (row) {
+        return query === '' || [rowTitle(t, row), row.path].some(function (value) {
+          return typeof value === 'string' && value.toLocaleLowerCase().includes(query)
+        })
+      })
+      if (state.workspaceSort === 'largest') {
+        rows.sort(function (left, right) {
+          return (state.measured.workspaces[right.id]?.bytes ?? -1) - (state.measured.workspaces[left.id]?.bytes ?? -1)
+        })
+      }
+      return rows
+    }
+
+    // The bar compares known sizes within this list. Unknown values never look like zero.
+    function RowSize({ t, bytes, maximum, truncated, hint, children }) {
+      if (!Number.isFinite(bytes)) return h('div', { className: 'dsh-cleanup-row-size' }, children)
+      const compare = maximum > 0 ? t('measure.relative', { size: formatBytes(maximum) }) : ''
+      return h('div', {
+        className: 'dsh-cleanup-row-size',
+        title: [truncated ? t('measure.truncated') : hint, compare].filter(Boolean).join(' · '),
+      },
+        h('span', { className: 'dsh-cleanup-size' }, (truncated ? '≥ ' : '') + formatBytes(bytes)),
+        maximum > 0 ? h('span', { className: 'dsh-cleanup-size-track', 'aria-hidden': true },
+          h('span', { style: { width: (100 * bytes / maximum) + '%' } })) : null,
+      )
+    }
+
+    function OpenFolderButton({ t, title, onClick }) {
+      const label = t('open.folderNamed', { title: title })
+      return h('button', {
+        type: 'button', className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+        'aria-label': label, title: label, onClick: onClick,
+      }, h('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
+      }, h('path', { d: 'M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4a1 1 0 0 1-1-1Z' })),
+      h('span', { className: 'dsh-cleanup-sr' }, t('open.folder')))
     }
 
     function renderErrorBlock(t, error, onRetry) {
@@ -5403,8 +5528,21 @@ window.__ModuleLoader__.load({
       const store = props.store
       const onDelete = props.onDelete
       const inventory = state.inventory
-      const [search, setSearch] = useState('')
-      const [sort, setSort] = useState('registry')
+      const search = state.workspaceSearch
+      const sort = state.workspaceSort
+      // Match the Sessions filter, including inherited subagent membership. Registry counts
+      // alone can point to an empty list or omit a child that appears after navigation.
+      const sessionCounts = useMemo(function () {
+        const counts = new Map()
+        const byId = Object.create(null)
+        const sessions = inventory?.sessions || []
+        for (const session of sessions) byId[session.id] = session
+        for (const session of sessions) {
+          const workspaceId = sessionWorkspaceOf(session, byId)
+          counts.set(workspaceId, (counts.get(workspaceId) || 0) + 1)
+        }
+        return counts
+      }, [inventory])
 
       if (!inventory) {
         if (state.inventoryError) return renderErrorBlock(t, state.inventoryError, function () { store.loadInventory() })
@@ -5421,36 +5559,24 @@ window.__ModuleLoader__.load({
       // 0.6.0 "Open": only offered when the Host has a platform folder opener. The payload is the
       // workspace id; the Host resolves the canonical directory itself (SPEC §4.11).
       const openPath = !!(inventory.capabilities && inventory.capabilities.openPath === true)
-      const query = search.trim().toLocaleLowerCase()
-      const visible = workspaces.filter(function (row) {
-        return query === '' || [rowTitle(t, row), row.path].some(function (value) {
-          return typeof value === 'string' && value.toLocaleLowerCase().includes(query)
-        })
-      })
-      if (sort === 'largest') {
-        visible.sort(function (left, right) {
-          return (state.measured.workspaces[right.id]?.bytes ?? -1) - (state.measured.workspaces[left.id]?.bytes ?? -1)
-        })
-      }
+      const truncated = inventory.truncated === true
+      const visible = props.matches
       const visibleIds = new Set(visible.map(function (row) { return row.id }))
       const selected = state.selected.filter(function (id) { return visibleIds.has(id) })
-      function setWorkspaceSearch(value) {
-        setSearch(value)
-        store.clearSelection()
-      }
-      const toolbar = h('div', { className: 'dsh-cleanup-toolbar' },
-        h('label', { className: 'dsh-cleanup-toolbar-field' },
+      const toolbar = h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters' },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search' },
           h('span', null, t('workspace.search')),
           h('input', {
             type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
-            value: search, onChange: function (event) { setWorkspaceSearch(event.target.value) },
+            placeholder: t('workspace.searchHint'),
+            value: search, onChange: function (event) { store.setWorkspaceSearch(event.target.value) },
           }),
         ),
         h('label', { className: 'dsh-cleanup-toolbar-field' },
           h('span', null, t('sessions.sort.label')),
           h('select', {
             className: 'dsh-cleanup-select', value: sort,
-            onChange: function (event) { setSort(event.target.value) },
+            onChange: function (event) { store.setWorkspaceSort(event.target.value) },
           },
             h('option', { value: 'registry' }, t('workspace.sort.registry')),
             h('option', { value: 'largest' }, t('sessions.sort.largest')),
@@ -5460,7 +5586,7 @@ window.__ModuleLoader__.load({
 
       const batch = selected.length > 0
         ? h('div', { className: 'dsh-cleanup-batchbar' },
-          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', selected.length)),
+          h('span', { className: 'dsh-cleanup-batchbar-text', role: 'status' }, plural(t, 'page.selectedCount', selected.length)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn',
@@ -5474,17 +5600,19 @@ window.__ModuleLoader__.load({
               onDelete(targets)
             },
           }, plural(t, 'action.deleteSelected', selected.length)),
-          state.selectionNotice === true ? renderSelectionCapNotice(t) : null,
+          state.selectionNotice && selected.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
 
       const rows = visible.map(function (row) {
         const title = rowTitle(t, row)
+        const count = sessionCounts.get(row.id) || 0
         const measured = state.measured.workspaces[row.id]
         const missing = row.state === 'missing'
         const unsafe = row.state === 'unsafe'
-        const blocked = Array.isArray(row.blockerCodes) && row.blockerCodes.length > 0
-        const blockedTitle = blocked
+        const hasReasons = Array.isArray(row.blockerCodes) && row.blockerCodes.length > 0
+        const blocked = row.deletable === false || hasReasons
+        const blockedTitle = hasReasons
           ? row.blockerCodes.map(function (code) { return localizedCode(t, 'error', code, null) }).join('\n')
           : undefined
         return h('div', { className: 'dsh-cleanup-item', key: row.id },
@@ -5507,37 +5635,28 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-cleanup-path', title: typeof row.path === 'string' ? row.path : '' },
               middleEllipsis(typeof row.path === 'string' ? row.path : '', 64)),
             h('div', { className: 'dsh-cleanup-item-meta' },
-              h('span', null, plural(t, 'workspace.sessions', row.sessionCount)),
-              h(Sep, null),
-              measured && typeof measured.bytes === 'number'
-                ? h('span', {
-                  className: 'dsh-cleanup-size',
-                  title: measured.truncated === true ? t('measure.truncated') : undefined,
-                }, (measured.truncated === true ? '≥ ' : '') + formatBytes(measured.bytes))
-                : h('span', null, t('measure.unmeasured')),
+              count > 0
+                ? h('button', {
+                  type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-session-link',
+                  'aria-label': t(truncated ? 'workspace.showSessionsAtLeast' : 'workspace.showSessions', {
+                    title, count: formatNumber(count),
+                  }),
+                  onClick: function () { props.onShowSessions(row.id) },
+                }, truncated ? '≥ ' : '', plural(t, 'workspace.sessions', count))
+                : truncated
+                  ? h('span', { className: 'dsh-cleanup-muted' }, t('workspace.sessionsIncomplete'))
+                  : plural(t, 'workspace.sessions', 0),
             ),
           ),
+          h(RowSize, { t, bytes: missing ? null : measured?.bytes, maximum: props.maximum, truncated: measured?.truncated },
+            missing ? t('common.none') : h('button', {
+              type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: state.measuring,
+              'aria-label': t('a11y.rowAction', { action: t('measure.button'), title }),
+              onClick: function () { store.measure({ workspaceIds: [row.id] }) },
+            }, t('measure.button')),
+          ),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            openPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('workspace', row.id) },
-              }, t('open.folder'))
-              : null,
-            measured && typeof measured.bytes === 'number'
-              ? null
-              : h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                disabled: state.measuring,
-                'aria-label': t('a11y.rowAction', {
-                  action: state.measuring ? t('measure.measuring') : t('measure.button'),
-                  title: title,
-                }),
-                onClick: function () { store.measure({ workspaceIds: [row.id] }) },
-              }, state.measuring ? t('measure.measuring') : t('measure.button')),
+            openPath && !missing ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('workspace', row.id) } }) : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
@@ -5548,9 +5667,16 @@ window.__ModuleLoader__.load({
         )
       })
 
-      return h('div', { className: 'dsh-cleanup-panel' }, toolbar, batch,
+      return h('div', { className: 'dsh-cleanup-panel' }, toolbar,
+        search.trim() ? h('div', { className: 'dsh-cleanup-panel-head' },
+          h('span', { role: 'status' }, t('sessions.countLine', { shown: formatNumber(visible.length), total: formatNumber(workspaces.length) })),
+          h('button', { type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+            onClick: function () { store.setWorkspaceSearch('') } }, t('action.clearSearch'))) : null,
+        sort === 'largest' && visible.length > 0 && visible.every(function (row) { return !Number.isFinite(state.measured.workspaces[row.id]?.bytes) && row.state !== 'missing' })
+          ? h('div', { className: 'dsh-cleanup-muted', role: 'status' }, t('workspace.measureHint')) : null,
+        batch,
         rows.length > 0
-          ? h('div', { className: 'dsh-cleanup-list' }, rows)
+          ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)
           : h('div', { className: 'dsh-cleanup-empty', role: 'status' }, t('workspace.noMatches')),
       )
     }
@@ -5826,6 +5952,7 @@ window.__ModuleLoader__.load({
 
       return h('div', {
         className: 'dsh-cleanup-wizard',
+        id: id,
         ref: panelRef,
         tabIndex: -1,
         role: 'group',
@@ -5835,6 +5962,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-cleanup-wizard-head' },
           h('h3', { className: 'dsh-cleanup-wizard-title' }, t('sessions.wizard.title')),
         ),
+        h('div', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.scope')),
         h('fieldset', { className: 'dsh-cleanup-wizard-filters' },
           h('legend', { className: 'dsh-cleanup-wizard-legend' }, t('sessions.wizard.legend')),
           h('div', { className: 'dsh-cleanup-wizard-quick', role: 'group', 'aria-label': t('sessions.wizard.quick') },
@@ -5972,12 +6100,7 @@ window.__ModuleLoader__.load({
       // Hooks may never run conditionally: every hook this panel owns stays above the loading
       // early return, and the usage effect tolerates a null inventory (it simply has no rows to
       // ask for until the store loads them).
-      const sortedUsage = state.sessionSort === 'usage' ? state.usage : null
-      const sortedMeasurements = state.sessionSort === 'largest' ? state.measured : null
-      const filtered = useMemo(function () { return filteredSessionRows(state, catalog) }, [
-        inventory, catalog, state.sessionSort, state.sessionFilter, state.sessionWorkspace, state.sessionSearch,
-        sortedUsage, sortedMeasurements,
-      ])
+      const filtered = props.matches
       const visible = visibleSessionRows(state, catalog, filtered)
       const usageSessionKey = visible.map(function (session) { return session.id }).join(',')
       const usageCapable = !!(inventory && inventory.capabilities && inventory.capabilities.usage === true)
@@ -6022,7 +6145,15 @@ window.__ModuleLoader__.load({
         })
         : t('sessions.countLine', { shown: formatNumber(visible.length), total: formatNumber(totalCount) })
       const countLine = h('div', { className: 'dsh-cleanup-panel-head dsh-cleanup-session-count' },
-        h('span', null, countLineText))
+        h('span', { role: 'status' }, countLineText),
+        searchValue !== '' ? h('button', {
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+          onClick: function () { store.setSessionSearch('') },
+        }, t('action.clearSearch')) : null,
+        workspaceFilter !== SESSION_WORKSPACE_ANY || filter !== 'all' ? h('button', {
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+          onClick: function () { store.resetSessionFilters() },
+        }, t('sessions.resetFilters')) : null)
       const selectedSessions = Array.isArray(state.selectedSessions) ? state.selectedSessions : []
       const selectedSet = {}
       for (let i = 0; i < selectedSessions.length; i += 1) selectedSet[selectedSessions[i]] = true
@@ -6101,7 +6232,7 @@ window.__ModuleLoader__.load({
       const workspaceId = ids + '-workspace'
       const searchId = ids + '-search'
       const workspaceRows = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-      const toolbar = h('div', { className: 'dsh-cleanup-toolbar' },
+      const toolbar = h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters dsh-cleanup-session-filters' },
         // Workspace first: it narrows the list the most, so the sort/filter after it apply to a
         // smaller, more meaningful set.
         h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: workspaceId },
@@ -6121,11 +6252,11 @@ window.__ModuleLoader__.load({
         ),
         // Free-text search right after the workspace filter: typing a title fragment narrows 2000
         // rows faster than any select, while the workspace still owns the coarsest cut (SPEC §10).
-        h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: searchId },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search', htmlFor: searchId },
           h('span', null, t('sessions.searchLabel')),
           h('input', {
             id: searchId,
-            type: 'text',
+            type: 'search',
             className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
             value: searchValue,
             placeholder: t('sessions.searchPlaceholder'),
@@ -6134,14 +6265,6 @@ window.__ModuleLoader__.load({
             onChange: function (event) { store.setSessionSearch(event.target.value) },
           }),
         ),
-        searchValue !== ''
-          ? h('button', {
-            type: 'button',
-            className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-            'aria-label': t('action.clearSearch'),
-            onClick: function () { store.setSessionSearch('') },
-          }, t('action.clearSearch'))
-          : null,
         h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: sortId },
           h('span', null, t('sessions.sort.label')),
           h('select', {
@@ -6170,44 +6293,46 @@ window.__ModuleLoader__.load({
             h('option', { value: 'active' }, t('sessions.filter.active')),
           ),
         ),
-        sort === 'largest' ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.sort.largestHint')) : null,
-        // Usage opt-in (SPEC §10 "Usage (0.6.0)"): default off; hidden with an explanation when the
-        // Host cannot fold usage. A failed chunk never blocks the list — it shows a retry.
-        usageCapable && state.usageAvailable !== false
-          ? h('label', { className: 'dsh-cleanup-usage-toggle dsh-cleanup-toolbar-field', title: t('sessions.usage.toggleHint') },
-            h('input', {
-              type: 'checkbox',
-              className: 'dsh-cleanup-check',
-              checked: state.usageEnabled === true,
-              onChange: function (event) { store.setUsageEnabled(event.target.checked) },
-            }),
-            h('span', null, t('sessions.usage.toggle')),
-          )
-          : h('span', { className: 'dsh-cleanup-usage-unavailable dsh-cleanup-muted' }, t('sessions.usage.unavailable')),
-        usageOn && state.usageLoading
-          ? h('span', { className: 'dsh-cleanup-muted dsh-cleanup-usage-loading' }, t('sessions.usage.loading'))
-          : null,
-        usageOn && state.usageError
-          ? h('span', { className: 'dsh-cleanup-usage-error', role: 'alert' },
-            h('span', null, t('sessions.usage.failed') + ' · ' + apiErrorText(t, state.usageError)),
-            h('button', {
-              type: 'button',
-              className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-              onClick: function () { store.retryUsage() },
-            }, t('sessions.usage.retry')),
-          )
-          : null,
-        h('button', {
-          ref: wizardToggleRef,
-          type: 'button',
-          className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (state.wizardOpen === true ? ' dsh-cleanup-btn-accent' : ''),
-          'aria-expanded': state.wizardOpen === true ? 'true' : 'false',
-          'aria-controls': wizardId,
-          onClick: function () {
-            if (state.wizardOpen === true) store.closeWizard()
-            else store.openWizard()
-          },
-        }, state.wizardOpen === true ? t('sessions.wizard.close') : t('sessions.wizard.action')),
+        h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filter-actions' },
+          sort === 'largest' ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.sort.largestHint')) : null,
+          // Usage opt-in (SPEC §10 "Usage (0.6.0)"): default off; hidden with an explanation when the
+          // Host cannot fold usage. A failed chunk never blocks the list — it shows a retry.
+          usageCapable && state.usageAvailable !== false
+            ? h('label', { className: 'dsh-cleanup-usage-toggle dsh-cleanup-toolbar-field', title: t('sessions.usage.toggleHint') },
+              h('input', {
+                type: 'checkbox',
+                className: 'dsh-cleanup-check',
+                checked: state.usageEnabled === true,
+                onChange: function (event) { store.setUsageEnabled(event.target.checked) },
+              }),
+              h('span', null, t('sessions.usage.toggle')),
+            )
+            : h('span', { className: 'dsh-cleanup-usage-unavailable dsh-cleanup-muted' }, t('sessions.usage.unavailable')),
+          usageOn && state.usageLoading
+            ? h('span', { className: 'dsh-cleanup-muted dsh-cleanup-usage-loading' }, t('sessions.usage.loading'))
+            : null,
+          usageOn && state.usageError
+            ? h('span', { className: 'dsh-cleanup-usage-error', role: 'alert' },
+              h('span', null, t('sessions.usage.failed') + ' · ' + apiErrorText(t, state.usageError)),
+              h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+                onClick: function () { store.retryUsage() },
+              }, t('sessions.usage.retry')),
+            )
+            : null,
+          h('button', {
+            ref: wizardToggleRef,
+            type: 'button',
+            className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (state.wizardOpen === true ? ' dsh-cleanup-btn-accent' : ''),
+            'aria-expanded': state.wizardOpen === true ? 'true' : 'false',
+            'aria-controls': wizardId,
+            onClick: function () {
+              if (state.wizardOpen === true) store.closeWizard()
+              else store.openWizard()
+            },
+          }, state.wizardOpen === true ? t('sessions.wizard.close') : t('sessions.wizard.action')),
+        ),
       )
 
       const wizardPanel = state.wizardOpen === true
@@ -6225,7 +6350,7 @@ window.__ModuleLoader__.load({
 
       const batch = selectedSessions.length > 0
         ? h('div', { className: 'dsh-cleanup-batchbar' },
-          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', selectedSessions.length)),
+          h('span', { className: 'dsh-cleanup-batchbar-text', role: 'status' }, plural(t, 'page.selectedCount', selectedSessions.length)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn',
@@ -6251,26 +6376,17 @@ window.__ModuleLoader__.load({
               if (targets.length > 0) onDelete(targets)
             },
           }, plural(t, 'action.deleteSelected', selectedSessions.length)),
-          state.selectionNotice === true ? renderSelectionCapNotice(t) : null,
+          state.selectionNotice && selectedSessions.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
 
       if (allSessions.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch,
+        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch, countLine,
           h('div', { className: 'dsh-cleanup-empty' }, t('page.empty.sessions')))
       }
       if (filtered.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch,
-          h('div', { className: 'dsh-cleanup-empty' },
-            h('div', null, searchActive ? t('sessions.emptySearch') : t('page.empty.sessionsFiltered')),
-            searchActive
-              ? h('div', { style: { marginTop: '8px' } },
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                  onClick: function () { store.setSessionSearch('') },
-                }, t('action.clearSearch')))
-              : null))
+        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch, countLine,
+          h('div', { className: 'dsh-cleanup-empty' }, searchActive ? t('sessions.emptySearch') : t('page.empty.sessionsFiltered')))
       }
 
       function renderSessionRow(session) {
@@ -6279,9 +6395,6 @@ window.__ModuleLoader__.load({
         const measurement = state.measured.sessions[session.id]
         const sharedStorage = session.sharedStorage === true || measurement?.unknown === true
         const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
-        const sizeHint = usedMeasurement
-          ? (measurement.truncated === true ? t('measure.truncated') : undefined)
-          : t('measure.logSnapshot')
         const sessionBlocked = Array.isArray(session.blockerCodes) && session.blockerCodes.length > 0
         const blocked = session.deletable === false || sessionBlocked
         const actionLabel = t(blocked ? 'action.viewBlockers' : 'action.delete')
@@ -6305,6 +6418,7 @@ window.__ModuleLoader__.load({
               session.running === true ? h(Badge, { tone: 'warn' }, t('badge.running')) : null,
               session.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
               session.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
+              session.pinned === true ? h(Badge, { tone: 'idle' }, t('sessions.wizard.badge.pinned')) : null,
               session.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
               blocked
                 ? h(Badge, { tone: 'error', title: sessionBlockedTitle }, t('badge.notDeletable'))
@@ -6321,35 +6435,19 @@ window.__ModuleLoader__.load({
               }, t('sessions.lastActivity', {
                 time: formatTime(sessionSortValue(catalog, session)) || t('common.none'),
               })),
-              h(Sep, null),
-              sizeKnown === null
-                ? h('span', null, t(sharedStorage ? 'measure.sharedStorage' : 'measure.unmeasured'))
-                : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
-                  (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
             ),
           ),
+          h(RowSize, {
+            t, bytes: sizeKnown, maximum: props.maximum, truncated: usedMeasurement && measurement.truncated,
+            hint: usedMeasurement ? undefined : t('measure.logSnapshot'),
+          }, sharedStorage ? t('measure.sharedStorage') : h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: state.measuring,
+            'aria-label': t('a11y.rowAction', { action: t('measure.button'), title }),
+            onClick: function () { store.measure({ sessionIds: [session.id] }) },
+          }, t('measure.button'))),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            openPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('session', session.id) },
-              }, t('open.folder'))
-              : null,
-            sizeKnown === null && !sharedStorage
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                disabled: state.measuring,
-                'aria-label': t('a11y.rowAction', {
-                  action: state.measuring ? t('measure.measuring') : t('measure.button'),
-                  title: title,
-                }),
-                onClick: function () { store.measure({ sessionIds: [session.id] }) },
-              }, state.measuring ? t('measure.measuring') : t('measure.button'))
-              : null,
+            openPath && !sharedStorage ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('session', session.id) } }) : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
@@ -6429,7 +6527,7 @@ window.__ModuleLoader__.load({
         wizardPanel,
         batch,
         countLine,
-        h('div', { className: 'dsh-cleanup-list' }, rows),
+        h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows),
         remaining > 0
           ? h('div', null,
             h('button', {
@@ -6492,6 +6590,7 @@ window.__ModuleLoader__.load({
       const totals = trash.totals && typeof trash.totals === 'object' ? trash.totals : {}
       const confirmAll = confirmPurge === 'all'
       const confirmSuggested = confirmPurge === 'suggest'
+      const confirmRetry = confirmPurge === 'retry'
       const busy = state.actionBusy !== null && state.actionBusy !== undefined
       const loading = state.trashLoading === true
       const purgeReview = state.purgeReview
@@ -6525,20 +6624,23 @@ window.__ModuleLoader__.load({
       }
 
       const inventoryOpenPath = !!(state.inventory && state.inventory.capabilities && state.inventory.capabilities.openPath === true)
+      const searching = state.trashQuery.trim() !== ''
+      const maximum = entries.reduce(function (max, entry) { return Math.max(max, entry.bytes || 0) }, 0)
       const showSearch = total > 0 || state.trashQuery !== '' || (inventoryTrash?.entries ?? 0) > 0
-      const canOfferEmpty = total > 0 || (inventoryTrash?.entries ?? 0) > 0
-      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar' },
-        h('label', { className: 'dsh-cleanup-toolbar-field' },
+      const canOfferEmpty = !searching && !state.trashError && (total > 0 || (inventoryTrash?.entries ?? 0) > 0)
+      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters' },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search' },
           h('span', null, t('trash.search')),
           h('input', {
             type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
+            placeholder: t('sessions.searchPlaceholder'), disabled: busy,
             value: state.trashQuery ?? '', onChange: function (event) { store.setTrashQuery(event.target.value) },
           }),
         ),
         h('label', { className: 'dsh-cleanup-toolbar-field' },
           h('span', null, t('sessions.sort.label')),
           h('select', {
-            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest',
+            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest', disabled: busy,
             onChange: function (event) { store.setTrashSort(event.target.value) },
           },
             h('option', { value: 'newest' }, t('trash.sort.newest')),
@@ -6549,10 +6651,13 @@ window.__ModuleLoader__.load({
         ),
       ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
-        h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
+        h('span', { role: 'status' }, loading ? t('page.loading') : state.trashError ? null : plural(t, searching ? 'trash.matches' : 'trash.summary', total, {
           size: (trash.bytesComplete === false || trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
-        inventoryOpenPath || canOfferEmpty || confirmAll
+        searching
+          ? h('button', { type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            onClick: function () { store.setTrashQuery('') } }, t('action.clearSearch'))
+          : inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },
             // 0.6.0 "Open": the Trash tab header opens the Host's projection-cache directory
             // (`kind: "cache"`, no id — the Host resolves it, never a path).
@@ -6576,7 +6681,7 @@ window.__ModuleLoader__.load({
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-                disabled: busy || loading || preparing || purgeReview?.entries === 0,
+                disabled: busy || loading || preparing || purgeReview?.entries === 0 || !!state.trashError,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
                 onClick: function () { store.requestPurgeAll() },
               }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
@@ -6593,7 +6698,7 @@ window.__ModuleLoader__.load({
                 count: formatNumber(purgeReview.entries), size: formatBytes(purgeReview.bytes),
               }) : t('page.empty.trash'))))
         : null
-      const armedNotice = confirmAll ? '' : (confirmSuggested
+      const armedNotice = confirmAll || confirmRetry ? '' : (confirmSuggested
           ? plural(t, 'trash.retention.armed', suggestedCount)
           : (confirmPurge !== null ? t('trash.purgeArmed', { title: armedTitle || t('common.none') }) : ''))
       const actionNotice = state.actionNotice
@@ -6633,8 +6738,8 @@ window.__ModuleLoader__.load({
         }
         // The live region must carry the warnings too: a sighted user sees the block below, a screen
         // reader user only hears this announcement.
-        if (warningTexts.length > 0) actionNoticeText += ' · ' + warningTexts.join(' · ')
         const restoreLines = [h('span', { key: 'base', className: 'dsh-cleanup-muted' }, actionNoticeText)]
+        if (warningTexts.length > 0) actionNoticeText += ' · ' + warningTexts.join(' · ')
         if (typeof actionNotice.restoredTo === 'string' && actionNotice.restoredTo !== '') {
           restoreLines.push(h('div', {
             className: 'dsh-cleanup-path',
@@ -6670,10 +6775,18 @@ window.__ModuleLoader__.load({
               })) : null,
             ) : null,
           ),
+          confirmRetry ? h('span', { role: 'status', 'data-dsh-cleanup-confirm': 'retry' },
+            plural(t, 'trash.purgeRetryNotice', failures.length)) : null,
+          confirmRetry ? h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+            onClick: function () { store.setConfirmPurge(null) },
+          }, t('action.cancel')) : null,
           failures.length > 0 ? h('button', {
-            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (confirmRetry ? ' dsh-cleanup-btn-danger' : ''),
+            disabled: busy || loading || !!state.trashError || confirmAll,
+            'data-dsh-cleanup-confirm': confirmRetry ? 'retry' : undefined,
             onClick: function () { store.retryPurgeFailures() },
-          }, t('trash.purgeRetryFailed')) : null,
+          }, t(confirmRetry ? 'action.purgeConfirm' : 'trash.purgeRetryFailed')) : null,
         )
       }
       // Two sr-only polite live regions. The armed-region key changes
@@ -6693,19 +6806,31 @@ window.__ModuleLoader__.load({
         'aria-atomic': 'true',
       }, actionNoticeText)
 
-      const errorBanner = actionError || state.trashError
-        ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert' },
-          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, actionError || state.trashError)),
+      const errorBanners = []
+      if (actionError) {
+        errorBanners.push(h('div', {
+          key: 'action-error', className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert',
+        },
+          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, actionError)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-            onClick: function () {
-              if (actionError) store.retryAction()
-              else store.loadTrash()
-            },
+            onClick: function () { store.retryAction() },
+          }, t(store.purgeNeedsRefresh() ? 'page.refresh' : 'action.retry')),
+        ))
+      }
+      if (state.trashError) {
+        errorBanners.push(h('div', {
+          key: 'trash-error', className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert',
+        },
+          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, state.trashError)),
+          h('button', {
+            type: 'button',
+            className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+            onClick: function () { store.loadTrash() },
           }, t('action.retry')),
-        )
-        : null
+        ))
+      }
 
       let retentionBanner = null
       if (retentionWarned) {
@@ -6724,21 +6849,28 @@ window.__ModuleLoader__.load({
               ? plural(t, 'trash.retention.age', oldestAgeDays, { days: days, maxDays: formatNumber(configuredMaxDays) })
               : plural(t, 'trash.retention.ageGeneric', oldestAgeDays, { days: days })))
         }
-        lines.push(h('div', { key: 'note', className: 'dsh-cleanup-muted' }, t('trash.retention.note')))
+        lines.push(h('div', { key: 'note', className: 'dsh-cleanup-muted' }, t(searching ? 'trash.retention.filtered' : 'trash.retention.note')))
         const retentionActions = []
         if (overCapacity && suggestedCount === 0) {
           retentionActions.push(h('div', { key: 'manual', className: 'dsh-cleanup-muted' }, t('trash.retention.manual')))
         }
-        if (suggestedCount > 0) {
+        if (suggestedCount > 0 && !searching && !state.trashError) {
+          if (confirmSuggested) {
+            lines.push(h('strong', { key: 'warning', 'data-dsh-cleanup-confirm': 'suggest' }, armedNotice))
+            retentionActions.push(h('button', {
+              key: 'cancel', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              'data-dsh-cleanup-confirm': 'suggest', onClick: function () { store.setConfirmPurge(null) },
+            }, t('action.cancel')))
+          }
           retentionActions.push(h('button', {
             key: 'purge-suggested',
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-            disabled: busy || loading || confirmAll,
+            disabled: busy || loading || confirmAll || !!state.trashError,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
-            ? plural(t, 'trash.retention.armed', suggestedCount)
+            ? t('action.purgeConfirm')
             : plural(t, 'trash.retention.purgeSuggested', suggestedCount)))
         }
         retentionBanner = h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-retention', role: 'status', key: 'retention' },
@@ -6778,7 +6910,7 @@ window.__ModuleLoader__.load({
          const restoreNote = partial ? t('trash.partialPurge') : restorable || canRestoreSibling
           ? null
           : localizedCode(t, 'error', entry.restorableCode, t('trash.restoreUnavailable'))
-        return h('div', { className: 'dsh-cleanup-item', key: id },
+        return h('div', { className: 'dsh-cleanup-item dsh-cleanup-trash-item', key: id },
           h('div', { className: 'dsh-cleanup-item-main' },
             h('div', { className: 'dsh-cleanup-item-head' },
               h('span', { className: 'dsh-cleanup-item-title', title: title }, title),
@@ -6791,8 +6923,6 @@ window.__ModuleLoader__.load({
               : null,
             h('div', { className: 'dsh-cleanup-item-meta' },
               h('span', null, t('trash.movedAt') + ' ' + (formatTime(entry.movedAt) || t('common.none'))),
-              h(Sep, null),
-              h('span', { className: 'dsh-cleanup-size' }, formatBytes(entry.bytes)),
               typeof entry.parentSessionId === 'string' && entry.parentSessionId !== ''
                 ? h('span', {
                   className: 'dsh-cleanup-muted',
@@ -6802,15 +6932,9 @@ window.__ModuleLoader__.load({
               restoreNote ? h('span', { className: 'dsh-cleanup-muted' }, restoreNote) : null,
             ),
           ),
+          h(RowSize, { t, bytes: entry.bytes, maximum, truncated: entry.bytesTruncated }, t('measure.unmeasured')),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            inventoryOpenPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('trash', id) },
-              }, t('open.folder'))
-              : null,
+            inventoryOpenPath ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('trash', id) } }) : null,
             confirmAll ? null : (confirming
               ? h('button', {
                 type: 'button',
@@ -6830,8 +6954,8 @@ window.__ModuleLoader__.load({
                 : null)),
             h('button', {
               type: 'button',
-              className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-              disabled: busy,
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm ' + (confirming ? 'dsh-cleanup-btn-danger' : 'dsh-cleanup-purge'),
+              disabled: busy || confirmAll,
               'data-dsh-cleanup-confirm': confirming ? id : undefined,
               'aria-label': t('a11y.rowAction', {
                 action: confirming ? t('action.purgeConfirm') : t('action.purge'),
@@ -6840,6 +6964,7 @@ window.__ModuleLoader__.load({
               onClick: function () { store.requestPurge(id) },
             }, confirming ? t('action.purgeConfirm') : t('action.purge')),
           ),
+          confirming ? h('div', { className: 'dsh-cleanup-purge-warning', 'data-dsh-cleanup-confirm': id, 'aria-hidden': true }, armedNotice) : null,
         )
       })
 
@@ -6859,12 +6984,12 @@ window.__ModuleLoader__.load({
           }, t('trash.nextPage')),
         ) : null
       return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
-        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanner, retentionBanner,
-        loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
-          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list' }, rows)
+        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanners, retentionBanner,
+        state.trashError ? null : loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
+          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)
             : h('div', { className: 'dsh-cleanup-empty' }, t(state.trashQuery ? 'trash.noMatches' : 'page.empty.trash'))),
         trash.truncated && trash.nextOffset === null ? h('div', { className: 'dsh-cleanup-muted' }, t('trash.listTruncated')) : null,
-        paging,
+        state.trashError ? null : paging,
       )
     }
     /** One-line "last start processed N items (M failed)" summary. */
@@ -7782,24 +7907,36 @@ window.__ModuleLoader__.load({
 
       const tabNames = ['workspaces', 'sessions', 'trash', 'settings']
       const inventory = state.inventory
-      let unmeasured = 0
-      if (inventory !== null && (state.tab === 'workspaces' || state.tab === 'sessions')) {
-        if (state.tab === 'sessions') {
-          const sessions = Array.isArray(inventory.sessions) ? inventory.sessions : []
-          for (let i = 0; i < sessions.length; i += 1) {
-            const session = sessions[i]
-            const measured = state.measured.sessions[session.id]
-            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) unmeasured += 1
-          }
-        } else {
-          const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-          for (let i = 0; i < workspaces.length; i += 1) {
-            const row = workspaces[i]
-            const measured = state.measured.workspaces[row.id]
-            if (!(measured && typeof measured.bytes === 'number')) unmeasured += 1
-          }
+      // Use the exact same matches for the header, the measurement payload and the list.
+      // A session scan includes all matches, including those behind “show more”.
+      const sessionsTab = state.tab === 'sessions'
+      const sort = sessionsTab ? state.sessionSort : state.workspaceSort
+      const matches = useMemo(function () {
+        if (!inventory) return []
+        if (sessionsTab) return filteredSessionRows(state, catalog)
+        return state.tab === 'workspaces' ? filteredWorkspaceRows(t, state) : []
+      }, [inventory, state.tab, catalog, t, sort, state.workspaceSearch, state.sessionFilter,
+        state.sessionWorkspace, state.sessionSearch, sort === 'usage' ? state.usage : null,
+        sort === 'largest' ? state.measured : null])
+      const sizes = useMemo(function () {
+        const pending = []
+        const measuredIds = []
+        let maximum = 0
+        for (const row of matches) {
+          const measured = state.measured[state.tab][row.id]
+          if (row.state === 'missing') continue
+          const bytes = sessionsTab ? sessionSizeBytes(state, row) : measured?.bytes
+          if (Number.isFinite(bytes)) {
+            maximum = Math.max(maximum, bytes)
+            if (Number.isFinite(measured?.bytes) && !row.sharedStorage) measuredIds.push(row.id)
+          } else if (!row.sharedStorage && !measured?.unknown) pending.push(row.id)
         }
-      }
+        return { pending, measuredIds, maximum }
+      }, [matches, state.measured, state.tab])
+      const toMeasure = sizes.pending.length ? sizes.pending : sizes.measuredIds
+      const filtered = sessionsTab
+        ? state.sessionWorkspace !== SESSION_WORKSPACE_ANY || state.sessionFilter !== 'all' || normalizedSessionSearch(state) !== ''
+        : state.workspaceSearch.trim() !== ''
 
       // 0.6.3 page summary (SPEC §10 header row): cheap, Host-provided counts so the page answers
       // "how much is there?" before any tab is opened. Sizes for workspaces/sessions stay on their
@@ -7876,7 +8013,7 @@ window.__ModuleLoader__.load({
       }
 
       const trashBadge = inventory !== null && inventory.trash && typeof inventory.trash.entries === 'number' && inventory.trash.entries > 0
-        ? formatNumber(inventory.trash.entries)
+        ? (inventory.trash.truncated ? '≥ ' : '') + formatNumber(inventory.trash.entries)
         : null
       const tabs = tabNames.map(function (name) {
         return h('button', {
@@ -7899,9 +8036,11 @@ window.__ModuleLoader__.load({
 
       let panelContent
       if (state.tab === 'workspaces') {
-        panelContent = h(WorkspacesPanel, { t: t, state: state, store: store, onDelete: onDelete })
+        panelContent = h(WorkspacesPanel, { t, state, store, onDelete, matches, maximum: sizes.maximum,
+          onShowSessions: function (id) { store.showWorkspaceSessions(id); focusTab('sessions') },
+        })
       } else if (state.tab === 'sessions') {
-        panelContent = h(SessionsPanel, { t: t, state: state, store: store, onDelete: onDelete, catalog: catalog })
+        panelContent = h(SessionsPanel, { t, state, store, onDelete, catalog, matches, maximum: sizes.maximum })
       } else if (state.tab === 'trash') {
         panelContent = h(TrashPanel, { t: t, state: state, store: store })
       } else {
@@ -7925,7 +8064,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-            onClick: function () { store.measureUnmeasured() },
+              onClick: function () { store.retryMeasure() },
           }, t('action.retry')),
         ))
       }
@@ -7971,7 +8110,7 @@ window.__ModuleLoader__.load({
       const page = h('section', { className: 'dsh-cleanup-page', 'aria-label': t('page.title'), ref: pageRef },
         // An array keeps the keys meaningful, so repeating the same announcement
         // remounts the region and is spoken again by screen readers.
-        h('div', { key: 'deferred-live-regions' }, [
+        h('div', { key: 'deferred-live-regions', className: 'dsh-cleanup-sr' }, [
           h('div', { key: deferredArmedKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, deferredArmedText),
           h('div', { key: deferredNoticeKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, deferredAnnounceText),
           h('div', { key: retainedArmedKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, retainedArmedText),
@@ -8002,7 +8141,10 @@ window.__ModuleLoader__.load({
                 role: 'status',
                 'aria-live': 'polite',
               },
-                h(Spinner, null),
+                h('progress', {
+                  value: state.measureProgress?.done ?? 0, max: state.measureProgress?.total || 1,
+                  'aria-label': t('page.measure'),
+                }),
                 t('measure.progress', {
                   done: formatNumber(state.measureProgress ? state.measureProgress.done : 0),
                   total: formatNumber(state.measureProgress ? state.measureProgress.total : 0),
@@ -8013,17 +8155,18 @@ window.__ModuleLoader__.load({
                 key: 'measure-stop',
                 type: 'button',
                 className: 'dsh-cleanup-btn',
+                disabled: state.measureStopRequested,
                 onClick: function () { store.stopMeasure() },
-              }, t('measure.stop'))
+              }, t(state.measureStopRequested ? 'measure.stopping' : 'measure.stop'))
               : null,
-            !state.measuring && unmeasured > 0
+            !state.measuring && toMeasure.length > 0
               ? h('button', {
                 key: 'measure',
                 type: 'button',
-                className: 'dsh-cleanup-btn',
+                className: 'dsh-cleanup-btn' + (sizes.pending.length ? ' dsh-cleanup-btn-accent' : ''),
                 disabled: state.inventoryLoading,
-                onClick: function () { store.measureUnmeasured() },
-              }, t('page.measure'))
+                onClick: function () { store.measure(sessionsTab ? { sessionIds: toMeasure } : { workspaceIds: toMeasure }) },
+              }, t(!sizes.pending.length ? 'measure.again' : filtered ? 'measure.matches' : 'page.measure'), ' (', formatNumber(toMeasure.length), ')')
               : null,
           ),
         ),
@@ -8050,7 +8193,7 @@ window.__ModuleLoader__.load({
             startupNotice: showStartupNotice ? startupNotice : null,
           })
           : null,
-        h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
+        h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', 'aria-label': t('page.title'), ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
         h('div', {
           className: 'dsh-cleanup-panel',
           role: 'tabpanel',
@@ -10910,6 +11053,7 @@ window.__ModuleLoader__.load({
       // clear the flags of the request that replaced it (one in-flight request at a time).
       let usageGeneration = 0
       let lastOpenTarget = null
+      let failedMeasure = null
 
       /** Drop a measurement only when its target is gone from the inventory. */
       function pruneMeasured(previous, alive) {
@@ -11072,6 +11216,16 @@ window.__ModuleLoader__.load({
         }
       }
 
+      /**
+       * A failed list reload cannot validate the entries behind a pending confirmation. Drop every
+       * armed purge state (including an in-flight empty-trash preview) instead of leaving a stale
+       * confirmation on screen or behind the error banner.
+       */
+      function failTrashLoad(error) {
+        setConfirmPurge(null)
+        pageStore.setState({ trashLoading: false, trashError: error })
+      }
+
       function loadTrash() {
         if (trashQueryTimer !== null) {
           clearTimeout(trashQueryTimer)
@@ -11086,7 +11240,7 @@ window.__ModuleLoader__.load({
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport || envelope.ok !== true) {
-            pageStore.setState({ trashLoading: false, trashError: toApiError(envelope) })
+            failTrashLoad(toApiError(envelope))
             return
           }
           const trash = normalizeTrash(envelope)
@@ -11099,7 +11253,7 @@ window.__ModuleLoader__.load({
             // If the armed entry disappeared (restored elsewhere / refreshed
             // away), disarm instead of leaving an invisible pending confirmation.
             let confirmPurge = current.confirmPurge
-            if (confirmPurge !== null && confirmPurge !== 'all' && confirmPurge !== 'suggest') {
+            if (confirmPurge !== null && !['all', 'suggest', 'retry'].includes(confirmPurge)) {
               const entries = Array.isArray(trash.entries) ? trash.entries : []
               let found = false
               for (let i = 0; i < entries.length; i += 1) {
@@ -11121,14 +11275,21 @@ window.__ModuleLoader__.load({
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          pageStore.setState({ trashLoading: false, trashError: { transport: 'network' } })
+          failTrashLoad({ transport: 'network' })
         })
+      }
+
+      function resetTrashScope() {
+        setConfirmPurge(null)
+        lastAction = null
+        pageStore.setState({ actionError: null, actionNotice: null })
       }
 
       function setTrashQuery(value) {
         const query = String(value || '').slice(0, SESSION_SEARCH_MAX)
-        if (query === pageStore.getSnapshot().trashQuery) return
-        setConfirmPurge(null)
+        const state = pageStore.getSnapshot()
+        if (state.actionBusy || query === state.trashQuery) return
+        resetTrashScope()
         requests.end(requests.begin('trash'))
         pageStore.setState({ trashQuery: query, trashOffset: 0, trashLoading: true, trashError: null })
         if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
@@ -11136,16 +11297,17 @@ window.__ModuleLoader__.load({
       }
 
       function setTrashSort(sort) {
-        if (!['newest', 'oldest', 'largest', 'title'].includes(sort) || pageStore.getSnapshot().trashSort === sort) return
-        setConfirmPurge(null)
+        const state = pageStore.getSnapshot()
+        if (state.actionBusy || !['newest', 'oldest', 'largest', 'title'].includes(sort) || state.trashSort === sort) return
+        resetTrashScope()
         pageStore.setState({ trashSort: sort, trashOffset: 0 })
         return loadTrash()
       }
 
       function setTrashOffset(offset) {
         const state = pageStore.getSnapshot()
-        if (state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
-        setConfirmPurge(null)
+        if (state.actionBusy || state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
+        resetTrashScope()
         pageStore.setState({ trashOffset: offset })
         return loadTrash()
       }
@@ -11249,9 +11411,14 @@ window.__ModuleLoader__.load({
         clearWizardDebounce()
         abortWizardPreview()
         wizardFocusSeq += 1
+        const { sessionWorkspace, sessionFilter } = pageStore.getSnapshot()
+        const filters = defaultWizardFilters()
+        if (sessionWorkspace !== SESSION_WORKSPACE_UNGROUPED) filters.workspaceId = sessionWorkspace
+        if (sessionFilter === 'active') filters.archived = 'exclude'
+        if (sessionFilter === 'archived') filters.archived = 'only'
         pageStore.setState({
           wizardOpen: true,
-          wizardFilters: defaultWizardFilters(),
+          wizardFilters: filters,
           wizardSort: 'oldest',
           wizardOffset: 0,
           wizardSelected: [],
@@ -11313,7 +11480,7 @@ window.__ModuleLoader__.load({
         if (!patch) return Promise.resolve()
         pageStore.setState(function (current) {
           return Object.assign({}, current, {
-            wizardFilters: Object.assign(defaultWizardFilters(), patch),
+            wizardFilters: Object.assign(defaultWizardFilters(), patch, { workspaceId: current.wizardFilters.workspaceId }),
             wizardOffset: 0,
             wizardNotice: null,
           })
@@ -11788,7 +11955,7 @@ window.__ModuleLoader__.load({
       /** Arm then purge exactly the entries the Host suggested for the capacity warning. */
       function requestPurgeSuggested() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy || state.trashLoading) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading || state.trashQuery.trim() || state.trashError) return Promise.resolve()
         if (state.confirmPurge === 'suggest') {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
           return runPurge({ entryIds: state.purgeSuggestedIds })
@@ -11942,6 +12109,7 @@ window.__ModuleLoader__.load({
         }
         const total = queue.length
         if (total === 0) return Promise.resolve()
+        failedMeasure = null
         const handle = requests.begin('measure')
         const controller = handle.controller
         let done = 0
@@ -11982,11 +12150,20 @@ window.__ModuleLoader__.load({
           }
           if (chunkWorkspaces.length > 0) payload.workspaceIds = chunkWorkspaces
           if (chunkSessions.length > 0) payload.sessionIds = chunkSessions
+          function fail(error) {
+            // Retry only the unfinished part of this scan, even after a filter or tab change.
+            failedMeasure = { workspaceIds: chunkWorkspaces, sessionIds: chunkSessions }
+            for (const item of queue) {
+              if (item.kind === 'workspace') failedMeasure.workspaceIds.push(item.id)
+              else failedMeasure.sessionIds.push(item.id)
+            }
+            finish({ measureError: error, measureNotice: null })
+          }
           return request(ROUTE.measure, payload, controller.signal, LONG_REQUEST_TIMEOUT_MS).then(function (envelope) {
             if (requests.stale(handle)) return undefined
             if (envelope.transport || envelope.ok !== true) {
               // Keep what earlier chunks measured; the error banner offers the retry.
-              finish({ measureError: toApiError(envelope), measureNotice: null })
+              fail(toApiError(envelope))
               return undefined
             }
             // Count what the Host actually returned, not what was requested: an unknown/vanished id
@@ -12013,7 +12190,7 @@ window.__ModuleLoader__.load({
             return measureNextChunk()
           }).catch(function (error) {
             if (isAbortError(error) || requests.stale(handle)) return undefined
-            finish({ measureError: { transport: 'network' }, measureNotice: null })
+            fail({ transport: 'network' })
             return undefined
           })
         }
@@ -12032,31 +12209,28 @@ window.__ModuleLoader__.load({
         pageStore.setState({ measureStopRequested: true })
       }
 
-      function measureUnmeasured() {
-        const state = pageStore.getSnapshot()
-        const inventory = state.inventory
-        if (!inventory) return Promise.resolve()
-        if (state.tab === 'sessions') {
-          const sessions = Array.isArray(inventory.sessions) ? inventory.sessions : []
-          const ids = []
-          for (let i = 0; i < sessions.length; i += 1) {
-            const session = sessions[i]
-            const measured = state.measured.sessions[session.id]
-            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) ids.push(session.id)
-          }
-          return ids.length > 0 ? measure({ sessionIds: ids }) : Promise.resolve()
-        }
-        if (state.tab === 'workspaces') {
-          const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-          const ids = []
-          for (let i = 0; i < workspaces.length; i += 1) {
-            const row = workspaces[i]
-            const measured = state.measured.workspaces[row.id]
-            if (!(measured && typeof measured.bytes === 'number')) ids.push(row.id)
-          }
-          return ids.length > 0 ? measure({ workspaceIds: ids }) : Promise.resolve()
-        }
-        return Promise.resolve()
+      function setWorkspaceSearch(value) {
+        pageStore.setState({ workspaceSearch: value, selected: [], selectionNotice: false })
+      }
+
+      function setWorkspaceSort(value) {
+        pageStore.setState({ workspaceSort: value === 'largest' ? 'largest' : 'registry' })
+      }
+
+      // Start a fresh list scope, even if the user previously searched this same workspace.
+      function resetSessionFilters(workspaceId = SESSION_WORKSPACE_ANY) {
+        pageStore.setState({
+          sessionSearch: '', sessionFilter: 'all', sessionWorkspace: workspaceId,
+          sessionLimit: SESSION_PAGE_SIZE, selectedSessions: [], selectionNotice: false,
+        })
+        persistPagePrefs()
+      }
+
+      function showWorkspaceSessions(id) {
+        if (pageStore.getSnapshot().wizardOpen) closeWizard()
+        clearWizardFocusRequest()
+        resetSessionFilters(id)
+        setTab('sessions')
       }
 
       // ---- session usage (SPEC §4.10 / §10 "Usage (0.6.0)") --------------------
@@ -12413,7 +12587,7 @@ window.__ModuleLoader__.load({
         if (pageStore.getSnapshot().sessionFilter === filter) return
         // Rows hidden by the new filter must not stay selected for a batch deletion the user can no
         // longer see in the list; the review would show them, but clearing is the least surprising.
-        pageStore.setState({ sessionFilter: filter, selectedSessions: [], selectionNotice: false })
+        pageStore.setState({ sessionFilter: filter, sessionLimit: SESSION_PAGE_SIZE, selectedSessions: [], selectionNotice: false })
         persistPagePrefs()
       }
 
@@ -12623,7 +12797,7 @@ window.__ModuleLoader__.load({
 
       function requestPurgeAll() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading || state.trashQuery.trim() || state.trashError) return Promise.resolve()
         if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
            return runPurge({ purgePlanId: state.purgeReview.purgePlanId })
@@ -12653,18 +12827,40 @@ window.__ModuleLoader__.load({
       }
 
       function retryPurgeFailures() {
-        const notice = pageStore.getSnapshot().actionNotice
-        if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        const state = pageStore.getSnapshot()
+        const notice = state.actionNotice
+        if (state.actionBusy || state.trashLoading || state.trashError || !notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        if (state.confirmPurge !== 'retry') {
+          setConfirmPurge('retry')
+          return Promise.resolve()
+        }
+        if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
         return runPurge(notice.purgePlanId !== null
-           ? { purgePlanId: notice.purgePlanId }
+          ? { purgePlanId: notice.purgePlanId }
           : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 
       function retryAction() {
+        const state = pageStore.getSnapshot()
         const action = lastAction
-        if (action?.kind === 'purge-preview') return requestPurgeAll()
-        if (action?.kind === 'purge' && action.entryId === 'all'
-          && ['PLAN_EXPIRED', 'PLAN_UNKNOWN', 'STATE_CHANGED'].includes(pageStore.getSnapshot().actionError?.code)) return requestPurgeAll()
+        if (!state.actionError) return Promise.resolve()
+        if (action?.kind === 'purge-preview') {
+          if (!state.trashError) return requestPurgeAll()
+          // Recover the list first: the preview request is guarded by trashError, and replaying it
+          // against an unreadable list would leave the Retry action silently inert. Only re-issue
+          // the non-destructive preview if this exact error is still current after the reload.
+          const failedError = state.actionError
+          return loadTrash().then(function () {
+            const current = pageStore.getSnapshot()
+            if (current.trashError || current.actionError !== failedError || lastAction?.kind !== 'purge-preview') return undefined
+            return requestPurgeAll()
+          })
+        }
+        // A transport error may hide a successful deletion. Reconcile first, never replay it.
+        if (action?.kind === 'purge') {
+          resetTrashScope()
+          return refresh()
+        }
         if (!action || typeof action.operation !== 'function') return Promise.resolve()
         return runAction(action.kind, action.entryId, action.operation)
       }
@@ -12703,7 +12899,11 @@ window.__ModuleLoader__.load({
         setTrashSort: setTrashSort,
         setTrashOffset: setTrashOffset,
         measure: measure,
-        measureUnmeasured: measureUnmeasured,
+        retryMeasure: function () { return measure(failedMeasure) },
+        setWorkspaceSearch: setWorkspaceSearch,
+        setWorkspaceSort: setWorkspaceSort,
+        showWorkspaceSessions: showWorkspaceSessions,
+        resetSessionFilters: resetSessionFilters,
         stopMeasure: stopMeasure,
         setTab: setTab,
         toggleSelect: toggleSelect,
@@ -12734,6 +12934,7 @@ window.__ModuleLoader__.load({
         requestPurgeAll: requestPurgeAll,
         requestPurgeSuggested: requestPurgeSuggested,
         retryPurgeFailures: retryPurgeFailures,
+        purgeNeedsRefresh: function () { return lastAction?.kind === 'purge' },
         retryAction: retryAction,
         loadSettings: loadSettings,
         ensureSettingsLoaded: ensureSettingsLoaded,
@@ -13087,6 +13288,8 @@ window.__ModuleLoader__.load({
         measureProgress: null,
         measureStopRequested: false,
         measureNotice: null,
+        workspaceSearch: '',
+        workspaceSort: 'registry',
         selected: [],
         selectedSessions: [],
         // Set when a selection click was refused because one plan holds at most 64 targets; the

@@ -321,6 +321,8 @@
         measureProgress: null,
         measureStopRequested: false,
         measureNotice: null,
+        workspaceSearch: '',
+        workspaceSort: 'registry',
         selected: [],
         selectedSessions: [],
         // Set when a selection click was refused because one plan holds at most 64 targets; the

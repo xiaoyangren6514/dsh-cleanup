@@ -49,6 +49,7 @@
       const totals = trash.totals && typeof trash.totals === 'object' ? trash.totals : {}
       const confirmAll = confirmPurge === 'all'
       const confirmSuggested = confirmPurge === 'suggest'
+      const confirmRetry = confirmPurge === 'retry'
       const busy = state.actionBusy !== null && state.actionBusy !== undefined
       const loading = state.trashLoading === true
       const purgeReview = state.purgeReview
@@ -82,20 +83,23 @@
       }
 
       const inventoryOpenPath = !!(state.inventory && state.inventory.capabilities && state.inventory.capabilities.openPath === true)
+      const searching = state.trashQuery.trim() !== ''
+      const maximum = entries.reduce(function (max, entry) { return Math.max(max, entry.bytes || 0) }, 0)
       const showSearch = total > 0 || state.trashQuery !== '' || (inventoryTrash?.entries ?? 0) > 0
-      const canOfferEmpty = total > 0 || (inventoryTrash?.entries ?? 0) > 0
-      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar' },
-        h('label', { className: 'dsh-cleanup-toolbar-field' },
+      const canOfferEmpty = !searching && !state.trashError && (total > 0 || (inventoryTrash?.entries ?? 0) > 0)
+      const toolbar = showSearch ? h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters' },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search' },
           h('span', null, t('trash.search')),
           h('input', {
             type: 'search', className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
+            placeholder: t('sessions.searchPlaceholder'), disabled: busy,
             value: state.trashQuery ?? '', onChange: function (event) { store.setTrashQuery(event.target.value) },
           }),
         ),
         h('label', { className: 'dsh-cleanup-toolbar-field' },
           h('span', null, t('sessions.sort.label')),
           h('select', {
-            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest',
+            className: 'dsh-cleanup-select', value: state.trashSort ?? 'newest', disabled: busy,
             onChange: function (event) { store.setTrashSort(event.target.value) },
           },
             h('option', { value: 'newest' }, t('trash.sort.newest')),
@@ -106,10 +110,13 @@
         ),
       ) : null
       const head = h('div', { className: 'dsh-cleanup-panel-head' },
-        h('span', { role: 'status' }, loading ? t('page.loading') : plural(t, 'trash.summary', total, {
+        h('span', { role: 'status' }, loading ? t('page.loading') : state.trashError ? null : plural(t, searching ? 'trash.matches' : 'trash.summary', total, {
           size: (trash.bytesComplete === false || trash.truncated && trash.nextOffset === null ? '≥ ' : '') + formatBytes(totals.bytes),
         })),
-        inventoryOpenPath || canOfferEmpty || confirmAll
+        searching
+          ? h('button', { type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            onClick: function () { store.setTrashQuery('') } }, t('action.clearSearch'))
+          : inventoryOpenPath || canOfferEmpty || confirmAll
           ? h('div', { className: 'dsh-cleanup-item-actions' },
             // 0.6.0 "Open": the Trash tab header opens the Host's projection-cache directory
             // (`kind: "cache"`, no id — the Host resolves it, never a path).
@@ -133,7 +140,7 @@
               ? h('button', {
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-                disabled: busy || loading || preparing || purgeReview?.entries === 0,
+                disabled: busy || loading || preparing || purgeReview?.entries === 0 || !!state.trashError,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
                 onClick: function () { store.requestPurgeAll() },
               }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
@@ -150,7 +157,7 @@
                 count: formatNumber(purgeReview.entries), size: formatBytes(purgeReview.bytes),
               }) : t('page.empty.trash'))))
         : null
-      const armedNotice = confirmAll ? '' : (confirmSuggested
+      const armedNotice = confirmAll || confirmRetry ? '' : (confirmSuggested
           ? plural(t, 'trash.retention.armed', suggestedCount)
           : (confirmPurge !== null ? t('trash.purgeArmed', { title: armedTitle || t('common.none') }) : ''))
       const actionNotice = state.actionNotice
@@ -190,8 +197,8 @@
         }
         // The live region must carry the warnings too: a sighted user sees the block below, a screen
         // reader user only hears this announcement.
-        if (warningTexts.length > 0) actionNoticeText += ' · ' + warningTexts.join(' · ')
         const restoreLines = [h('span', { key: 'base', className: 'dsh-cleanup-muted' }, actionNoticeText)]
+        if (warningTexts.length > 0) actionNoticeText += ' · ' + warningTexts.join(' · ')
         if (typeof actionNotice.restoredTo === 'string' && actionNotice.restoredTo !== '') {
           restoreLines.push(h('div', {
             className: 'dsh-cleanup-path',
@@ -227,10 +234,18 @@
               })) : null,
             ) : null,
           ),
+          confirmRetry ? h('span', { role: 'status', 'data-dsh-cleanup-confirm': 'retry' },
+            plural(t, 'trash.purgeRetryNotice', failures.length)) : null,
+          confirmRetry ? h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+            onClick: function () { store.setConfirmPurge(null) },
+          }, t('action.cancel')) : null,
           failures.length > 0 ? h('button', {
-            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: busy,
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (confirmRetry ? ' dsh-cleanup-btn-danger' : ''),
+            disabled: busy || loading || !!state.trashError || confirmAll,
+            'data-dsh-cleanup-confirm': confirmRetry ? 'retry' : undefined,
             onClick: function () { store.retryPurgeFailures() },
-          }, t('trash.purgeRetryFailed')) : null,
+          }, t(confirmRetry ? 'action.purgeConfirm' : 'trash.purgeRetryFailed')) : null,
         )
       }
       // Two sr-only polite live regions. The armed-region key changes
@@ -250,19 +265,31 @@
         'aria-atomic': 'true',
       }, actionNoticeText)
 
-      const errorBanner = actionError || state.trashError
-        ? h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert' },
-          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, actionError || state.trashError)),
+      const errorBanners = []
+      if (actionError) {
+        errorBanners.push(h('div', {
+          key: 'action-error', className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert',
+        },
+          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, actionError)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-            onClick: function () {
-              if (actionError) store.retryAction()
-              else store.loadTrash()
-            },
+            onClick: function () { store.retryAction() },
+          }, t(store.purgeNeedsRefresh() ? 'page.refresh' : 'action.retry')),
+        ))
+      }
+      if (state.trashError) {
+        errorBanners.push(h('div', {
+          key: 'trash-error', className: 'dsh-cleanup-banner dsh-cleanup-banner-error', role: 'alert',
+        },
+          h('span', { className: 'dsh-cleanup-banner-text' }, apiErrorText(t, state.trashError)),
+          h('button', {
+            type: 'button',
+            className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+            onClick: function () { store.loadTrash() },
           }, t('action.retry')),
-        )
-        : null
+        ))
+      }
 
       let retentionBanner = null
       if (retentionWarned) {
@@ -281,21 +308,28 @@
               ? plural(t, 'trash.retention.age', oldestAgeDays, { days: days, maxDays: formatNumber(configuredMaxDays) })
               : plural(t, 'trash.retention.ageGeneric', oldestAgeDays, { days: days })))
         }
-        lines.push(h('div', { key: 'note', className: 'dsh-cleanup-muted' }, t('trash.retention.note')))
+        lines.push(h('div', { key: 'note', className: 'dsh-cleanup-muted' }, t(searching ? 'trash.retention.filtered' : 'trash.retention.note')))
         const retentionActions = []
         if (overCapacity && suggestedCount === 0) {
           retentionActions.push(h('div', { key: 'manual', className: 'dsh-cleanup-muted' }, t('trash.retention.manual')))
         }
-        if (suggestedCount > 0) {
+        if (suggestedCount > 0 && !searching && !state.trashError) {
+          if (confirmSuggested) {
+            lines.push(h('strong', { key: 'warning', 'data-dsh-cleanup-confirm': 'suggest' }, armedNotice))
+            retentionActions.push(h('button', {
+              key: 'cancel', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+              'data-dsh-cleanup-confirm': 'suggest', onClick: function () { store.setConfirmPurge(null) },
+            }, t('action.cancel')))
+          }
           retentionActions.push(h('button', {
             key: 'purge-suggested',
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-            disabled: busy || loading || confirmAll,
+            disabled: busy || loading || confirmAll || !!state.trashError,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
-            ? plural(t, 'trash.retention.armed', suggestedCount)
+            ? t('action.purgeConfirm')
             : plural(t, 'trash.retention.purgeSuggested', suggestedCount)))
         }
         retentionBanner = h('div', { className: 'dsh-cleanup-banner dsh-cleanup-banner-warn dsh-cleanup-retention', role: 'status', key: 'retention' },
@@ -335,7 +369,7 @@
          const restoreNote = partial ? t('trash.partialPurge') : restorable || canRestoreSibling
           ? null
           : localizedCode(t, 'error', entry.restorableCode, t('trash.restoreUnavailable'))
-        return h('div', { className: 'dsh-cleanup-item', key: id },
+        return h('div', { className: 'dsh-cleanup-item dsh-cleanup-trash-item', key: id },
           h('div', { className: 'dsh-cleanup-item-main' },
             h('div', { className: 'dsh-cleanup-item-head' },
               h('span', { className: 'dsh-cleanup-item-title', title: title }, title),
@@ -348,8 +382,6 @@
               : null,
             h('div', { className: 'dsh-cleanup-item-meta' },
               h('span', null, t('trash.movedAt') + ' ' + (formatTime(entry.movedAt) || t('common.none'))),
-              h(Sep, null),
-              h('span', { className: 'dsh-cleanup-size' }, formatBytes(entry.bytes)),
               typeof entry.parentSessionId === 'string' && entry.parentSessionId !== ''
                 ? h('span', {
                   className: 'dsh-cleanup-muted',
@@ -359,15 +391,9 @@
               restoreNote ? h('span', { className: 'dsh-cleanup-muted' }, restoreNote) : null,
             ),
           ),
+          h(RowSize, { t, bytes: entry.bytes, maximum, truncated: entry.bytesTruncated }, t('measure.unmeasured')),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            inventoryOpenPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('trash', id) },
-              }, t('open.folder'))
-              : null,
+            inventoryOpenPath ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('trash', id) } }) : null,
             confirmAll ? null : (confirming
               ? h('button', {
                 type: 'button',
@@ -387,8 +413,8 @@
                 : null)),
             h('button', {
               type: 'button',
-              className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
-              disabled: busy,
+              className: 'dsh-cleanup-btn dsh-cleanup-btn-sm ' + (confirming ? 'dsh-cleanup-btn-danger' : 'dsh-cleanup-purge'),
+              disabled: busy || confirmAll,
               'data-dsh-cleanup-confirm': confirming ? id : undefined,
               'aria-label': t('a11y.rowAction', {
                 action: confirming ? t('action.purgeConfirm') : t('action.purge'),
@@ -397,6 +423,7 @@
               onClick: function () { store.requestPurge(id) },
             }, confirming ? t('action.purgeConfirm') : t('action.purge')),
           ),
+          confirming ? h('div', { className: 'dsh-cleanup-purge-warning', 'data-dsh-cleanup-confirm': id, 'aria-hidden': true }, armedNotice) : null,
         )
       })
 
@@ -416,11 +443,11 @@
           }, t('trash.nextPage')),
         ) : null
       return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
-        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanner, retentionBanner,
-        loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
-          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list' }, rows)
+        toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanners, retentionBanner,
+        state.trashError ? null : loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
+          : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)
             : h('div', { className: 'dsh-cleanup-empty' }, t(state.trashQuery ? 'trash.noMatches' : 'page.empty.trash'))),
         trash.truncated && trash.nextOffset === null ? h('div', { className: 'dsh-cleanup-muted' }, t('trash.listTruncated')) : null,
-        paging,
+        state.trashError ? null : paging,
       )
     }

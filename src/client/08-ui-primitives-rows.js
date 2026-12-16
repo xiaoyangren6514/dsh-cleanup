@@ -410,6 +410,47 @@
       return base !== '' ? base : t('dialog.items.workspace')
     }
 
+    function filteredWorkspaceRows(t, state) {
+      const query = state.workspaceSearch.trim().toLocaleLowerCase()
+      const rows = state.inventory.workspaces.filter(function (row) {
+        return query === '' || [rowTitle(t, row), row.path].some(function (value) {
+          return typeof value === 'string' && value.toLocaleLowerCase().includes(query)
+        })
+      })
+      if (state.workspaceSort === 'largest') {
+        rows.sort(function (left, right) {
+          return (state.measured.workspaces[right.id]?.bytes ?? -1) - (state.measured.workspaces[left.id]?.bytes ?? -1)
+        })
+      }
+      return rows
+    }
+
+    // The bar compares known sizes within this list. Unknown values never look like zero.
+    function RowSize({ t, bytes, maximum, truncated, hint, children }) {
+      if (!Number.isFinite(bytes)) return h('div', { className: 'dsh-cleanup-row-size' }, children)
+      const compare = maximum > 0 ? t('measure.relative', { size: formatBytes(maximum) }) : ''
+      return h('div', {
+        className: 'dsh-cleanup-row-size',
+        title: [truncated ? t('measure.truncated') : hint, compare].filter(Boolean).join(' · '),
+      },
+        h('span', { className: 'dsh-cleanup-size' }, (truncated ? '≥ ' : '') + formatBytes(bytes)),
+        maximum > 0 ? h('span', { className: 'dsh-cleanup-size-track', 'aria-hidden': true },
+          h('span', { style: { width: (100 * bytes / maximum) + '%' } })) : null,
+      )
+    }
+
+    function OpenFolderButton({ t, title, onClick }) {
+      const label = t('open.folderNamed', { title: title })
+      return h('button', {
+        type: 'button', className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+        'aria-label': label, title: label, onClick: onClick,
+      }, h('svg', {
+        width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
+      }, h('path', { d: 'M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 19l3-8h16l-3 9H4a1 1 0 0 1-1-1Z' })),
+      h('span', { className: 'dsh-cleanup-sr' }, t('open.folder')))
+    }
+
     function renderErrorBlock(t, error, onRetry) {
       return h('div', { className: 'dsh-cleanup-state', role: 'alert' },
         h('div', { className: 'dsh-cleanup-state-title' }, t('page.error')),

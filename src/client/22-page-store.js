@@ -88,6 +88,7 @@
       // clear the flags of the request that replaced it (one in-flight request at a time).
       let usageGeneration = 0
       let lastOpenTarget = null
+      let failedMeasure = null
 
       /** Drop a measurement only when its target is gone from the inventory. */
       function pruneMeasured(previous, alive) {
@@ -250,6 +251,16 @@
         }
       }
 
+      /**
+       * A failed list reload cannot validate the entries behind a pending confirmation. Drop every
+       * armed purge state (including an in-flight empty-trash preview) instead of leaving a stale
+       * confirmation on screen or behind the error banner.
+       */
+      function failTrashLoad(error) {
+        setConfirmPurge(null)
+        pageStore.setState({ trashLoading: false, trashError: error })
+      }
+
       function loadTrash() {
         if (trashQueryTimer !== null) {
           clearTimeout(trashQueryTimer)
@@ -264,7 +275,7 @@
           if (requests.stale(handle)) return
           requests.end(handle)
           if (envelope.transport || envelope.ok !== true) {
-            pageStore.setState({ trashLoading: false, trashError: toApiError(envelope) })
+            failTrashLoad(toApiError(envelope))
             return
           }
           const trash = normalizeTrash(envelope)
@@ -277,7 +288,7 @@
             // If the armed entry disappeared (restored elsewhere / refreshed
             // away), disarm instead of leaving an invisible pending confirmation.
             let confirmPurge = current.confirmPurge
-            if (confirmPurge !== null && confirmPurge !== 'all' && confirmPurge !== 'suggest') {
+            if (confirmPurge !== null && !['all', 'suggest', 'retry'].includes(confirmPurge)) {
               const entries = Array.isArray(trash.entries) ? trash.entries : []
               let found = false
               for (let i = 0; i < entries.length; i += 1) {
@@ -299,14 +310,21 @@
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
           requests.end(handle)
-          pageStore.setState({ trashLoading: false, trashError: { transport: 'network' } })
+          failTrashLoad({ transport: 'network' })
         })
+      }
+
+      function resetTrashScope() {
+        setConfirmPurge(null)
+        lastAction = null
+        pageStore.setState({ actionError: null, actionNotice: null })
       }
 
       function setTrashQuery(value) {
         const query = String(value || '').slice(0, SESSION_SEARCH_MAX)
-        if (query === pageStore.getSnapshot().trashQuery) return
-        setConfirmPurge(null)
+        const state = pageStore.getSnapshot()
+        if (state.actionBusy || query === state.trashQuery) return
+        resetTrashScope()
         requests.end(requests.begin('trash'))
         pageStore.setState({ trashQuery: query, trashOffset: 0, trashLoading: true, trashError: null })
         if (trashQueryTimer !== null) clearTimeout(trashQueryTimer)
@@ -314,16 +332,17 @@
       }
 
       function setTrashSort(sort) {
-        if (!['newest', 'oldest', 'largest', 'title'].includes(sort) || pageStore.getSnapshot().trashSort === sort) return
-        setConfirmPurge(null)
+        const state = pageStore.getSnapshot()
+        if (state.actionBusy || !['newest', 'oldest', 'largest', 'title'].includes(sort) || state.trashSort === sort) return
+        resetTrashScope()
         pageStore.setState({ trashSort: sort, trashOffset: 0 })
         return loadTrash()
       }
 
       function setTrashOffset(offset) {
         const state = pageStore.getSnapshot()
-        if (state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
-        setConfirmPurge(null)
+        if (state.actionBusy || state.trashLoading || !Number.isSafeInteger(offset) || offset < 0 || offset === state.trashOffset) return
+        resetTrashScope()
         pageStore.setState({ trashOffset: offset })
         return loadTrash()
       }
@@ -427,9 +446,14 @@
         clearWizardDebounce()
         abortWizardPreview()
         wizardFocusSeq += 1
+        const { sessionWorkspace, sessionFilter } = pageStore.getSnapshot()
+        const filters = defaultWizardFilters()
+        if (sessionWorkspace !== SESSION_WORKSPACE_UNGROUPED) filters.workspaceId = sessionWorkspace
+        if (sessionFilter === 'active') filters.archived = 'exclude'
+        if (sessionFilter === 'archived') filters.archived = 'only'
         pageStore.setState({
           wizardOpen: true,
-          wizardFilters: defaultWizardFilters(),
+          wizardFilters: filters,
           wizardSort: 'oldest',
           wizardOffset: 0,
           wizardSelected: [],
@@ -491,7 +515,7 @@
         if (!patch) return Promise.resolve()
         pageStore.setState(function (current) {
           return Object.assign({}, current, {
-            wizardFilters: Object.assign(defaultWizardFilters(), patch),
+            wizardFilters: Object.assign(defaultWizardFilters(), patch, { workspaceId: current.wizardFilters.workspaceId }),
             wizardOffset: 0,
             wizardNotice: null,
           })
@@ -966,7 +990,7 @@
       /** Arm then purge exactly the entries the Host suggested for the capacity warning. */
       function requestPurgeSuggested() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy || state.trashLoading) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading || state.trashQuery.trim() || state.trashError) return Promise.resolve()
         if (state.confirmPurge === 'suggest') {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
           return runPurge({ entryIds: state.purgeSuggestedIds })
@@ -1120,6 +1144,7 @@
         }
         const total = queue.length
         if (total === 0) return Promise.resolve()
+        failedMeasure = null
         const handle = requests.begin('measure')
         const controller = handle.controller
         let done = 0
@@ -1160,11 +1185,20 @@
           }
           if (chunkWorkspaces.length > 0) payload.workspaceIds = chunkWorkspaces
           if (chunkSessions.length > 0) payload.sessionIds = chunkSessions
+          function fail(error) {
+            // Retry only the unfinished part of this scan, even after a filter or tab change.
+            failedMeasure = { workspaceIds: chunkWorkspaces, sessionIds: chunkSessions }
+            for (const item of queue) {
+              if (item.kind === 'workspace') failedMeasure.workspaceIds.push(item.id)
+              else failedMeasure.sessionIds.push(item.id)
+            }
+            finish({ measureError: error, measureNotice: null })
+          }
           return request(ROUTE.measure, payload, controller.signal, LONG_REQUEST_TIMEOUT_MS).then(function (envelope) {
             if (requests.stale(handle)) return undefined
             if (envelope.transport || envelope.ok !== true) {
               // Keep what earlier chunks measured; the error banner offers the retry.
-              finish({ measureError: toApiError(envelope), measureNotice: null })
+              fail(toApiError(envelope))
               return undefined
             }
             // Count what the Host actually returned, not what was requested: an unknown/vanished id
@@ -1191,7 +1225,7 @@
             return measureNextChunk()
           }).catch(function (error) {
             if (isAbortError(error) || requests.stale(handle)) return undefined
-            finish({ measureError: { transport: 'network' }, measureNotice: null })
+            fail({ transport: 'network' })
             return undefined
           })
         }
@@ -1210,31 +1244,28 @@
         pageStore.setState({ measureStopRequested: true })
       }
 
-      function measureUnmeasured() {
-        const state = pageStore.getSnapshot()
-        const inventory = state.inventory
-        if (!inventory) return Promise.resolve()
-        if (state.tab === 'sessions') {
-          const sessions = Array.isArray(inventory.sessions) ? inventory.sessions : []
-          const ids = []
-          for (let i = 0; i < sessions.length; i += 1) {
-            const session = sessions[i]
-            const measured = state.measured.sessions[session.id]
-            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) ids.push(session.id)
-          }
-          return ids.length > 0 ? measure({ sessionIds: ids }) : Promise.resolve()
-        }
-        if (state.tab === 'workspaces') {
-          const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-          const ids = []
-          for (let i = 0; i < workspaces.length; i += 1) {
-            const row = workspaces[i]
-            const measured = state.measured.workspaces[row.id]
-            if (!(measured && typeof measured.bytes === 'number')) ids.push(row.id)
-          }
-          return ids.length > 0 ? measure({ workspaceIds: ids }) : Promise.resolve()
-        }
-        return Promise.resolve()
+      function setWorkspaceSearch(value) {
+        pageStore.setState({ workspaceSearch: value, selected: [], selectionNotice: false })
+      }
+
+      function setWorkspaceSort(value) {
+        pageStore.setState({ workspaceSort: value === 'largest' ? 'largest' : 'registry' })
+      }
+
+      // Start a fresh list scope, even if the user previously searched this same workspace.
+      function resetSessionFilters(workspaceId = SESSION_WORKSPACE_ANY) {
+        pageStore.setState({
+          sessionSearch: '', sessionFilter: 'all', sessionWorkspace: workspaceId,
+          sessionLimit: SESSION_PAGE_SIZE, selectedSessions: [], selectionNotice: false,
+        })
+        persistPagePrefs()
+      }
+
+      function showWorkspaceSessions(id) {
+        if (pageStore.getSnapshot().wizardOpen) closeWizard()
+        clearWizardFocusRequest()
+        resetSessionFilters(id)
+        setTab('sessions')
       }
 
       // ---- session usage (SPEC §4.10 / §10 "Usage (0.6.0)") --------------------
@@ -1591,7 +1622,7 @@
         if (pageStore.getSnapshot().sessionFilter === filter) return
         // Rows hidden by the new filter must not stay selected for a batch deletion the user can no
         // longer see in the list; the review would show them, but clearing is the least surprising.
-        pageStore.setState({ sessionFilter: filter, selectedSessions: [], selectionNotice: false })
+        pageStore.setState({ sessionFilter: filter, sessionLimit: SESSION_PAGE_SIZE, selectedSessions: [], selectionNotice: false })
         persistPagePrefs()
       }
 
@@ -1801,7 +1832,7 @@
 
       function requestPurgeAll() {
         const state = pageStore.getSnapshot()
-        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading) return Promise.resolve()
+        if (state.actionBusy || state.trashLoading || state.purgePreviewLoading || state.trashQuery.trim() || state.trashError) return Promise.resolve()
         if (state.confirmPurge === 'all' && state.purgeReview && state.purgeReview.expiresAt > Date.now()) {
           if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS || state.purgeReview.entries === 0) return Promise.resolve()
            return runPurge({ purgePlanId: state.purgeReview.purgePlanId })
@@ -1831,18 +1862,40 @@
       }
 
       function retryPurgeFailures() {
-        const notice = pageStore.getSnapshot().actionNotice
-        if (!notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        const state = pageStore.getSnapshot()
+        const notice = state.actionNotice
+        if (state.actionBusy || state.trashLoading || state.trashError || !notice || notice.kind !== 'purged' || notice.failures.length === 0) return Promise.resolve()
+        if (state.confirmPurge !== 'retry') {
+          setConfirmPurge('retry')
+          return Promise.resolve()
+        }
+        if (Date.now() - state.confirmPurgeAt < CONFIRM_COOLDOWN_MS) return Promise.resolve()
         return runPurge(notice.purgePlanId !== null
-           ? { purgePlanId: notice.purgePlanId }
+          ? { purgePlanId: notice.purgePlanId }
           : { entryIds: notice.failures.map(function (row) { return row.id }) })
       }
 
       function retryAction() {
+        const state = pageStore.getSnapshot()
         const action = lastAction
-        if (action?.kind === 'purge-preview') return requestPurgeAll()
-        if (action?.kind === 'purge' && action.entryId === 'all'
-          && ['PLAN_EXPIRED', 'PLAN_UNKNOWN', 'STATE_CHANGED'].includes(pageStore.getSnapshot().actionError?.code)) return requestPurgeAll()
+        if (!state.actionError) return Promise.resolve()
+        if (action?.kind === 'purge-preview') {
+          if (!state.trashError) return requestPurgeAll()
+          // Recover the list first: the preview request is guarded by trashError, and replaying it
+          // against an unreadable list would leave the Retry action silently inert. Only re-issue
+          // the non-destructive preview if this exact error is still current after the reload.
+          const failedError = state.actionError
+          return loadTrash().then(function () {
+            const current = pageStore.getSnapshot()
+            if (current.trashError || current.actionError !== failedError || lastAction?.kind !== 'purge-preview') return undefined
+            return requestPurgeAll()
+          })
+        }
+        // A transport error may hide a successful deletion. Reconcile first, never replay it.
+        if (action?.kind === 'purge') {
+          resetTrashScope()
+          return refresh()
+        }
         if (!action || typeof action.operation !== 'function') return Promise.resolve()
         return runAction(action.kind, action.entryId, action.operation)
       }
@@ -1881,7 +1934,11 @@
         setTrashSort: setTrashSort,
         setTrashOffset: setTrashOffset,
         measure: measure,
-        measureUnmeasured: measureUnmeasured,
+        retryMeasure: function () { return measure(failedMeasure) },
+        setWorkspaceSearch: setWorkspaceSearch,
+        setWorkspaceSort: setWorkspaceSort,
+        showWorkspaceSessions: showWorkspaceSessions,
+        resetSessionFilters: resetSessionFilters,
         stopMeasure: stopMeasure,
         setTab: setTab,
         toggleSelect: toggleSelect,
@@ -1912,6 +1969,7 @@
         requestPurgeAll: requestPurgeAll,
         requestPurgeSuggested: requestPurgeSuggested,
         retryPurgeFailures: retryPurgeFailures,
+        purgeNeedsRefresh: function () { return lastAction?.kind === 'purge' },
         retryAction: retryAction,
         loadSettings: loadSettings,
         ensureSettingsLoaded: ensureSettingsLoaded,

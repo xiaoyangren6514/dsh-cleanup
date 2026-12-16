@@ -82,6 +82,7 @@ function createContext() {
     ],
     totals: { entries: 1, bytes: 10 },
   }
+  let trashResponse = () => trash
 
   const ctx = {
     slots: {
@@ -165,7 +166,7 @@ function createContext() {
       text: async () => JSON.stringify(payload),
     })
     if (path.endsWith('cleanup.inventory')) return respond(await inventoryResponse())
-    if (path.endsWith('cleanup.trash.list')) return respond(trash)
+    if (path.endsWith('cleanup.trash.list')) return respond(trashResponse())
     if (path.endsWith('cleanup.trash.restore')) return respond(restoreResponse())
     if (path.endsWith('cleanup.trash.purge') || path.endsWith('cleanup.trash.purge.review')) {
       const deferredResponse = deferred.shift()
@@ -224,6 +225,7 @@ function createContext() {
     },
     setSessions(fn) { inventory.sessions = fn() },
     setTrashEntries(fn) { trash.entries = fn() },
+    setTrashResponse(fn) { trashResponse = fn },
     setTrashSummary(fn) { inventory.trash = fn() },
     setDeferredSummary(fn) { inventory.deferred = fn() },
     setWorkspaces(fn) { inventory.workspaces = fn() },
@@ -1707,10 +1709,131 @@ test('page store: a partial purge exposes failures and retries its frozen plan',
   assert.deepEqual(store.getSnapshot().actionNotice.failures, [failure])
   assert.equal(store.getSnapshot().actionNotice.missing, 1)
   await store.retryPurgeFailures()
+  assert.equal(store.getSnapshot().confirmPurge, 'retry')
+  await store.retryPurgeFailures()
+  assert.equal(world.calls.filter((call) => call.body?.purgePlanId === 'reviewed-trash').length, 1, 'fast repeat cannot confirm a permanent retry')
+  await sleep(460)
+  await store.retryPurgeFailures()
   const attempts = world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge.review') && call.body.preview !== true)
   assert.deepEqual(attempts.map((call) => call.body), [
     { purgePlanId: 'reviewed-trash' }, { purgePlanId: 'reviewed-trash' },
   ])
+  store.dispose()
+})
+
+test('page store: purge errors cannot replay a destructive request or follow a changed trash scope', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  await store.loadInventory()
+  store.setTab('trash')
+  await store.loadTrash()
+  const purges = () => world.calls.filter((call) => call.url.includes('cleanup.trash.purge'))
+  await store.requestPurge('entry-1')
+  await sleep(460)
+  world.deferred.push({ promise: Promise.resolve({ json: async () => ({ ok: false, error: { code: 'IO_ERROR' } }) }) })
+  await store.requestPurge('entry-1')
+  assert.equal(store.getSnapshot().actionError.code, 'IO_ERROR')
+  await store.retryAction()
+  assert.equal(purges().length, 1, 'a purge with an unknown outcome only refreshes')
+  world.deferred.push({ promise: Promise.resolve({ status: 404 }) })
+  await store.requestPurgeAll()
+  assert.ok(store.getSnapshot().actionError)
+  store.setTrashQuery('something else')
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().actionError, null)
+  await store.retryAction()
+  await store.requestPurgeAll()
+  assert.equal(purges().length, 2, 'no stale retry or global preview while filtering')
+  store.dispose()
+})
+
+test('page store: a trash list failure disarms pending single, suggested and empty-trash confirmations', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  const list = () => ({
+    ok: true,
+    entries: [
+      { id: 'entry-1', kind: 'session', title: 'One', originalPath: '/tmp/one', movedAt: 1, bytes: 10, restorable: true },
+      { id: 'entry-2', kind: 'session', title: 'Two', originalPath: '/tmp/two', movedAt: 2, bytes: 10, restorable: true },
+    ],
+    totals: { entries: 2, bytes: 20 },
+  })
+  const listFailure = { ok: false, error: { code: 'IO_ERROR', message: 'list failed' } }
+  world.setTrashResponse(list)
+  world.setTrashSummary(() => ({
+    root: '/home/.dsh/trash', entries: 2, bytes: 20, overCapacity: true, suggestedEntryIds: ['entry-1', 'entry-2'],
+  }))
+  await store.loadInventory()
+  store.setTab('trash')
+  await store.loadTrash()
+
+  await store.requestPurge('entry-1')
+  assert.equal(store.getSnapshot().confirmPurge, 'entry-1')
+  world.setTrashResponse(() => listFailure)
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().confirmPurge, null, 'a failed list reload disarms a single-entry purge')
+  assert.equal(store.getSnapshot().trashError.code, 'IO_ERROR')
+
+  world.setTrashResponse(list)
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().trashError, null)
+  await store.requestPurgeSuggested()
+  assert.equal(store.getSnapshot().confirmPurge, 'suggest')
+  assert.deepEqual(store.getSnapshot().purgeSuggestedIds, ['entry-1', 'entry-2'])
+  world.setTrashResponse(() => listFailure)
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().confirmPurge, null, 'a failed list reload disarms the suggested purge')
+  assert.deepEqual(store.getSnapshot().purgeSuggestedIds, [])
+
+  world.setTrashResponse(list)
+  await store.loadTrash()
+  await store.requestPurgeAll()
+  assert.equal(store.getSnapshot().confirmPurge, 'all')
+  assert.ok(store.getSnapshot().purgeReview)
+  world.setTrashResponse(() => listFailure)
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().confirmPurge, null, 'a failed list reload disarms empty trash')
+  assert.equal(store.getSnapshot().purgeReview, null)
+  assert.equal(store.getSnapshot().purgePreviewLoading, false)
+  store.dispose()
+})
+
+test('page store: preview retry reloads a failed trash list before re-requesting the preview', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  await store.loadInventory()
+  store.setTab('trash')
+  await store.loadTrash()
+  world.deferred.push({ promise: Promise.resolve({ status: 404 }) })
+  await store.requestPurgeAll()
+  assert.equal(store.getSnapshot().actionError?.transport, 'purgeReviewUnavailable')
+  world.setTrashResponse(() => ({ ok: false, error: { code: 'IO_ERROR', message: 'list failed' } }))
+  await store.loadTrash()
+  assert.equal(store.getSnapshot().trashError.code, 'IO_ERROR')
+  assert.equal(store.getSnapshot().actionError?.transport, 'purgeReviewUnavailable')
+  const listCalls = () => world.calls.filter((call) => call.url.endsWith('cleanup.trash.list')).length
+  const previewCalls = () => world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge.review')).length
+  const listCount = listCalls()
+
+  await store.retryAction()
+  assert.equal(store.getSnapshot().trashError.code, 'IO_ERROR', 'a still-failing list keeps the error')
+  assert.equal(store.getSnapshot().actionError?.transport, 'purgeReviewUnavailable')
+  assert.equal(previewCalls(), 1, 'the preview is not re-requested while the list is still unreadable')
+
+  world.setTrashResponse(() => ({ ok: true, entries: [], totals: { entries: 0, bytes: 0 } }))
+  await store.retryAction()
+  assert.equal(listCalls(), listCount + 2)
+  assert.equal(previewCalls(), 2)
+  assert.equal(store.getSnapshot().trashError, null)
+  assert.equal(store.getSnapshot().actionError, null)
+  assert.equal(store.getSnapshot().confirmPurge, 'all')
+  assert.ok(store.getSnapshot().purgeReview)
   store.dispose()
 })
 
@@ -4576,6 +4699,13 @@ test('0.6.3 measure: a failed chunk keeps the earlier sizes and stops the walk',
   assert.equal(state.measureError.code, 'IO_ERROR')
   assert.equal(Object.keys(state.measured.sessions).length, 200, 'the first chunk is preserved')
   assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.measure')).length, 2, 'the failing chunk ends the walk')
+  store.setTab('sessions')
+  store.setSessionSearch('another scope')
+  await store.retryMeasure()
+  const retried = world.calls.filter((call) => call.url.endsWith('cleanup.measure'))
+  assert.equal(retried.length, 3)
+  assert.deepEqual(retried[2].body, retried[1].body, 'retry keeps the failed scope even when the current tab has changed')
+  assert.equal(store.getSnapshot().measureError, null)
   store.dispose()
 })
 

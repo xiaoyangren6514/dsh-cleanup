@@ -76,24 +76,36 @@
 
       const tabNames = ['workspaces', 'sessions', 'trash', 'settings']
       const inventory = state.inventory
-      let unmeasured = 0
-      if (inventory !== null && (state.tab === 'workspaces' || state.tab === 'sessions')) {
-        if (state.tab === 'sessions') {
-          const sessions = Array.isArray(inventory.sessions) ? inventory.sessions : []
-          for (let i = 0; i < sessions.length; i += 1) {
-            const session = sessions[i]
-            const measured = state.measured.sessions[session.id]
-            if (!session.sharedStorage && !measured?.unknown && sessionSizeBytes(state, session) === null) unmeasured += 1
-          }
-        } else {
-          const workspaces = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-          for (let i = 0; i < workspaces.length; i += 1) {
-            const row = workspaces[i]
-            const measured = state.measured.workspaces[row.id]
-            if (!(measured && typeof measured.bytes === 'number')) unmeasured += 1
-          }
+      // Use the exact same matches for the header, the measurement payload and the list.
+      // A session scan includes all matches, including those behind “show more”.
+      const sessionsTab = state.tab === 'sessions'
+      const sort = sessionsTab ? state.sessionSort : state.workspaceSort
+      const matches = useMemo(function () {
+        if (!inventory) return []
+        if (sessionsTab) return filteredSessionRows(state, catalog)
+        return state.tab === 'workspaces' ? filteredWorkspaceRows(t, state) : []
+      }, [inventory, state.tab, catalog, t, sort, state.workspaceSearch, state.sessionFilter,
+        state.sessionWorkspace, state.sessionSearch, sort === 'usage' ? state.usage : null,
+        sort === 'largest' ? state.measured : null])
+      const sizes = useMemo(function () {
+        const pending = []
+        const measuredIds = []
+        let maximum = 0
+        for (const row of matches) {
+          const measured = state.measured[state.tab][row.id]
+          if (row.state === 'missing') continue
+          const bytes = sessionsTab ? sessionSizeBytes(state, row) : measured?.bytes
+          if (Number.isFinite(bytes)) {
+            maximum = Math.max(maximum, bytes)
+            if (Number.isFinite(measured?.bytes) && !row.sharedStorage) measuredIds.push(row.id)
+          } else if (!row.sharedStorage && !measured?.unknown) pending.push(row.id)
         }
-      }
+        return { pending, measuredIds, maximum }
+      }, [matches, state.measured, state.tab])
+      const toMeasure = sizes.pending.length ? sizes.pending : sizes.measuredIds
+      const filtered = sessionsTab
+        ? state.sessionWorkspace !== SESSION_WORKSPACE_ANY || state.sessionFilter !== 'all' || normalizedSessionSearch(state) !== ''
+        : state.workspaceSearch.trim() !== ''
 
       // 0.6.3 page summary (SPEC §10 header row): cheap, Host-provided counts so the page answers
       // "how much is there?" before any tab is opened. Sizes for workspaces/sessions stay on their
@@ -170,7 +182,7 @@
       }
 
       const trashBadge = inventory !== null && inventory.trash && typeof inventory.trash.entries === 'number' && inventory.trash.entries > 0
-        ? formatNumber(inventory.trash.entries)
+        ? (inventory.trash.truncated ? '≥ ' : '') + formatNumber(inventory.trash.entries)
         : null
       const tabs = tabNames.map(function (name) {
         return h('button', {
@@ -193,9 +205,11 @@
 
       let panelContent
       if (state.tab === 'workspaces') {
-        panelContent = h(WorkspacesPanel, { t: t, state: state, store: store, onDelete: onDelete })
+        panelContent = h(WorkspacesPanel, { t, state, store, onDelete, matches, maximum: sizes.maximum,
+          onShowSessions: function (id) { store.showWorkspaceSessions(id); focusTab('sessions') },
+        })
       } else if (state.tab === 'sessions') {
-        panelContent = h(SessionsPanel, { t: t, state: state, store: store, onDelete: onDelete, catalog: catalog })
+        panelContent = h(SessionsPanel, { t, state, store, onDelete, catalog, matches, maximum: sizes.maximum })
       } else if (state.tab === 'trash') {
         panelContent = h(TrashPanel, { t: t, state: state, store: store })
       } else {
@@ -219,7 +233,7 @@
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-            onClick: function () { store.measureUnmeasured() },
+              onClick: function () { store.retryMeasure() },
           }, t('action.retry')),
         ))
       }
@@ -265,7 +279,7 @@
       const page = h('section', { className: 'dsh-cleanup-page', 'aria-label': t('page.title'), ref: pageRef },
         // An array keeps the keys meaningful, so repeating the same announcement
         // remounts the region and is spoken again by screen readers.
-        h('div', { key: 'deferred-live-regions' }, [
+        h('div', { key: 'deferred-live-regions', className: 'dsh-cleanup-sr' }, [
           h('div', { key: deferredArmedKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, deferredArmedText),
           h('div', { key: deferredNoticeKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, deferredAnnounceText),
           h('div', { key: retainedArmedKey, className: 'dsh-cleanup-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, retainedArmedText),
@@ -296,7 +310,10 @@
                 role: 'status',
                 'aria-live': 'polite',
               },
-                h(Spinner, null),
+                h('progress', {
+                  value: state.measureProgress?.done ?? 0, max: state.measureProgress?.total || 1,
+                  'aria-label': t('page.measure'),
+                }),
                 t('measure.progress', {
                   done: formatNumber(state.measureProgress ? state.measureProgress.done : 0),
                   total: formatNumber(state.measureProgress ? state.measureProgress.total : 0),
@@ -307,17 +324,18 @@
                 key: 'measure-stop',
                 type: 'button',
                 className: 'dsh-cleanup-btn',
+                disabled: state.measureStopRequested,
                 onClick: function () { store.stopMeasure() },
-              }, t('measure.stop'))
+              }, t(state.measureStopRequested ? 'measure.stopping' : 'measure.stop'))
               : null,
-            !state.measuring && unmeasured > 0
+            !state.measuring && toMeasure.length > 0
               ? h('button', {
                 key: 'measure',
                 type: 'button',
-                className: 'dsh-cleanup-btn',
+                className: 'dsh-cleanup-btn' + (sizes.pending.length ? ' dsh-cleanup-btn-accent' : ''),
                 disabled: state.inventoryLoading,
-                onClick: function () { store.measureUnmeasured() },
-              }, t('page.measure'))
+                onClick: function () { store.measure(sessionsTab ? { sessionIds: toMeasure } : { workspaceIds: toMeasure }) },
+              }, t(!sizes.pending.length ? 'measure.again' : filtered ? 'measure.matches' : 'page.measure'), ' (', formatNumber(toMeasure.length), ')')
               : null,
           ),
         ),
@@ -344,7 +362,7 @@
             startupNotice: showStartupNotice ? startupNotice : null,
           })
           : null,
-        h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
+        h('div', { className: 'dsh-cleanup-tabs', role: 'tablist', 'aria-label': t('page.title'), ref: tablistRef, onKeyDown: onTabKeyDown }, tabs),
         h('div', {
           className: 'dsh-cleanup-panel',
           role: 'tabpanel',

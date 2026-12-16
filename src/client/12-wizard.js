@@ -270,6 +270,7 @@
 
       return h('div', {
         className: 'dsh-cleanup-wizard',
+        id: id,
         ref: panelRef,
         tabIndex: -1,
         role: 'group',
@@ -279,6 +280,7 @@
         h('div', { className: 'dsh-cleanup-wizard-head' },
           h('h3', { className: 'dsh-cleanup-wizard-title' }, t('sessions.wizard.title')),
         ),
+        h('div', { className: 'dsh-cleanup-muted' }, t('sessions.wizard.scope')),
         h('fieldset', { className: 'dsh-cleanup-wizard-filters' },
           h('legend', { className: 'dsh-cleanup-wizard-legend' }, t('sessions.wizard.legend')),
           h('div', { className: 'dsh-cleanup-wizard-quick', role: 'group', 'aria-label': t('sessions.wizard.quick') },

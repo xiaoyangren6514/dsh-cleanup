@@ -35,12 +35,7 @@
       // Hooks may never run conditionally: every hook this panel owns stays above the loading
       // early return, and the usage effect tolerates a null inventory (it simply has no rows to
       // ask for until the store loads them).
-      const sortedUsage = state.sessionSort === 'usage' ? state.usage : null
-      const sortedMeasurements = state.sessionSort === 'largest' ? state.measured : null
-      const filtered = useMemo(function () { return filteredSessionRows(state, catalog) }, [
-        inventory, catalog, state.sessionSort, state.sessionFilter, state.sessionWorkspace, state.sessionSearch,
-        sortedUsage, sortedMeasurements,
-      ])
+      const filtered = props.matches
       const visible = visibleSessionRows(state, catalog, filtered)
       const usageSessionKey = visible.map(function (session) { return session.id }).join(',')
       const usageCapable = !!(inventory && inventory.capabilities && inventory.capabilities.usage === true)
@@ -85,7 +80,15 @@
         })
         : t('sessions.countLine', { shown: formatNumber(visible.length), total: formatNumber(totalCount) })
       const countLine = h('div', { className: 'dsh-cleanup-panel-head dsh-cleanup-session-count' },
-        h('span', null, countLineText))
+        h('span', { role: 'status' }, countLineText),
+        searchValue !== '' ? h('button', {
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+          onClick: function () { store.setSessionSearch('') },
+        }, t('action.clearSearch')) : null,
+        workspaceFilter !== SESSION_WORKSPACE_ANY || filter !== 'all' ? h('button', {
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+          onClick: function () { store.resetSessionFilters() },
+        }, t('sessions.resetFilters')) : null)
       const selectedSessions = Array.isArray(state.selectedSessions) ? state.selectedSessions : []
       const selectedSet = {}
       for (let i = 0; i < selectedSessions.length; i += 1) selectedSet[selectedSessions[i]] = true
@@ -164,7 +167,7 @@
       const workspaceId = ids + '-workspace'
       const searchId = ids + '-search'
       const workspaceRows = Array.isArray(inventory.workspaces) ? inventory.workspaces : []
-      const toolbar = h('div', { className: 'dsh-cleanup-toolbar' },
+      const toolbar = h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filters dsh-cleanup-session-filters' },
         // Workspace first: it narrows the list the most, so the sort/filter after it apply to a
         // smaller, more meaningful set.
         h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: workspaceId },
@@ -184,11 +187,11 @@
         ),
         // Free-text search right after the workspace filter: typing a title fragment narrows 2000
         // rows faster than any select, while the workspace still owns the coarsest cut (SPEC §10).
-        h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: searchId },
+        h('label', { className: 'dsh-cleanup-toolbar-field dsh-cleanup-search', htmlFor: searchId },
           h('span', null, t('sessions.searchLabel')),
           h('input', {
             id: searchId,
-            type: 'text',
+            type: 'search',
             className: 'dsh-cleanup-input dsh-cleanup-input-sm dsh-cleanup-search-input',
             value: searchValue,
             placeholder: t('sessions.searchPlaceholder'),
@@ -197,14 +200,6 @@
             onChange: function (event) { store.setSessionSearch(event.target.value) },
           }),
         ),
-        searchValue !== ''
-          ? h('button', {
-            type: 'button',
-            className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-            'aria-label': t('action.clearSearch'),
-            onClick: function () { store.setSessionSearch('') },
-          }, t('action.clearSearch'))
-          : null,
         h('label', { className: 'dsh-cleanup-toolbar-field', htmlFor: sortId },
           h('span', null, t('sessions.sort.label')),
           h('select', {
@@ -233,44 +228,46 @@
             h('option', { value: 'active' }, t('sessions.filter.active')),
           ),
         ),
-        sort === 'largest' ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.sort.largestHint')) : null,
-        // Usage opt-in (SPEC §10 "Usage (0.6.0)"): default off; hidden with an explanation when the
-        // Host cannot fold usage. A failed chunk never blocks the list — it shows a retry.
-        usageCapable && state.usageAvailable !== false
-          ? h('label', { className: 'dsh-cleanup-usage-toggle dsh-cleanup-toolbar-field', title: t('sessions.usage.toggleHint') },
-            h('input', {
-              type: 'checkbox',
-              className: 'dsh-cleanup-check',
-              checked: state.usageEnabled === true,
-              onChange: function (event) { store.setUsageEnabled(event.target.checked) },
-            }),
-            h('span', null, t('sessions.usage.toggle')),
-          )
-          : h('span', { className: 'dsh-cleanup-usage-unavailable dsh-cleanup-muted' }, t('sessions.usage.unavailable')),
-        usageOn && state.usageLoading
-          ? h('span', { className: 'dsh-cleanup-muted dsh-cleanup-usage-loading' }, t('sessions.usage.loading'))
-          : null,
-        usageOn && state.usageError
-          ? h('span', { className: 'dsh-cleanup-usage-error', role: 'alert' },
-            h('span', null, t('sessions.usage.failed') + ' · ' + apiErrorText(t, state.usageError)),
-            h('button', {
-              type: 'button',
-              className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-              onClick: function () { store.retryUsage() },
-            }, t('sessions.usage.retry')),
-          )
-          : null,
-        h('button', {
-          ref: wizardToggleRef,
-          type: 'button',
-          className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (state.wizardOpen === true ? ' dsh-cleanup-btn-accent' : ''),
-          'aria-expanded': state.wizardOpen === true ? 'true' : 'false',
-          'aria-controls': wizardId,
-          onClick: function () {
-            if (state.wizardOpen === true) store.closeWizard()
-            else store.openWizard()
-          },
-        }, state.wizardOpen === true ? t('sessions.wizard.close') : t('sessions.wizard.action')),
+        h('div', { className: 'dsh-cleanup-toolbar dsh-cleanup-filter-actions' },
+          sort === 'largest' ? h('span', { className: 'dsh-cleanup-muted' }, t('sessions.sort.largestHint')) : null,
+          // Usage opt-in (SPEC §10 "Usage (0.6.0)"): default off; hidden with an explanation when the
+          // Host cannot fold usage. A failed chunk never blocks the list — it shows a retry.
+          usageCapable && state.usageAvailable !== false
+            ? h('label', { className: 'dsh-cleanup-usage-toggle dsh-cleanup-toolbar-field', title: t('sessions.usage.toggleHint') },
+              h('input', {
+                type: 'checkbox',
+                className: 'dsh-cleanup-check',
+                checked: state.usageEnabled === true,
+                onChange: function (event) { store.setUsageEnabled(event.target.checked) },
+              }),
+              h('span', null, t('sessions.usage.toggle')),
+            )
+            : h('span', { className: 'dsh-cleanup-usage-unavailable dsh-cleanup-muted' }, t('sessions.usage.unavailable')),
+          usageOn && state.usageLoading
+            ? h('span', { className: 'dsh-cleanup-muted dsh-cleanup-usage-loading' }, t('sessions.usage.loading'))
+            : null,
+          usageOn && state.usageError
+            ? h('span', { className: 'dsh-cleanup-usage-error', role: 'alert' },
+              h('span', null, t('sessions.usage.failed') + ' · ' + apiErrorText(t, state.usageError)),
+              h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
+                onClick: function () { store.retryUsage() },
+              }, t('sessions.usage.retry')),
+            )
+            : null,
+          h('button', {
+            ref: wizardToggleRef,
+            type: 'button',
+            className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (state.wizardOpen === true ? ' dsh-cleanup-btn-accent' : ''),
+            'aria-expanded': state.wizardOpen === true ? 'true' : 'false',
+            'aria-controls': wizardId,
+            onClick: function () {
+              if (state.wizardOpen === true) store.closeWizard()
+              else store.openWizard()
+            },
+          }, state.wizardOpen === true ? t('sessions.wizard.close') : t('sessions.wizard.action')),
+        ),
       )
 
       const wizardPanel = state.wizardOpen === true
@@ -288,7 +285,7 @@
 
       const batch = selectedSessions.length > 0
         ? h('div', { className: 'dsh-cleanup-batchbar' },
-          h('span', { className: 'dsh-cleanup-batchbar-text' }, plural(t, 'page.selectedCount', selectedSessions.length)),
+          h('span', { className: 'dsh-cleanup-batchbar-text', role: 'status' }, plural(t, 'page.selectedCount', selectedSessions.length)),
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn',
@@ -314,26 +311,17 @@
               if (targets.length > 0) onDelete(targets)
             },
           }, plural(t, 'action.deleteSelected', selectedSessions.length)),
-          state.selectionNotice === true ? renderSelectionCapNotice(t) : null,
+          state.selectionNotice && selectedSessions.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
 
       if (allSessions.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch,
+        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch, countLine,
           h('div', { className: 'dsh-cleanup-empty' }, t('page.empty.sessions')))
       }
       if (filtered.length === 0) {
-        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch,
-          h('div', { className: 'dsh-cleanup-empty' },
-            h('div', null, searchActive ? t('sessions.emptySearch') : t('page.empty.sessionsFiltered')),
-            searchActive
-              ? h('div', { style: { marginTop: '8px' } },
-                h('button', {
-                  type: 'button',
-                  className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-                  onClick: function () { store.setSessionSearch('') },
-                }, t('action.clearSearch')))
-              : null))
+        return h('div', { className: 'dsh-cleanup-panel' }, toolbar, wizardPanel, batch, countLine,
+          h('div', { className: 'dsh-cleanup-empty' }, searchActive ? t('sessions.emptySearch') : t('page.empty.sessionsFiltered')))
       }
 
       function renderSessionRow(session) {
@@ -342,9 +330,6 @@
         const measurement = state.measured.sessions[session.id]
         const sharedStorage = session.sharedStorage === true || measurement?.unknown === true
         const usedMeasurement = measurement && !measurement.unmeasured && measurement.missing !== true && Number.isFinite(measurement.bytes)
-        const sizeHint = usedMeasurement
-          ? (measurement.truncated === true ? t('measure.truncated') : undefined)
-          : t('measure.logSnapshot')
         const sessionBlocked = Array.isArray(session.blockerCodes) && session.blockerCodes.length > 0
         const blocked = session.deletable === false || sessionBlocked
         const actionLabel = t(blocked ? 'action.viewBlockers' : 'action.delete')
@@ -368,6 +353,7 @@
               session.running === true ? h(Badge, { tone: 'warn' }, t('badge.running')) : null,
               session.live === true ? h(Badge, { tone: 'brand' }, t('badge.live')) : null,
               session.archived === true ? h(Badge, { tone: 'idle' }, t('badge.archived')) : null,
+              session.pinned === true ? h(Badge, { tone: 'idle' }, t('sessions.wizard.badge.pinned')) : null,
               session.origin === 'subagent' ? h(Badge, { tone: 'idle' }, t('badge.subagent')) : null,
               blocked
                 ? h(Badge, { tone: 'error', title: sessionBlockedTitle }, t('badge.notDeletable'))
@@ -384,35 +370,19 @@
               }, t('sessions.lastActivity', {
                 time: formatTime(sessionSortValue(catalog, session)) || t('common.none'),
               })),
-              h(Sep, null),
-              sizeKnown === null
-                ? h('span', null, t(sharedStorage ? 'measure.sharedStorage' : 'measure.unmeasured'))
-                : h('span', { className: 'dsh-cleanup-size', title: sizeHint },
-                  (usedMeasurement && measurement.truncated === true ? '≥ ' : '') + formatBytes(sizeKnown)),
               usageOn ? usageCell(session) : null,
             ),
           ),
+          h(RowSize, {
+            t, bytes: sizeKnown, maximum: props.maximum, truncated: usedMeasurement && measurement.truncated,
+            hint: usedMeasurement ? undefined : t('measure.logSnapshot'),
+          }, sharedStorage ? t('measure.sharedStorage') : h('button', {
+            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', disabled: state.measuring,
+            'aria-label': t('a11y.rowAction', { action: t('measure.button'), title }),
+            onClick: function () { store.measure({ sessionIds: [session.id] }) },
+          }, t('measure.button'))),
           h('div', { className: 'dsh-cleanup-item-actions' },
-            openPath
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-open dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                'aria-label': t('open.folderNamed', { title: title }),
-                onClick: function () { store.openPath('session', session.id) },
-              }, t('open.folder'))
-              : null,
-            sizeKnown === null && !sharedStorage
-              ? h('button', {
-                type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-ghost dsh-cleanup-btn-sm',
-                disabled: state.measuring,
-                'aria-label': t('a11y.rowAction', {
-                  action: state.measuring ? t('measure.measuring') : t('measure.button'),
-                  title: title,
-                }),
-                onClick: function () { store.measure({ sessionIds: [session.id] }) },
-              }, state.measuring ? t('measure.measuring') : t('measure.button'))
-              : null,
+            openPath && !sharedStorage ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('session', session.id) } }) : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
@@ -492,7 +462,7 @@
         wizardPanel,
         batch,
         countLine,
-        h('div', { className: 'dsh-cleanup-list' }, rows),
+        h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows),
         remaining > 0
           ? h('div', null,
             h('button', {
