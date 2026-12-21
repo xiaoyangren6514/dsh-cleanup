@@ -421,6 +421,7 @@ async function makeWorld(spec = {}) {
       if (sessions !== null) deps.sessions = sessions
       if (agents !== null) deps.agents = agents
       if (options.fsOps !== undefined) deps.fsOps = options.fsOps
+      if (options.liveSessionCloser !== undefined) deps.liveSessionCloser = options.liveSessionCloser
       // 0.6.0 optional seams (SPEC §3, §4.10, §4.11, §5.5): each is absent by default so the
       // capability flags start false and no test can launch a real file manager.
       for (const name of ['sessionQuery', 'projectionCache', 'emitSessionRemoved', 'platform', 'openDirectory', 'workingDirectory']) {
@@ -1356,6 +1357,198 @@ describe('plan: session targets', () => {
       },
     })
     assertFail(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }), 'IO_ERROR')
+  })
+})
+
+// #endregion
+
+// #region plan: force-delete idle live sessions (SPEC §4.3/§5.2) -------------------------------
+
+describe('plan: force-delete idle live sessions', () => {
+  /** A persistence fake whose write claim is held by "another process". */
+  function heldPersistence(world, counters = { opens: 0 }) {
+    const ownershipError = new Error('session is already owned by another process')
+    ownershipError.name = 'SessionAlreadyOwnedError'
+    return {
+      list: async () => [...world.snapshots.values()],
+      stat: async (id) => world.snapshots.get(id),
+      open: async () => {
+        counters.opens += 1
+        throw ownershipError
+      },
+    }
+  }
+
+  /** A live-session closer fake: removes the idle fake Agent, like disposing the real AgentHandle. */
+  function closerFor(world, options = {}) {
+    const calls = []
+    return {
+      calls,
+      canClose(id) {
+        const agent = world.agentStore.get(id)
+        return agent !== undefined && agent.status !== 'running'
+      },
+      async close(id) {
+        calls.push(id)
+        if (options.closeFails === true) return { ok: false, code: 'IO_ERROR', message: 'simulated close failure' }
+        const agent = world.agentStore.get(id)
+        if (agent === undefined) return { ok: true, closed: false }
+        if (agent.status === 'running') return { ok: false, code: 'SESSION_RUNNING', message: 'running' }
+        world.agentStore.delete(id)
+        return { ok: true, closed: true }
+      },
+    }
+  }
+
+  test('turns an idle SESSION_LIVE into a warning and execute removes the log now', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }], idleAgents: ['s1'] })
+    const closer = closerFor(world)
+    const close = closer.close
+    let dirExistedAtClose = null
+    closer.close = async (id) => {
+      dirExistedAtClose = await exists(world.dirOfSession(id))
+      return close(id)
+    }
+    const engine = world.engine({ liveSessionCloser: closer })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.equal(plan.force, true, 'the reviewed force flag travels on the plan')
+    assert.deepEqual(plan.blockers, [], 'the idle live blocker is bypassed by the reviewed choice')
+    assert.deepEqual(plan.warnings.map((entry) => entry.code), ['FORCED_LIVE_SESSION'])
+    assert.equal(plan.warnings[0].sessionId, 's1')
+    assert.match(plan.warnings[0].message, /closes that agent/)
+
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.equal(executed.result.items[0].status, 'trashed')
+    assert.deepEqual(closer.calls, ['s1'])
+    assert.equal(dirExistedAtClose, true, 'the live Agent is closed before its directory is removed')
+    assert.equal(world.agentStore.has('s1'), false, 'the fake live Agent was closed')
+    await assertGone(world.dirOfSession('s1'))
+    const entries = await trashEntries(world)
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].meta.originalPath, world.dirOfSession('s1'))
+
+    const lines = (await fsp.readFile(world.auditFile, 'utf8')).trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    assert.equal(lines.at(-1).forced, true, 'the audit trail records that this deletion was forced')
+  })
+
+  test('force works with permanent session deletion too', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }], idleAgents: ['s1'] })
+    const closer = closerFor(world)
+    const engine = world.engine({ liveSessionCloser: closer })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'permanent', force: true }))
+    assert.deepEqual(plan.blockers, [])
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.equal(executed.result.items[0].status, 'deleted')
+    assert.deepEqual(closer.calls, ['s1'])
+    assert.equal(world.agentStore.has('s1'), false)
+    await assertGone(world.dirOfSession('s1'))
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('a Session opened after the force plan is closed before deletion too', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    const closer = closerFor(world)
+    const engine = world.engine({ liveSessionCloser: closer })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers, [])
+    world.agentStore.set('s1', { status: 'idle' })
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.deepEqual(closer.calls, ['s1'])
+    assert.equal(world.agentStore.has('s1'), false)
+    await assertGone(world.dirOfSession('s1'))
+  })
+
+  test('force never overrides a running session, at plan or at admission', async () => {
+    const running = await makeWorld({ sessions: [{ id: 's1' }], running: ['s1'] })
+    const runningEngine = running.engine()
+    const blockedPlan = planOf(await runningEngine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(blockedPlan.blockers.map((entry) => entry.code), ['SESSION_RUNNING'])
+    assert.deepEqual(blockedPlan.warnings, [])
+    assertFail(await runningEngine.execute({ planId: blockedPlan.planId }), 'STATE_CHANGED')
+    await assertExists(running.dirOfSession('s1'))
+
+    // A session that was idle when reviewed but starts running before execute: the reviewed force
+    // flag does not cover active work.
+    const world = await makeWorld({ sessions: [{ id: 's1' }], idleAgents: ['s1'] })
+    const closer = closerFor(world)
+    const engine = world.engine({ liveSessionCloser: closer })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers, [])
+    world.agentStore.set('s1', { status: 'running' })
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    assert.ok(response.error.details.reasons.some((reason) => reason.code === 'SESSION_RUNNING' && reason.sessionId === 's1'))
+    assert.deepEqual(closer.calls, [], 'a session that started running is never closed')
+    await assertExists(world.dirOfSession('s1'), 'a running session blocks the forced deletion')
+  })
+
+  test('force stays blocked when the Host cannot close a locally live session', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }], live: ['s1'] })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['SESSION_LIVE'], 'a ghost row is never created by deleting under an uncloseable live Agent')
+    assert.deepEqual(plan.warnings, [])
+    assertFail(await engine.execute({ planId: plan.planId }), 'STATE_CHANGED')
+    await assertExists(world.dirOfSession('s1'))
+  })
+
+  test('a closer failure leaves the log in place and reports the item failure', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }], idleAgents: ['s1'] })
+    const closer = closerFor(world, { closeFails: true })
+    const engine = world.engine({ liveSessionCloser: closer })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers, [])
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true, 'execute reports the per-item failure')
+    assert.equal(response.result.items[0].status, 'failed')
+    assert.equal(response.result.items[0].error.code, 'IO_ERROR')
+    assert.equal(response.result.items[0].error.message, 'simulated close failure')
+    assert.deepEqual(closer.calls, ['s1'])
+    await assertExists(world.dirOfSession('s1'))
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('force never overrides an unverifiable liveness probe', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const throwing = {
+      get() {
+        throw new Error('agent registry offline')
+      },
+    }
+    const engine = world.engine({ sessions: throwing, agents: throwing })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['SESSION_LIVE'])
+    assert.deepEqual(plan.warnings, [])
+    assertFail(await engine.execute({ planId: plan.planId }), 'STATE_CHANGED')
+    await assertExists(world.dirOfSession('s1'))
+  })
+
+  test('force is rejected for workspace targets and for the deferred queue', async () => {
+    const world = await makeWorld({ workspaces: [{ id: 'ws1' }], sessions: [{ id: 's1' }] })
+    const engine = world.engine()
+    assertFail(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash', force: true }), 'BAD_REQUEST')
+    assertFail(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: 'yes' }), 'BAD_REQUEST')
+    assertFail(await engine.defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }), 'BAD_REQUEST')
+  })
+
+  test('force warns about another process writer at plan time and skips its probe at execution', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    const counters = { opens: 0 }
+    const engine = world.engine({ sessionPersistence: heldPersistence(world, counters) })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(plan.blockers, [])
+    assert.deepEqual(plan.warnings.map((entry) => entry.code), ['FORCED_LIVE_SESSION'])
+    assert.match(plan.warnings[0].message, /Another Host process/)
+    assert.equal(counters.opens, 1, 'the explicit plan target is probed once to surface the warning')
+
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.equal(executed.result.items[0].status, 'trashed')
+    assert.equal(counters.opens, 1, 'execution follows the reviewed force flag instead of probing again')
+    await assertGone(world.dirOfSession('s1'))
   })
 })
 

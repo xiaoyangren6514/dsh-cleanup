@@ -162,6 +162,7 @@
       const confirmation = plan && isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
       const typedMatches = confirmation === null || state.typed.trim() === String(confirmation.expected)
       const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false
+      const forceDelete = plan !== null && plan.force === true
       const deferrability = planDeferrability(plan)
       // A workspace clear normally plans one batch that is immediately deletable, so queueing is
       // withheld; when nothing can run now (every row waits for a restart) the queue is the only
@@ -229,7 +230,7 @@
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger',
             disabled: deleteDisabled,
             onClick: api.confirmDelete,
-          }, t(state.clear !== null ? 'dialog.footer.clear' : 'dialog.footer.delete')),
+          }, t(state.clear !== null ? 'dialog.footer.clear' : (forceDelete ? 'dialog.footer.forceDelete' : 'dialog.footer.delete'))),
         ]
       } else if (phase === 'deleting') {
         footer = [
@@ -429,6 +430,7 @@
             onInvert: api.invertDialogTargetSelection,
             onIncludeDescendants: api.setIncludeDescendants,
             onMode: api.setDialogMode,
+            onForce: api.setDialogForce,
             onIncludeSessions: api.setIncludeSessions,
             onTyped: api.setTypedText,
           }),

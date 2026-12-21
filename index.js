@@ -165,6 +165,14 @@ function registerDeferredStartupGate(ctx, startupPromise, disposers) {
 }
 
 export function apply(ctx, config) {
+  /** @type {Function[]} */
+  const disposers = []
+  // Capture the AgentHandle DSH receives when a Session is created or resumed. Force deletion uses
+  // the handle to close the in-process Agent before deleting its log, so the Session leaves the
+  // session list through DSH's normal disposal path instead of lingering as a live ghost row.
+  const liveAgentHandles = new Map()
+  const captureDisposer = installAgentHandleCapture(ctx, liveAgentHandles)
+  if (typeof captureDisposer === 'function') disposers.push(captureDisposer)
   // User overrides live in a plugin-owned file under the profile home (SPEC §3 precedence), so the
   // Settings page can apply changes without rewriting the user's cordis.patch.yml or restarting.
   // Platform home first (backlog 2.6): the Host exposes `dshHomePath()` and `profileContext.home`.
@@ -212,10 +220,11 @@ export function apply(ctx, config) {
         /* the removal notice is advisory: the sidebar row can still be refreshed manually */
       }
     },
+    // Reviewed force deletion closes a locally live idle Session through its captured AgentHandle
+    // before touching files. Without this closer the engine keeps the ordinary SESSION_LIVE blocker.
+    liveSessionCloser: createLiveSessionCloser(ctx, liveAgentHandles),
   })
 
-  /** @type {Function[]} */
-  const disposers = []
   for (const [routePath, invoke] of ROUTE_DEFINITIONS) {
     disposers.push(
       effectOf(ctx, () =>
@@ -333,6 +342,291 @@ function lazyServiceFacade(ctx, serviceName) {
       if (typeof ctx.get !== 'function') return undefined
       const service = ctx.get(serviceName)
       return typeof service?.get === 'function' ? service.get(argument) : undefined
+    },
+  }
+}
+
+/** Symbol carrying the shared handle-capture wrapper state on one `agents` service. */
+const AGENT_HANDLE_CAPTURE = Symbol.for('dsh-cleanup.agent-handle-capture')
+
+/**
+ * Read an optional service without letting an absent or throwing resolver break the plugin.
+ * @param {object} ctx - plugin context.
+ * @param {string} name - service name.
+ * @returns {unknown}
+ */
+function readOptionalService(ctx, name) {
+  if (ctx === null || ctx === undefined || typeof ctx.get !== 'function') return undefined
+  try {
+    const service = ctx.get(name)
+    return service === null ? undefined : service
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Read the shared session id from an Agent-shaped value.
+ * @param {unknown} agent - Agent or AgentHandle.agent.
+ * @returns {string | null}
+ */
+function agentIdOf(agent) {
+  if (agent === null || typeof agent !== 'object') return null
+  const direct = agent.id
+  if (typeof direct === 'string' && direct !== '') return direct
+  const nested = agent.session?.id
+  return typeof nested === 'string' && nested !== '' ? nested : null
+}
+
+/**
+ * Record one resolved AgentHandle in every active consumer map.
+ * @param {object} state - wrapper state on the service.
+ * @param {unknown} handle - resolved AgentHandle.
+ * @returns {void}
+ */
+function captureAgentHandle(state, handle) {
+  if (handle === null || typeof handle !== 'object' || typeof handle.dispose !== 'function') return
+  const agent = handle.agent
+  const id = agentIdOf(agent)
+  if (id === null) return
+  for (const consumer of state.consumers.keys()) {
+    try {
+      consumer.set(id, handle)
+    } catch {
+      /* a non-map consumer cannot retain it */
+    }
+  }
+}
+
+/**
+ * Restore one wrapped agents method when the last consumer releases the service.
+ * @param {object} service - AgentRegistry service instance.
+ * @param {{ method: string, descriptor: PropertyDescriptor | undefined, wrapper: Function }} entry - recorded method.
+ * @returns {void}
+ */
+function restoreCapturedMethod(service, entry) {
+  try {
+    if (service[entry.method] !== entry.wrapper) return
+    if (entry.descriptor === undefined) delete service[entry.method]
+    else Object.defineProperty(service, entry.method, entry.descriptor)
+  } catch {
+    /* the service instance is going away; its methods cannot be restored */
+  }
+}
+
+/**
+ * Release one handle-capture consumer; the last consumer restores the original service methods.
+ * @param {object} service - AgentRegistry service instance.
+ * @param {object} state - wrapper state on the service.
+ * @param {Map<string, object>} handles - consumer map.
+ * @returns {void}
+ */
+function releaseCaptureConsumer(service, state, handles) {
+  const count = state.consumers.get(handles) ?? 0
+  if (count <= 1) state.consumers.delete(handles)
+  else state.consumers.set(handles, count - 1)
+  if (state.consumers.size > 0 || state.restored === true) return
+  state.restored = true
+  for (const entry of state.methods) restoreCapturedMethod(service, entry)
+  try {
+    if (service[AGENT_HANDLE_CAPTURE] === state) delete service[AGENT_HANDLE_CAPTURE]
+  } catch {
+    /* the property was already lost with the service instance */
+  }
+}
+
+/**
+ * Wrap the Agent-creating methods of one `agents` service so every resolved AgentHandle is retained
+ * for this plugin instance. Multiple cleanup instances (for example a hot-reload overlap) share one
+ * wrapper and reference-count their consumer maps.
+ * @param {object} service - AgentRegistry service instance.
+ * @param {Map<string, object>} handles - consumer map filled with session id → AgentHandle.
+ * @returns {(() => void) | null} release function, or null when nothing could be wrapped.
+ */
+function captureAgentHandles(service, handles) {
+  if (service === null || typeof service !== 'object') return null
+  let state = service[AGENT_HANDLE_CAPTURE]
+  if (state !== undefined && state !== null) {
+    state.consumers.set(handles, (state.consumers.get(handles) ?? 0) + 1)
+    return () => releaseCaptureConsumer(service, state, handles)
+  }
+  state = { consumers: new Map([[handles, 1]]), methods: [], restored: false }
+  for (const method of ['create', 'resume', 'createFromData']) {
+    const original = service[method]
+    if (typeof original !== 'function') continue
+    const descriptor = Object.getOwnPropertyDescriptor(service, method)
+    const wrapper = function (...args) {
+      const result = original.apply(this, args)
+      if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
+        return result.then((handle) => {
+          captureAgentHandle(state, handle)
+          return handle
+        })
+      }
+      captureAgentHandle(state, result)
+      return result
+    }
+    try {
+      Object.defineProperty(service, method, {
+        value: wrapper,
+        configurable: true,
+        writable: true,
+        enumerable: descriptor === undefined ? false : descriptor.enumerable === true,
+      })
+    } catch {
+      continue
+    }
+    state.methods.push({ method, descriptor, wrapper })
+  }
+  if (state.methods.length === 0) return null
+  try {
+    Object.defineProperty(service, AGENT_HANDLE_CAPTURE, {
+      value: state,
+      configurable: true,
+      writable: true,
+      enumerable: false,
+    })
+  } catch {
+    for (const entry of state.methods) restoreCapturedMethod(service, entry)
+    return null
+  }
+  return () => releaseCaptureConsumer(service, state, handles)
+}
+
+/**
+ * Install live-session handle capture and cleanup. Capture wraps the optional `agents` service as
+ * soon as it exists and re-wraps a replacement through `ctx.inject`; unloading restores the original
+ * methods without disposing any captured handle. The returned disposer also removes the
+ * `agent/disposed` listener and releases every service this instance wrapped.
+ * @param {object} ctx - plugin context.
+ * @param {Map<string, object>} handles - consumer map shared with the live-session closer.
+ * @returns {() => void} cleanup.
+ */
+function installAgentHandleCapture(ctx, handles) {
+  /** @type {Map<object, () => void>} */
+  const releases = new Map()
+  /** @param {unknown} service - optional agents service. */
+  function ensure(service) {
+    if (service === null || typeof service !== 'object' || releases.has(service)) return
+    const release = captureAgentHandles(service, handles)
+    if (release !== null) releases.set(service, release)
+  }
+  /** @param {unknown} service - optional agents service. */
+  function releaseService(service) {
+    const release = releases.get(service)
+    if (release === undefined) return
+    releases.delete(service)
+    try {
+      release()
+    } catch {
+      /* best effort */
+    }
+  }
+  ensure(readOptionalService(ctx, 'agents'))
+  let offDisposed = null
+  if (typeof ctx?.on === 'function') {
+    try {
+      const off = ctx.on('agent/disposed', (payload) => {
+        const agent = payload?.agent
+        if (agent === null || typeof agent !== 'object') return
+        const id = agentIdOf(agent)
+        if (id === null) return
+        const handle = handles.get(id)
+        if (handle !== undefined && handle.agent === agent) handles.delete(id)
+      })
+      if (typeof off === 'function') offDisposed = off
+    } catch {
+      /* cleanup on close still matches the exact Agent object */
+    }
+  }
+  if (typeof ctx?.inject === 'function') {
+    try {
+      ctx.inject(['agents'], (agentCtx) => {
+        const service = readOptionalService(agentCtx, 'agents') ?? readOptionalService(ctx, 'agents')
+        ensure(service)
+        return () => { releaseService(service) }
+      })
+    } catch {
+      /* an optional service that cannot be injected leaves force blocked for local live sessions */
+    }
+  }
+  let disposed = false
+  return () => {
+    if (disposed) return
+    disposed = true
+    try { offDisposed?.() } catch { /* the event fiber is already gone */ }
+    for (const service of [...releases.keys()]) releaseService(service)
+  }
+}
+
+/**
+ * Build the live-session closer the engine consults for reviewed force deletions. It proves the
+ * captured AgentHandle still belongs to the live Agent before disposing it; a live SessionStore entry
+ * with no Agent, or a Host that never captured the handle, fails the item instead of deleting under a
+ * live Agent. Disposing the handle takes the normal agent/session disposal path, so the sidebar drops
+ * the row immediately.
+ * @param {object} ctx - plugin context.
+ * @param {Map<string, object>} handles - captured session id → AgentHandle map.
+ * @returns {{ canClose: (id: string) => boolean, close: (id: string) => Promise<object> }}
+ */
+function createLiveSessionCloser(ctx, handles) {
+  return {
+    canClose(id) {
+      let agent
+      try {
+        const service = readOptionalService(ctx, 'agents')
+        if (typeof service?.get !== 'function') return false
+        agent = service.get(id)
+      } catch {
+        return false
+      }
+      if (agent === null || agent === undefined || agent.status === 'running') return false
+      const handle = handles.get(id)
+      return handle !== undefined && handle.agent === agent && typeof handle.dispose === 'function'
+    },
+    async close(id) {
+      let agent
+      try {
+        const service = readOptionalService(ctx, 'agents')
+        agent = typeof service?.get === 'function' ? service.get(id) : undefined
+      } catch (error) {
+        return { ok: false, code: 'IO_ERROR', message: `The live session could not be inspected before force deletion: ${errorMessage(error)}` }
+      }
+      if (agent === null || agent === undefined) {
+        let liveSession
+        try {
+          const service = readOptionalService(ctx, 'sessions')
+          liveSession = typeof service?.get === 'function' ? service.get(id) : undefined
+        } catch (error) {
+          return { ok: false, code: 'IO_ERROR', message: `Whether session "${id}" is live could not be verified before force deletion: ${errorMessage(error)}` }
+        }
+        if (liveSession !== undefined && liveSession !== null) {
+          return {
+            ok: false,
+            code: 'SESSION_LIVE',
+            message: `Session "${id}" is open in this Host without a closeable Agent; nothing was deleted. Restart DSH and retry.`,
+          }
+        }
+        return { ok: true, closed: false }
+      }
+      if (agent.status === 'running') {
+        return { ok: false, code: 'SESSION_RUNNING', message: `Session "${id}" is running; stop it before force deletion.` }
+      }
+      const handle = handles.get(id)
+      if (handle === undefined || handle.agent !== agent) {
+        return {
+          ok: false,
+          code: 'SESSION_LIVE',
+          message: `Session "${id}" is open but this cleanup instance could not attach to its live handle; nothing was deleted. Restart DSH and retry.`,
+        }
+      }
+      try {
+        await handle.dispose()
+      } catch (error) {
+        return { ok: false, code: 'IO_ERROR', message: `The live session could not be closed before deletion: ${errorMessage(error)}` }
+      }
+      if (handles.get(id) === handle) handles.delete(id)
+      return { ok: true, closed: true }
     },
   }
 }

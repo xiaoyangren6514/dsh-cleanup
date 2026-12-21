@@ -426,6 +426,7 @@
           selection: keptRows.map(targetKey),
           nodeSelection: keptNodes.map(function (node) { return node.id }),
           plan: null,
+          force: false,
           error: null,
           failureStage: null,
           refreshing: false,
@@ -508,6 +509,7 @@
           mode: state.mode,
           includeSessions: state.includeSessions === true,
           includeDescendants: state.includeDescendants === true,
+          ...(state.force === true ? { force: true } : {}),
         }
         request(ROUTE.plan, body, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
@@ -1055,6 +1057,21 @@
         startPlan()
       }
 
+      /**
+       * Explicit force-delete toggle for sessions that are open in this app run but idle. The Host
+       * re-plans with `force: true`; a running session remains a blocker (SPEC §9). Any change to the
+       * reviewed session set clears the flag so a later selection is never force-deleted implicitly.
+       * @param {boolean} value - whether the user accepted the force-delete risk.
+       */
+      function setDialogForce(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review' || state.refreshing === true) return
+        if (state.clear !== null) return
+        if (state.force === (value === true)) return
+        dialogStore.setState({ force: value === true })
+        startPlan()
+      }
+
       function setIncludeSessions(value) {
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'review' || state.refreshing === true) return
@@ -1129,6 +1146,7 @@
         if (checked === true) selected[key] = true
         else delete selected[key]
         const patch = selectionPatch(state, Object.keys(selected))
+        patch.force = false
         // Row/tree coherence (SPEC §9): an un-checked Session row must not leave its known
         // subagent nodes checked, or an explicit re-plan could still name them.
         if (checked !== true && key.indexOf('session:') === 0) {
@@ -1193,6 +1211,7 @@
         }
         const patch = selectionPatch(state, state.selection)
         patch.nodeSelection = nextSelection
+        patch.force = false
         patch.includeDescendants = false
         // The auto-off explanation only applies when THIS toggle turned the switch off; a node
         // edit while it was already off (or inside a workspace clear) must not raise it (§9).
@@ -1225,6 +1244,7 @@
           if (selected[key] !== true) next.push(key)
         }
         const patch = selectionPatch(state, next)
+        patch.force = false
         const nodeIds = knownNodeIds(state)
         if (nodeIds.length > 0) {
           const checkedNodes = checkedNodeSet(state)
@@ -1256,6 +1276,7 @@
           includeDescendants: value === true,
           nodeSelection: [],
           descendantsAutoOff: false,
+          force: false,
         })
         startPlan()
       }
@@ -1273,6 +1294,7 @@
         }
         if (allRows && (nodeIds.length === 0 || everyNode)) return
         const patch = selectionPatch(state, state.targets.map(targetKey))
+        patch.force = false
         if (nodeIds.length > 0 && state.includeDescendants !== true) {
           patch.nodeSelection = nodeIds
           const checkedSet = Object.create(null)
@@ -1965,6 +1987,7 @@
         deferPlan: deferPlan,
         confirmDelete: confirmDelete,
         setDialogMode: setDialogMode,
+        setDialogForce: setDialogForce,
         setDialogSelection: setDialogSelection,
         setDialogNodeSelection: setDialogNodeSelection,
         toggleDialogGroup: toggleDialogGroup,

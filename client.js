@@ -599,8 +599,17 @@ window.__ModuleLoader__.load({
       'dialog.confirm.placeholder': '文件夹名称',
       'dialog.confirm.mismatch': '输入的文件夹名称不匹配',
       'dialog.typedReset': '复核目标已变化，之前输入的文件夹名称已清空，请重新输入。',
+      'dialog.force.toggle': '强制删除正在使用的会话',
+      'dialog.force.hint': '仅对已打开但未运行的会话生效；开启后会先关闭本次进程中的会话，再删除日志。运行中的会话仍需先停止；如果开启后仍被阻止，请重启一次 DSH。',
+      'dialog.force.active': '已开启强制删除。删除前会关闭本次进程中的这些会话，然后移除日志；它们会立即从当前窗口的会话列表消失。如果另一个 DSH 进程也打开了同一会话，该进程可能需要关闭或重启后才会消失。',
+      'dialog.force.warning': '以下会话正在使用，将被关闭并删除：',
+      'dialog.force.affected_one': '涉及 {count} 个会话',
+      'dialog.force.affected_other': '涉及 {count} 个会话',
+      'dialog.force.runningBlocked': '仍有会话正在运行，不能强制删除；请先停止它。',
+      'dialog.force.doneNote': '强制删除已关闭本次进程中的会话并移除日志；如果另一个 DSH 进程也打开了其中某个会话，那里可能仍会显示到该进程重启。',
       'dialog.footer.delete': '删除',
       'dialog.footer.clear': '清空会话',
+      'dialog.footer.forceDelete': '强制删除',
       'dialog.items.workspace': '工作区目录',
       'dialog.items.session': '会话',
       'dialog.items.subagent': '子代理会话',
@@ -721,6 +730,7 @@ window.__ModuleLoader__.load({
       'warn.WORKSPACE_HAS_GIT': '目录包含 .git，未提交的改动会一起丢失。',
       'warn.SCAN_TRUNCATED': '已达到扫描上限，显示的大小只是下限。',
       'warn.LARGE_TARGET': '目标超过 1 GB，删除可能需要一些时间。',
+      'warn.FORCED_LIVE_SESSION': '该会话正在本次启动中使用；强制删除会先关闭它，再移除日志。',
       'warn.SESSIONS_FROM_DIR': '有会话的日志位于别处但工作目录在此目录内；删除目录后这些会话将不再分组。',
       'warn.SESSION_HAS_DESCENDANTS': '该会话包含子代理会话，会被一并删除。',
       'warn.SESSION_NOT_DELETABLE': '有会话的存储结构无法识别，已跳过而不是让整份计划失败。',
@@ -1238,8 +1248,17 @@ window.__ModuleLoader__.load({
       'dialog.confirm.placeholder': 'Folder name',
       'dialog.confirm.mismatch': 'The folder name does not match',
       'dialog.typedReset': 'The review changed, so the typed folder name was cleared; type it again.',
+      'dialog.force.toggle': 'Force-delete in-use sessions',
+      'dialog.force.hint': 'Only applies to sessions that are open but not running; turning it on closes those sessions in this process before removing their logs. Stop a running session first; if a blocker remains after turning it on, restart DSH once.',
+      'dialog.force.active': 'Force deletion is on. These sessions in this process are closed first and their logs are removed, so they leave this window\'s session list immediately. If another DSH process has the same session open, it may keep it until that process closes or restarts.',
+      'dialog.force.warning': 'These sessions are in use and will be closed and deleted:',
+      'dialog.force.affected_one': '{count} session affected',
+      'dialog.force.affected_other': '{count} sessions affected',
+      'dialog.force.runningBlocked': 'A running session still blocks deletion; stop it first.',
+      'dialog.force.doneNote': 'Force deletion closed the sessions open in this process and removed their logs; if another DSH process had one open, it may still show it until that process restarts.',
       'dialog.footer.delete': 'Delete',
       'dialog.footer.clear': 'Clear sessions',
+      'dialog.footer.forceDelete': 'Force delete',
       'dialog.items.workspace': 'Workspace folder',
       'dialog.items.session': 'Session',
       'dialog.items.subagent': 'Subagent session',
@@ -1360,6 +1379,7 @@ window.__ModuleLoader__.load({
       'warn.WORKSPACE_HAS_GIT': 'The folder contains .git, so uncommitted work will be lost.',
       'warn.SCAN_TRUNCATED': 'The scan budget was reached; the shown size is a lower bound.',
       'warn.LARGE_TARGET': 'The target is over 1 GB, so deletion may take a while.',
+      'warn.FORCED_LIVE_SESSION': 'This session is in use in this app run; force deletion closes it and removes its log.',
       'warn.SESSIONS_FROM_DIR': 'Some session logs live elsewhere but use this folder as their working directory; they will lose their grouping.',
       'warn.SESSION_HAS_DESCENDANTS': 'This session has subagent sessions, which will be deleted too.',
       'warn.SESSION_NOT_DELETABLE': 'A session with an unrecognizable stored layout was skipped instead of failing the whole plan.',
@@ -4158,6 +4178,40 @@ window.__ModuleLoader__.load({
       const selection = Object.create(null)
       for (let i = 0; i < state.selection.length; i += 1) selection[state.selection[i]] = true
       const grouped = groupPlanItems(items, state.targets)
+      // Labels shared by the blocker list and the force-delete warning list: plan items carry the
+      // session title, reviewed targets the workspace title, and a cold session falls back to the
+      // live catalog label the rest of the dialog uses.
+      const itemLabels = new Map()
+      for (const item of items) {
+        if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
+      }
+      for (const target of state.targets) {
+        if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
+      }
+      const targetLabel = function (id) {
+        const known = itemLabels.get(id)
+        if (typeof known === 'string' && known !== '') return known
+        return resolveSessionLabel(t, catalog, { id: id })
+      }
+      // FORCED_LIVE_SESSION warnings describe the sessions a force plan is about to delete without
+      // closing their live Agents. They are rendered in the force section with target labels instead
+      // of as anonymous warning rows (SPEC §9).
+      const otherWarnings = warnings.filter(function (entry) { return !entry || entry.code !== 'FORCED_LIVE_SESSION' })
+      const forcedWarnings = warnings.filter(function (entry) { return entry && entry.code === 'FORCED_LIVE_SESSION' })
+      const forceSessionOnly = plan !== null && state.clear === null && planned.length > 0
+        && planned.every(function (target) { return target.kind === 'session' })
+      const forcedIds = []
+      const forcedSeen = Object.create(null)
+      for (let i = 0; i < forcedWarnings.length; i += 1) {
+        const id = forcedWarnings[i].sessionId
+        if (typeof id === 'string' && id !== '' && forcedSeen[id] !== true) {
+          forcedSeen[id] = true
+          forcedIds.push(id)
+        }
+      }
+      const hasLiveBlocker = blockers.some(function (entry) { return entry && entry.code === 'SESSION_LIVE' })
+      const hasRunningBlocker = blockers.some(function (entry) { return entry && entry.code === 'SESSION_RUNNING' })
+      const showForce = forceSessionOnly && (state.force === true || hasLiveBlocker || forcedIds.length > 0)
       // 0.6.0 family tree: every Session item that is not a reviewed row is a known node,
       // ordered depth-first per reviewed target. The switch and the tree are two views of one
       // set: switch on ⇒ every node selected; switch off ⇒ only the explicitly checked nodes
@@ -4322,10 +4376,10 @@ window.__ModuleLoader__.load({
           : null,
       ))
 
-      if (warnings.length > 0) {
+      if (otherWarnings.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-section', key: 'warnings' },
           h('div', { className: 'dsh-cleanup-section-title' }, t('dialog.section.warnings')),
-          h('ul', { className: 'dsh-cleanup-notices' }, warnings.map(function (warning, index) {
+          h('ul', { className: 'dsh-cleanup-notices' }, otherWarnings.map(function (warning, index) {
             return h('li', { key: 'warning-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-warn' },
               h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
               h('span', null, warningText(t, warning)),
@@ -4334,14 +4388,39 @@ window.__ModuleLoader__.load({
         ))
       }
 
+      if (showForce) {
+        const affected = forcedIds.length > 0
+          ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+            h('summary', null, plural(t, 'dialog.force.affected', forcedIds.length)),
+            h('ul', null, forcedIds.map(function (id) { return h('li', { key: id }, targetLabel(id)) })))
+          : null
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'force' },
+          h('label', { className: 'dsh-cleanup-checkrow' },
+            h('input', {
+              type: 'checkbox',
+              className: 'dsh-cleanup-check',
+              checked: state.force === true,
+              disabled: semanticsLocked,
+              onChange: function (event) { context.onForce(event.target.checked) },
+            }),
+            h('span', null, t('dialog.force.toggle')),
+          ),
+          h('div', { className: 'dsh-cleanup-muted' }, t(state.force === true ? 'dialog.force.active' : 'dialog.force.hint')),
+          state.force === true && hasRunningBlocker
+            ? h('div', { className: 'dsh-cleanup-muted', key: 'force-running' }, t('dialog.force.runningBlocked'))
+            : null,
+          forcedIds.length > 0
+            ? h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'force-warning', role: 'alert' },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+              h('div', { className: 'dsh-cleanup-banner-text' },
+                h('div', null, t('dialog.force.warning')),
+                affected,
+              ))
+            : null,
+        ))
+      }
+
       if (blockers.length > 0) {
-        const itemLabels = new Map()
-        for (const item of items) {
-          if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
-        }
-        for (const target of state.targets) {
-          if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
-        }
         const reasons = new Map()
         for (const blocker of blockers) {
           const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
@@ -4709,6 +4788,14 @@ window.__ModuleLoader__.load({
       } else {
         children.push(h('div', { className: 'dsh-cleanup-done-title', key: 'title' }, t('dialog.done.title')))
         children.push(h('div', { key: 'summary' }, plural(t, 'dialog.done.summary', succeeded, { size: formatBytes(bytes) })))
+      }
+      // A force deletion removes the log under a still-live Agent. The row can remain in the sidebar
+      // until the next start even though the deletion succeeded, so say that here (SPEC §9).
+      if (succeeded > 0 && state.plan && state.plan.force === true) {
+        children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'force-note' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+          h('span', null, t('dialog.force.doneNote')),
+        ))
       }
       if (trashedPaths.length === 1) {
         children.push(h('div', { className: 'dsh-cleanup-muted dsh-cleanup-mono', key: 'trashed', title: trashedPaths[0] },
@@ -5175,6 +5262,7 @@ window.__ModuleLoader__.load({
       const confirmation = plan && isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
       const typedMatches = confirmation === null || state.typed.trim() === String(confirmation.expected)
       const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false
+      const forceDelete = plan !== null && plan.force === true
       const deferrability = planDeferrability(plan)
       // A workspace clear normally plans one batch that is immediately deletable, so queueing is
       // withheld; when nothing can run now (every row waits for a restart) the queue is the only
@@ -5242,7 +5330,7 @@ window.__ModuleLoader__.load({
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger',
             disabled: deleteDisabled,
             onClick: api.confirmDelete,
-          }, t(state.clear !== null ? 'dialog.footer.clear' : 'dialog.footer.delete')),
+          }, t(state.clear !== null ? 'dialog.footer.clear' : (forceDelete ? 'dialog.footer.forceDelete' : 'dialog.footer.delete'))),
         ]
       } else if (phase === 'deleting') {
         footer = [
@@ -5442,6 +5530,7 @@ window.__ModuleLoader__.load({
             onInvert: api.invertDialogTargetSelection,
             onIncludeDescendants: api.setIncludeDescendants,
             onMode: api.setDialogMode,
+            onForce: api.setDialogForce,
             onIncludeSessions: api.setIncludeSessions,
             onTyped: api.setTypedText,
           }),
@@ -9406,6 +9495,7 @@ window.__ModuleLoader__.load({
           selection: keptRows.map(targetKey),
           nodeSelection: keptNodes.map(function (node) { return node.id }),
           plan: null,
+          force: false,
           error: null,
           failureStage: null,
           refreshing: false,
@@ -9488,6 +9578,7 @@ window.__ModuleLoader__.load({
           mode: state.mode,
           includeSessions: state.includeSessions === true,
           includeDescendants: state.includeDescendants === true,
+          ...(state.force === true ? { force: true } : {}),
         }
         request(ROUTE.plan, body, handle.controller.signal, PLAN_TIMEOUT_MS).then(function (envelope) {
           if (!settleDialogFetch(handle)) return
@@ -10035,6 +10126,21 @@ window.__ModuleLoader__.load({
         startPlan()
       }
 
+      /**
+       * Explicit force-delete toggle for sessions that are open in this app run but idle. The Host
+       * re-plans with `force: true`; a running session remains a blocker (SPEC §9). Any change to the
+       * reviewed session set clears the flag so a later selection is never force-deleted implicitly.
+       * @param {boolean} value - whether the user accepted the force-delete risk.
+       */
+      function setDialogForce(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review' || state.refreshing === true) return
+        if (state.clear !== null) return
+        if (state.force === (value === true)) return
+        dialogStore.setState({ force: value === true })
+        startPlan()
+      }
+
       function setIncludeSessions(value) {
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'review' || state.refreshing === true) return
@@ -10109,6 +10215,7 @@ window.__ModuleLoader__.load({
         if (checked === true) selected[key] = true
         else delete selected[key]
         const patch = selectionPatch(state, Object.keys(selected))
+        patch.force = false
         // Row/tree coherence (SPEC §9): an un-checked Session row must not leave its known
         // subagent nodes checked, or an explicit re-plan could still name them.
         if (checked !== true && key.indexOf('session:') === 0) {
@@ -10173,6 +10280,7 @@ window.__ModuleLoader__.load({
         }
         const patch = selectionPatch(state, state.selection)
         patch.nodeSelection = nextSelection
+        patch.force = false
         patch.includeDescendants = false
         // The auto-off explanation only applies when THIS toggle turned the switch off; a node
         // edit while it was already off (or inside a workspace clear) must not raise it (§9).
@@ -10205,6 +10313,7 @@ window.__ModuleLoader__.load({
           if (selected[key] !== true) next.push(key)
         }
         const patch = selectionPatch(state, next)
+        patch.force = false
         const nodeIds = knownNodeIds(state)
         if (nodeIds.length > 0) {
           const checkedNodes = checkedNodeSet(state)
@@ -10236,6 +10345,7 @@ window.__ModuleLoader__.load({
           includeDescendants: value === true,
           nodeSelection: [],
           descendantsAutoOff: false,
+          force: false,
         })
         startPlan()
       }
@@ -10253,6 +10363,7 @@ window.__ModuleLoader__.load({
         }
         if (allRows && (nodeIds.length === 0 || everyNode)) return
         const patch = selectionPatch(state, state.targets.map(targetKey))
+        patch.force = false
         if (nodeIds.length > 0 && state.includeDescendants !== true) {
           patch.nodeSelection = nodeIds
           const checkedSet = Object.create(null)
@@ -10945,6 +11056,7 @@ window.__ModuleLoader__.load({
         deferPlan: deferPlan,
         confirmDelete: confirmDelete,
         setDialogMode: setDialogMode,
+        setDialogForce: setDialogForce,
         setDialogSelection: setDialogSelection,
         setDialogNodeSelection: setDialogNodeSelection,
         toggleDialogGroup: toggleDialogGroup,
@@ -13161,6 +13273,7 @@ window.__ModuleLoader__.load({
         deferPlan: dialog.deferPlan,
         confirmDelete: dialog.confirmDelete,
         setDialogMode: dialog.setDialogMode,
+        setDialogForce: dialog.setDialogForce,
         setIncludeSessions: dialog.setIncludeSessions,
         setDialogSelection: dialog.setDialogSelection,
         setDialogNodeSelection: dialog.setDialogNodeSelection,
@@ -13235,6 +13348,9 @@ window.__ModuleLoader__.load({
         mode: 'trash',
         includeSessions: true,
         includeDescendants: true,
+        // Explicit force-delete review flag for idle sessions that are open in this app run. It is
+        // reset for every new review and whenever the reviewed session set changes (SPEC §9).
+        force: false,
         plan: null,
         refreshing: false,
         typed: '',

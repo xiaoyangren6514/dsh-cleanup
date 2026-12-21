@@ -445,6 +445,72 @@ test('dom: review groups the same blocker and names the affected sessions', { sk
   }
 })
 
+test('dom: force-delete toggle re-plans idle live sessions and enables deletion', { skip }, async () => {
+  const env = await boot()
+  try {
+    const base = {
+      createdAt: 1,
+      expiresAt: 4102444800000,
+      mode: 'trash',
+      allowPermanentDeletion: true,
+      targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+      items: [{ kind: 'session', id: 'session-a', workspaceId: null, title: 'A', path: '/tmp/x', bytes: 10, files: 1, parentSessionId: null, isDescendant: false }],
+      totals: { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 10 },
+      confirmation: null,
+    }
+    env.setPlanResponse((body) => ({
+      ok: true,
+      plan: body.force === true
+        ? {
+          ...base,
+          planId: 'plan-force',
+          force: true,
+          blockers: [],
+          warnings: [{ code: 'FORCED_LIVE_SESSION', sessionId: 'session-a', message: 'forced' }],
+        }
+        : {
+          ...base,
+          planId: 'plan-blocked',
+          blockers: [{ code: 'SESSION_LIVE', message: 'live', sessionId: 'session-a' }],
+          warnings: [],
+        },
+    }))
+    await env.render('shell.overlay')
+    const menu = env.menus.find((item) => item.id === 'delete-session')
+    const [action] = menu.resolve({ sessionId: 'session-a', displayTitle: 'A' })
+    await env.act(async () => action.run())
+    await env.flush(10)
+    const dialog = env.container.querySelector('[role="dialog"], [role="alertdialog"]')
+    assert.ok(dialog)
+    const deleteButton = () => [...dialog.querySelectorAll('button')].find((button) => /^(Delete|Force delete)$/.test(button.textContent))
+    const forceInput = () => {
+      const label = [...dialog.querySelectorAll('label')].find((entry) => /Force-delete in-use sessions/.test(entry.textContent))
+      return label ? label.querySelector('input[type="checkbox"]') : null
+    }
+    assert.equal(deleteButton().disabled, true, 'the blocked plan cannot be deleted yet')
+    assert.ok(forceInput(), 'an idle live blocker offers the force toggle')
+    assert.equal(forceInput().checked, false, 'force deletion is opt-in')
+
+    await env.act(async () => forceInput().click())
+    await env.flush(10)
+    assert.ok(env.calls.some((call) => call.path.endsWith('cleanup.plan') && call.body.force === true), 'the re-plan carries force:true')
+    assert.equal(forceInput().checked, true)
+    assert.equal(deleteButton().textContent, 'Force delete')
+    assert.equal(deleteButton().disabled, false, 'the force plan is executable')
+    assert.match(dialog.textContent, /These sessions are in use and will be closed and deleted/)
+    assert.match(dialog.textContent, /A/, 'the force warning names the affected session')
+
+    await env.act(async () => forceInput().click())
+    await env.flush(10)
+    assert.equal(deleteButton().textContent, 'Delete')
+    assert.equal(deleteButton().disabled, true, 'turning force off restores the blocker')
+    const planCalls = env.calls.filter((call) => call.path.endsWith('cleanup.plan'))
+    assert.notEqual(planCalls.at(-1).body.force, true, 'the non-force re-plan omits force')
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('dom: trash pagination preserves total count and emptying requires a visible scope', { skip }, async () => {
   const entries = [
     { id: 'entry-0', title: 'First page log', restorable: true, bytes: 20 },

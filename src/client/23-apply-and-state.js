@@ -194,6 +194,7 @@
         deferPlan: dialog.deferPlan,
         confirmDelete: dialog.confirmDelete,
         setDialogMode: dialog.setDialogMode,
+        setDialogForce: dialog.setDialogForce,
         setIncludeSessions: dialog.setIncludeSessions,
         setDialogSelection: dialog.setDialogSelection,
         setDialogNodeSelection: dialog.setDialogNodeSelection,
@@ -268,6 +269,9 @@
         mode: 'trash',
         includeSessions: true,
         includeDescendants: true,
+        // Explicit force-delete review flag for idle sessions that are open in this app run. It is
+        // reset for every new review and whenever the reviewed session set changes (SPEC §9).
+        force: false,
         plan: null,
         refreshing: false,
         typed: '',

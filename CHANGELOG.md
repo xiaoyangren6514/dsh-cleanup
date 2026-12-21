@@ -9,6 +9,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Force-delete idle Sessions that are open in the current app run and remove them from the
+  session list immediately.** The Session review now offers a default-off **强制删除 / Force
+  delete** switch when every target is a Session and the plan has an idle `SESSION_LIVE` blocker.
+  Turning it on re-plans with `force: true`. To close the in-process Session safely, the Host wraps
+  the optional `agents` service's `create`/`resume`/`createFromData` methods at run time and retains
+  each returned AgentHandle (a version-coupled integration; unloading restores the methods and
+  removes its `agent/disposed` listener without disposing handles). A definite idle local
+  `SESSION_LIVE` becomes the new `FORCED_LIVE_SESSION` warning instead of a blocker only while that
+  handle is available; admission and the per-mutation re-check use the same condition, the engine
+  disposes the handle before the first file mutation, and a second re-check proves the Session is no
+  longer live. DSH's normal agent/session disposal path then drops the sidebar row immediately.
+  A Session opened before the plugin attached (for example after a Host or plugin hot reload) keeps
+  the ordinary `SESSION_LIVE` blocker until DSH restarts once. A running Session
+  (`SESSION_RUNNING`), an unverifiable liveness probe, a shared-storage Session, and every
+  workspace target or workspace-clear batch remain blocked; `/api/cleanup.defer` rejects `force`.
+  A cross-process writer is warned as `FORCED_LIVE_SESSION`, but that other Host keeps its own row
+  until it closes or restarts. Any change to the checked rows, family-tree nodes or descendant
+  switch clears the switch so a later selection cannot be force-deleted implicitly. Forced
+  immediate deletions record `forced: true` in the audit log.
 - **One-click expand/collapse for every workspace group in the sidebar.** The DSH sidebar's
   Workspaces header now receives one icon toggle, **展开全部项目** / **收起全部项目**, with a
   DSH-style hover/focus tooltip. It shows only its current state: **收起全部项目** while any
@@ -21,11 +40,54 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them on unload or hot reload. No route, setting or stored state is added; DSH 0.3.0 exposes no
   header-action slot, so this is a version-coupled DOM-edge integration (a missing header/store
   hides the toggle; a changed header cluster, group-row marker or store interface needs an update).
+- **Workspace rows link to their Sessions.** Each workspace row now computes its Session count from
+  the loaded Session catalog, including inherited subagent membership, and the count opens the
+  Sessions tab filtered to that workspace with search, filters, and paging reset. Workspace search
+  and sort moved into the page store, so they survive switching tabs, and a search offers a
+  clear-search control.
+- **Clearer Sessions controls.** The Sessions count line now offers clear-search and
+  clear-all-filters actions, pinned Sessions carry a `置顶` / `Pinned` badge, and **Select by rules**
+  seeds its workspace and archive filters from the current Sessions view while stating that the
+  list search and Ungrouped filter do not apply to the preview.
+- **Store listing icon assets.** Adds 180px raster `assets/icon.png` and `assets/icon-180.png` for
+  storefront listings.
+
+### Changed
+
+- **Unified list layout and measurement scope.** Workspaces, Sessions, and Trash rows now share one
+  layout, with size bars relative to the largest known value in the current list. The header measure
+  button targets the unmeasured rows among the current filter matches (including Session rows
+  behind Show more), becomes a remeasure action once every match is known, and per-row measure
+  controls are available on workspace and Session rows. A failed scan or walk keeps completed
+  measurements and retries only the unfinished part.
+- **Trash confirmations and errors are isolated from list state.** Searching, sorting, or paging
+  Trash disarms pending purge confirmations and clears stale action notices/errors; a failed Trash
+  reload disarms them as well. Action errors and list-load errors now render as separate banners
+  with the right Retry/Refresh behavior, a transport-failed purge reconciles by refreshing instead
+  of replaying, and retrying failed purge items requires a second explicit confirmation. Empty-trash
+  and suggested-purge actions are unavailable while a Trash query or load error is active, and the
+  retention warning says when it covers the whole trash under a search.
+
+### Fixed
+
+- **Workspace Session counts no longer treat a truncated catalog as complete.** Counts follow the
+  same Session catalog and inherited membership as the Sessions tab; when the catalog is capped, a
+  row shows a `≥ n` lower bound or `会话数未完整统计` / `Session count incomplete`, and the page summary
+  and Trash badge show `≥` for truncated totals.
+- **The 64-target selection notice appears only when the current selection actually reaches the
+  cap**, instead of lingering after rows are unchecked.
 
 ### Documentation
 
+- **SPEC §1, §3, §4.3, §4.7, §5.2, §5.4–§5.6, §5.9 and §9, README (both languages), DETAIL (both
+  languages) and the FAQ** describe the force-delete switch, the AgentHandle capture and closure,
+  the `force` plan flag, the
+  `FORCED_LIVE_SESSION` warning, the audit marker and the restart caveat.
 - **SPEC §7, README (both languages), DETAIL (both languages) and the FAQ** describe the sidebar
   header controls, their lifecycle and the grouping-mode limits.
+- **SPEC §10, README (both languages), DETAIL (both languages) and the FAQ** describe the
+  workspace→Sessions navigation, truncation-aware counts, unified row layout, measurement scope and
+  retry, Trash confirmation/error isolation, and the Sessions wizard's filter scope.
 
 ## [0.6.8] - 2026-12-14
 

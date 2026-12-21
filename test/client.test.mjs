@@ -537,6 +537,52 @@ test('dialog: changing the mode re-plans with the new mode and keeps the targets
   api.disposeDialog()
 })
 
+test('dialog: the force toggle re-plans with force and a selection change clears it', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => {
+    const plan = planEchoingTargets(body)
+    if (body.force === true) {
+      return { ok: true, plan: { ...plan, force: true, blockers: [], warnings: [] } }
+    }
+    return {
+      ok: true,
+      plan: {
+        ...plan,
+        blockers: body.targets.map((target) => ({ code: 'SESSION_LIVE', message: 'live', sessionId: target.id, workspaceId: null })),
+        warnings: [],
+      },
+    }
+  })
+  const api = slotApi(world, 'shell.overlay')
+  api.openDialog([
+    { kind: 'session', id: 'session-a', title: 'A' },
+    { kind: 'session', id: 'session-b', title: 'B' },
+  ])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  assert.equal(api.dialogStore.getSnapshot().force, false, 'force deletion starts off')
+
+  api.setDialogForce(true)
+  await waitFor(() => {
+    const calls = world.calls.filter((call) => call.url.endsWith('cleanup.plan'))
+    return calls.at(-1)?.body.force === true
+      && api.dialogStore.getSnapshot().force === true
+      && api.dialogStore.getSnapshot().refreshing !== true
+  }, 'force re-plan')
+  assert.equal(api.dialogStore.getSnapshot().plan.force, true, 'the plan carries the reviewed force flag')
+
+  api.setDialogSelection('session:session-b', false)
+  assert.equal(api.dialogStore.getSnapshot().force, false, 'changing the reviewed session set clears force')
+  await waitFor(() => {
+    const calls = world.calls.filter((call) => call.url.endsWith('cleanup.plan'))
+    return calls.at(-1)?.body.targets.length === 1
+      && calls.at(-1)?.body.force === undefined
+      && api.dialogStore.getSnapshot().refreshing !== true
+  }, 'selection re-plan without force')
+  api.disposeDialog()
+})
+
 /** Depth-first search for the first element a predicate accepts. */
 function findElement(node, predicate) {
   if (!node) return null

@@ -28,6 +28,40 @@
       const selection = Object.create(null)
       for (let i = 0; i < state.selection.length; i += 1) selection[state.selection[i]] = true
       const grouped = groupPlanItems(items, state.targets)
+      // Labels shared by the blocker list and the force-delete warning list: plan items carry the
+      // session title, reviewed targets the workspace title, and a cold session falls back to the
+      // live catalog label the rest of the dialog uses.
+      const itemLabels = new Map()
+      for (const item of items) {
+        if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
+      }
+      for (const target of state.targets) {
+        if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
+      }
+      const targetLabel = function (id) {
+        const known = itemLabels.get(id)
+        if (typeof known === 'string' && known !== '') return known
+        return resolveSessionLabel(t, catalog, { id: id })
+      }
+      // FORCED_LIVE_SESSION warnings describe the sessions a force plan is about to delete without
+      // closing their live Agents. They are rendered in the force section with target labels instead
+      // of as anonymous warning rows (SPEC §9).
+      const otherWarnings = warnings.filter(function (entry) { return !entry || entry.code !== 'FORCED_LIVE_SESSION' })
+      const forcedWarnings = warnings.filter(function (entry) { return entry && entry.code === 'FORCED_LIVE_SESSION' })
+      const forceSessionOnly = plan !== null && state.clear === null && planned.length > 0
+        && planned.every(function (target) { return target.kind === 'session' })
+      const forcedIds = []
+      const forcedSeen = Object.create(null)
+      for (let i = 0; i < forcedWarnings.length; i += 1) {
+        const id = forcedWarnings[i].sessionId
+        if (typeof id === 'string' && id !== '' && forcedSeen[id] !== true) {
+          forcedSeen[id] = true
+          forcedIds.push(id)
+        }
+      }
+      const hasLiveBlocker = blockers.some(function (entry) { return entry && entry.code === 'SESSION_LIVE' })
+      const hasRunningBlocker = blockers.some(function (entry) { return entry && entry.code === 'SESSION_RUNNING' })
+      const showForce = forceSessionOnly && (state.force === true || hasLiveBlocker || forcedIds.length > 0)
       // 0.6.0 family tree: every Session item that is not a reviewed row is a known node,
       // ordered depth-first per reviewed target. The switch and the tree are two views of one
       // set: switch on ⇒ every node selected; switch off ⇒ only the explicitly checked nodes
@@ -192,10 +226,10 @@
           : null,
       ))
 
-      if (warnings.length > 0) {
+      if (otherWarnings.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-section', key: 'warnings' },
           h('div', { className: 'dsh-cleanup-section-title' }, t('dialog.section.warnings')),
-          h('ul', { className: 'dsh-cleanup-notices' }, warnings.map(function (warning, index) {
+          h('ul', { className: 'dsh-cleanup-notices' }, otherWarnings.map(function (warning, index) {
             return h('li', { key: 'warning-' + index, className: 'dsh-cleanup-notice dsh-cleanup-notice-warn' },
               h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
               h('span', null, warningText(t, warning)),
@@ -204,14 +238,39 @@
         ))
       }
 
+      if (showForce) {
+        const affected = forcedIds.length > 0
+          ? h('details', { className: 'dsh-cleanup-blocker-targets' },
+            h('summary', null, plural(t, 'dialog.force.affected', forcedIds.length)),
+            h('ul', null, forcedIds.map(function (id) { return h('li', { key: id }, targetLabel(id)) })))
+          : null
+        children.push(h('div', { className: 'dsh-cleanup-section', key: 'force' },
+          h('label', { className: 'dsh-cleanup-checkrow' },
+            h('input', {
+              type: 'checkbox',
+              className: 'dsh-cleanup-check',
+              checked: state.force === true,
+              disabled: semanticsLocked,
+              onChange: function (event) { context.onForce(event.target.checked) },
+            }),
+            h('span', null, t('dialog.force.toggle')),
+          ),
+          h('div', { className: 'dsh-cleanup-muted' }, t(state.force === true ? 'dialog.force.active' : 'dialog.force.hint')),
+          state.force === true && hasRunningBlocker
+            ? h('div', { className: 'dsh-cleanup-muted', key: 'force-running' }, t('dialog.force.runningBlocked'))
+            : null,
+          forcedIds.length > 0
+            ? h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-error', key: 'force-warning', role: 'alert' },
+              h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+              h('div', { className: 'dsh-cleanup-banner-text' },
+                h('div', null, t('dialog.force.warning')),
+                affected,
+              ))
+            : null,
+        ))
+      }
+
       if (blockers.length > 0) {
-        const itemLabels = new Map()
-        for (const item of items) {
-          if (typeof item.title === 'string' && item.title !== '') itemLabels.set(item.id, item.title)
-        }
-        for (const target of state.targets) {
-          if (typeof target.title === 'string' && target.title !== '') itemLabels.set(target.id, target.title)
-        }
         const reasons = new Map()
         for (const blocker of blockers) {
           const code = blocker && typeof blocker.code === 'string' ? blocker.code : ''
@@ -579,6 +638,14 @@
       } else {
         children.push(h('div', { className: 'dsh-cleanup-done-title', key: 'title' }, t('dialog.done.title')))
         children.push(h('div', { key: 'summary' }, plural(t, 'dialog.done.summary', succeeded, { size: formatBytes(bytes) })))
+      }
+      // A force deletion removes the log under a still-live Agent. The row can remain in the sidebar
+      // until the next start even though the deletion succeeded, so say that here (SPEC §9).
+      if (succeeded > 0 && state.plan && state.plan.force === true) {
+        children.push(h('div', { className: 'dsh-cleanup-notice dsh-cleanup-notice-warn', key: 'force-note' },
+          h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+          h('span', null, t('dialog.force.doneNote')),
+        ))
       }
       if (trashedPaths.length === 1) {
         children.push(h('div', { className: 'dsh-cleanup-muted dsh-cleanup-mono', key: 'trashed', title: trashedPaths[0] },

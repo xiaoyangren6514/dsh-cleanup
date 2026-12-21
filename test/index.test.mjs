@@ -1188,6 +1188,83 @@ describe('open route (SPEC §4.11)', () => {
 
 // #endregion
 
+// #region force delete: close captured AgentHandle and remove the row (SPEC §5.2) --------------
+
+describe('force delete: captured live AgentHandle', () => {
+  test('closes the live Agent before deletion and restores the wrapped service on unload', async () => {
+    const world = await makeWorld()
+    const agent = { id: 's1', status: 'idle' }
+    const agentStore = new Map([['s1', agent]])
+    const disposed = []
+    const handle = {
+      agent,
+      async dispose() {
+        disposed.push('s1')
+        agentStore.delete('s1')
+      },
+    }
+    const originalResume = async () => handle
+    const agentsService = {
+      get: (id) => agentStore.get(id),
+      list: () => [...agentStore.values()],
+      resume: originalResume,
+      create: async () => handle,
+      createFromData: async () => handle,
+    }
+    const run = startPlugin(world, { services: { agents: agentsService } })
+    assert.notEqual(agentsService.resume, originalResume, 'the plugin wraps the agents service while active')
+    await agentsService.resume({ resumeSessionId: 's1' })
+
+    const planned = await call(run.registrations, '/api/cleanup.plan', {
+      targets: [{ kind: 'session', id: 's1' }],
+      mode: 'trash',
+      force: true,
+    })
+    assert.equal(planned.body.ok, true)
+    assert.deepEqual(planned.body.plan.blockers, [])
+    assert.deepEqual(planned.body.plan.warnings.map((entry) => entry.code), ['FORCED_LIVE_SESSION'])
+    const deleted = await call(run.registrations, '/api/cleanup.delete', { planId: planned.body.plan.planId })
+    assert.equal(deleted.body.ok, true)
+    assert.equal(deleted.body.result.items[0].status, 'trashed')
+    assert.deepEqual(disposed, ['s1'], 'the captured AgentHandle was disposed before the log was removed')
+    assert.equal(agentStore.has('s1'), false)
+    assert.equal(await pathExists(world.sessionDir), false)
+    await run.dispose()
+    assert.equal(agentsService.resume, originalResume, 'unload restores the wrapped service method')
+    assert.equal(typeof agentsService.create, 'function', 'all wrapped methods are restored')
+  })
+
+  test('a live Agent without a captured handle keeps force blocked instead of leaving a ghost row', async () => {
+    const world = await makeWorld()
+    const agent = { id: 's1', status: 'idle' }
+    const agentStore = new Map([['s1', agent]])
+    const agentsService = {
+      get: (id) => agentStore.get(id),
+      list: () => [...agentStore.values()],
+      resume: async () => ({ agent, dispose: async () => {} }),
+      create: async () => ({ agent, dispose: async () => {} }),
+      createFromData: async () => ({ agent, dispose: async () => {} }),
+    }
+    // No resume/create call went through the wrapper: emulate a Session opened before capture attached.
+    const run = startPlugin(world, { services: { agents: agentsService } })
+    const planned = await call(run.registrations, '/api/cleanup.plan', {
+      targets: [{ kind: 'session', id: 's1' }],
+      mode: 'trash',
+      force: true,
+    })
+    assert.equal(planned.body.ok, true)
+    assert.deepEqual(planned.body.plan.blockers.map((entry) => entry.code), ['SESSION_LIVE'])
+    assert.deepEqual(planned.body.plan.warnings, [])
+    const deleted = await call(run.registrations, '/api/cleanup.delete', { planId: planned.body.plan.planId })
+    assert.equal(deleted.body.ok, false)
+    assert.equal(deleted.body.error.code, 'STATE_CHANGED')
+    assert.equal(await pathExists(world.sessionDir), true)
+    await run.dispose()
+  })
+})
+
+// #endregion
+
 // #region delete route: cacheDropped + api-session/removed (SPEC §4.4/§5.5) --------------------
 
 describe('delete route: projection-cache drop and api-session/removed', () => {
