@@ -15,10 +15,10 @@ kind: "package-bundle"
 
 DSH 本身对工作区只做「移除注册」——目录、文件与会话历史都留在磁盘上；对会话只有「归档」，没有删除。`dsh-cleanup` 补上这一段，同时把破坏面收窄：目标只能用 DSH 的身份指定、绝不用任意路径；每次删除都经过计划、复核与确认；默认结果是可恢复的回收站。
 
-- 包名：`dsh-cleanup`。源码版本为 0.6.8（含当前 Unreleased 改动），公共 npm 版本为 0.6.8。
+- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.6.9。
 - 仓库：<https://github.com/xiaoyangren6514/dsh-cleanup>
 - 许可证：MIT © 2026 fly
-- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1
+- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4
 
 ## 能做什么
 
@@ -80,13 +80,13 @@ Host 平台有目录打开器时（macOS、Windows、Linux；`inventory.capabili
 
 调用只传 `kind` 与 `id`——`workspace` / `session` / `trash` / `cache`——**从不传路径**：Host 用 `id` 自己解析目录（工作区目录、会话目录、回收站条目目录，或 `<DSH_HOME>/storages/session_projcache`），再交给平台打开器。因此界面无法要求打开任意路径，Host 也不会相信调用方给出的路径。失败按普通错误文案呈现：平台没有打开器（`OPEN_UNAVAILABLE`）、打开器无法启动（`OPEN_FAILED`）、目标已不存在或读不出（`IO_ERROR`）、回收站条目未知（`TRASH_ENTRY_UNKNOWN`）、工作区或会话已不存在（`UNKNOWN_WORKSPACE` / `UNKNOWN_SESSION`）。调用是 fire-and-forget：Host 在**启动器进程被创建后**就返回，不等它退出，所以常驻的启动器不会把请求挂住；文件管理器最终是否聚焦不算失败。复核弹窗摘要上的入口只在**单目标**复核里出现（多目标摘要无法唯一指名一个目录），其无障碍名使用目标标题而不是原始路径。macOS 上以 `.app` / `.bundle` / `.workflow` / `.pkg` 结尾的目录是应用包，朴素 `open` 会**执行**它，因此 Host 改用 `open -R` 在 Finder 中显示。
 
-### 侧栏工作区标题按钮（未发布）
+### 侧栏工作区标题按钮
 
 在左侧栏「工作区」标题的搜索按钮之后、视图选项和添加工作区按钮之前，插件放入了一个图标按钮，按当前状态在 **展开全部项目** 与 **收起全部项目** 之间切换：只要侧栏里有一个已渲染的项目分组（包括「未分组」分组）处于展开状态就显示「收起全部项目」，否则显示「展开全部项目」，两者不会同时出现。悬停或键盘聚焦会显示同名提示；点击后把当前 DSH 工作区浏览器里所有工作区分组（包括「未分组」和「按工作区树」中的嵌套工作区）设为展开或收起，并立即写回 DSH 自己的视图状态，所以刷新后仍然保持。按钮只在宽屏且按工作区 / 工作区树分组时显示；单列表模式、折叠后的侧栏轨道以及拿不到工作区浏览器状态时不会出现，搜索展开时它会随标题操作区一起隐藏。按工作区树分组时，状态以实际渲染的分组行为准：被折叠父工作区下面的嵌套工作区没有渲染，它们内部保留的展开状态不会单独触发「收起全部项目」。它由插件的客户端生命周期管理，插件卸载或热重载时会连同提示和事件监听一起移除。
 
 DSH 0.3.0 的工作区标题没有提供动作插槽，所以这是 DOM 边缘的集成：按钮挂到标题的原生操作区，当前显示「展开」还是「收起」由已渲染分组行的 `aria-expanded` 决定（通过 MutationObserver 跟随变化），展开状态通过 `ctx.slots.entries('sidebar.workspaces')` 暴露的 `dsh-client-ui-workspace` 视图 store 的 `setGroupExpanded` 动作控制；不模拟点击，也不写入额外的本地状态。缺失标题或 store 时按钮会隐藏；DSH 若改变标题操作区、分组行的标记或这个 store 接口，需要随 DSH 版本更新适配。
 
-### 存储清理页体验（未发布）
+### 存储清理页体验
 
 - **工作区行与会话直达。** 工作区行的会话数按已加载的会话目录统计，包含通过 `parentSessionId` 继承的子代理成员关系，与会话页的归属计算一致。非零会话数是链接，点击后切到会话页并只保留该工作区，同时重置搜索、筛选和分页。会话目录被截断（`inventory.truncated`）时，计数显示 `≥ n`，当前目录看不到任何会话的工作区显示「会话数未完整统计」，页面摘要和回收站徽标也用 `≥` 表示下限。工作区搜索和排序移到页面 store，切换页签不会丢失；有搜索词时显示带清除搜索按钮的计数行，按大小排序且尚无测量值时给出提示。
 - **统一行布局与测量范围。** 工作区、会话、回收站行共用一个行布局和相对大小条（条形长度以当前列表中已知最大值为基准）。页头「测量大小」只处理当前筛选匹配中尚未测量的行（包括会话页「显示更多」之后的匹配），全部已知时变成这些匹配行的「重新测量」；按钮文案区分测量全部、测量匹配项和重新测量，并带上数量。工作区和会话行各有自己的测量按钮。失败时保留已完成的测量并列出失败提示，「重试」只重试尚未完成的 id，即使之后切换了筛选或页签。
@@ -150,7 +150,7 @@ DSH 0.3.0 的工作区标题没有提供动作插槽，所以这是 DOM 边缘�
 
 DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开释放 API。写句柄仍存在时删除会话日志会损坏日志。插件在即时删除与延迟删除时都会探测会话持久化的写句柄，包括**另一个 Host 进程**持有的会话：运行中回 `SESSION_RUNNING`，已打开但空闲回 `SESSION_LIVE`。只要有 live 会话的工作目录在某个工作区目录内，删除该工作区目录同样被阻塞。
 
-会话复核弹窗还提供默认关闭的**强制删除**开关，只对仅包含会话目标的计划显示（工作区目录和工作区清空批次都不提供）。打开后 Host 以 `force: true` 重新生成计划：只有当 Host 能在当前进程里关闭这个空闲会话（即已经捕获它的 AgentHandle）时，本地 `SESSION_LIVE` 才改为 `FORCED_LIVE_SESSION` 警告，否则仍保留 `SESSION_LIVE` 阻止项；运行中的 `SESSION_RUNNING`、无法完成的存活探测、共享库会话（`SESSION_NOT_DELETABLE`）以及所有路径、身份、回收站与确认校验仍然生效。另一个 Host 进程的写租约会给出 `FORCED_LIVE_SESSION` 警告，但那个进程自己仍会保留会话直到关闭或重启。执行与准入沿用复核过的标记，跳过会话的空闲占用检查与跨进程写探测；在写入文件前先 dispose 捕获的 AgentHandle，并再次复核会话已不再存活，关闭失败则该项失败且不动文件。DSH 的 Agent/Session 正常释放流程会让该会话立即从侧栏消失，复核弹窗与完成页都会说明这一点。插件在 Host 运行时包装可选 `agents` 服务的 `create`/`resume`/`createFromData` 来捕获句柄；在插件挂上之前已打开的会话（例如 Host 或插件热重载之后）仍会被 `SESSION_LIVE` 阻止，需要重启一次 DSH 后才可关闭。任何勾选行、会话树节点或子代理开关的变化都会自动取消强制开关，避免下一次选择被隐式强制删除。
+会话复核弹窗还提供默认关闭的**强制删除**开关，仅当计划只包含会话目标且存在空闲的 `SESSION_LIVE` 阻止项时显示（工作区目录和工作区清空批次都不提供）。打开后 Host 以 `force: true` 重新生成计划：只有当 Host 能在当前进程里关闭这个空闲会话（即已经捕获它的 AgentHandle）时，本地 `SESSION_LIVE` 才改为 `FORCED_LIVE_SESSION` 警告，否则仍保留 `SESSION_LIVE` 阻止项；运行中的 `SESSION_RUNNING`、无法完成的存活探测、共享库会话（`SESSION_NOT_DELETABLE`）以及所有路径、身份、回收站与确认校验仍然生效。另一个 Host 进程的写租约会给出 `FORCED_LIVE_SESSION` 警告，但那个进程自己仍会保留会话直到关闭或重启。执行与准入沿用复核过的标记：准入仍会重新检查本地存活，仅在会话可关闭时放行空闲活会话；执行阶段对该 force 计划跳过跨进程写探测。在写入文件前先 dispose 捕获的 AgentHandle，并再次复核会话已不再存活，关闭失败则该项失败且不动文件。DSH 的 Agent/Session 正常释放流程会让该会话立即从侧栏消失，复核弹窗与完成页都会说明这一点。插件在 Host 运行时包装可选 `agents` 服务的 `create`/`resume`/`createFromData` 来捕获句柄；在插件挂上之前已打开的会话（例如 Host 或插件热重载之后）仍会被 `SESSION_LIVE` 阻止，需要重启一次 DSH 后才可关闭。任何勾选行、会话树节点或子代理开关的变化都会自动取消强制开关，避免下一次选择被隐式强制删除。
 
 删除**工作区目录**还多两道检查：计划、准入与执行前各探测一次该目录内已存会话（按持久化快照的 `cwd`，每次最多 32 个）的跨进程写租约；命中即 `WORKSPACE_HAS_LIVE_SESSIONS`。另外，实时 Agent 的「有效工作目录」探测失败时直接拒绝（`IO_ERROR`），不再回退到 header `cwd`——有效目录正是这条检查要确认的事实。
 
@@ -165,12 +165,12 @@ DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.8
+dsh plugin --profile web add dsh-cleanup@0.6.9
 
-# 从 GitHub 安装已打标签的 0.6.8 基线
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
+# 从 GitHub 安装已打标签的 0.6.9 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.9
 
-# 从父目录安装含后续修复的本地 checkout
+# 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
@@ -184,7 +184,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 
 ## 环境与兼容性
 
-- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3 与 0.3.0-rc.1** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.4.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。
+- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1 与 0.3.0-rc.4** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.4.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（`settings.section` 的 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、`contextMenu.icon` 的 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致。
 - Host 半部需要 **Node.js ≥ 20**。
 - **Web 界面**——浏览器半部通过 DSH 客户端模块加载器与 `shell.overlay`、`settings.section`、`contextMenu.*` 扩展点注册。
 - **macOS（`darwin`）、Linux 与 Windows（`win32`）**——`dsh.bundle.platforms: ["darwin", "linux", "win32"]`。Windows 上使用盘符根与反斜杠路径：盘符根（`C:\`）、系统目录（`C:\Windows`、`Program Files`、`ProgramData`）与家目录的上级都受保护，路径比较按不区分大小写处理，目录层级按「相对盘符根的段数」计算，因此 `C:\proj` 与 `/proj` 一样被视为顶层目录而拒绝。映射为符号链接的 junction 与符号链接同等拒绝。POSIX 专属的权限用例在 Windows 上跳过。这些 Windows 语义已实现并有单元测试覆盖，但本版本只在 macOS 上做过完整验证（见[已知限制](#已知限制)）。

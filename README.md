@@ -16,12 +16,12 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Source version | 0.6.8 |
-| Public npm version | 0.6.8 |
+| Source version | 0.6.9 |
+| Public npm version | 0.6.9 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
-| Tested with | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 |
+| Tested with | DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4 |
 | Host platforms | macOS (`darwin`), Linux, and Windows (`win32`) |
 
 ## Features
@@ -53,7 +53,7 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | A deleted Session leaves the sidebar immediately, without a page refresh | Any Session deletion |
 | A deleted Session's `session_projcache` record goes with its files (skipped when the Host exposes no storage-domain service) | Automatic, after a Session deletion |
 | Recover a mistake (deletions go to the trash by default) | Settings → Storage cleanup → **Trash** |
-| A Session opened in the current Host can be **force-deleted while idle and removed from the list immediately**, or queued for the next start | Review dialog → **Force delete** / **Schedule deletion for the next start**. Inspect or cancel queued entries in Settings |
+| An idle Session open in the current Host can be **force-deleted and removed from the list immediately** (another Host process's held Session only has its log removed; its row there remains until that process closes or restarts), or queued for the next start | Review dialog → **Force delete** / **Schedule deletion for the next start**. Inspect or cancel queued entries in Settings |
 | Tune cleanup policy (trash location/retention/capacity, audit log, scan budget, permanent deletion) | Settings → Storage cleanup → **Cleanup settings** |
 | Read an audit trail and the result of the last start-up run | Settings → Storage cleanup → Cleanup settings → **Recent deletions** |
 | Get warned when the trash is too large or too old, and clean the oldest entries (never automatic) | Settings → Storage cleanup → Trash |
@@ -72,7 +72,7 @@ Five gates stand between a click and a deleted byte:
 2. **Trash by default.** Targets are moved to `<DSH_HOME>/trash/dsh-cleanup/<time>-<name>/` and can be restored or permanently purged later. Permanent deletion is an explicit second mode; the review dialog states plainly that it cannot be undone, while the default trash keeps the log on disk until you purge it. Deleting a workspace folder permanently additionally requires typing the folder name.
 3. **The switch is re-read at execute.** The permanent-deletion switch is checked at plan and again at execute: turning it off after a plan was produced refuses with `PERMANENT_DISABLED`. Changing the trash location invalidates every reviewed plan (a fresh one is required); other settings do not disturb a reviewed delete.
 4. **Only registered, canonical targets.** A workspace folder must be a workspace DSH has registered; before execution its path is re-resolved (`lstat` + `realpath`) and must still be the recorded canonical path. Symlinks are refused. The filesystem root, the home directory, `~/.dsh`, the Host process working directory **and its ancestors**, the trash itself, and shallow paths are protected.
-5. **Check for active writers.** Immediate and deferred deletions probe the persistence write handle, including Sessions held by another Host. Workspace-folder deletion probes every Session with a stored `cwd` inside the folder, within the scan budget, at plan, admission and execution. A held handle or incomplete safety check blocks the operation. The explicit **Force delete** choice in the Session review is the only exception, and only for an idle Session opened in this app run: it closes that in-process Session through its captured AgentHandle before removing files, so the row leaves the list immediately. A running Session, an unverifiable probe, or a locally live Session without a captured handle still blocks.
+5. **Check for active writers.** Immediate and deferred deletions probe the persistence write handle, including Sessions held by another Host. Workspace-folder deletion probes every Session with a stored `cwd` inside the folder, within the scan budget, at plan, admission and execution. A held handle or incomplete safety check blocks the operation. The explicit **Force delete** choice in the Session review is the only exception: it applies to idle Sessions and closes a local one through its captured AgentHandle before removing files, so the row leaves the list immediately; another Host process's claim is warned instead, and that process keeps its own row until it closes or restarts. A running Session, an unverifiable probe, or a locally live Session without a captured handle still blocks.
 
 Two more guards apply to the bookkeeping:
 
@@ -109,10 +109,10 @@ Install the bundle into a DSH profile, then refresh the Web page once. The Host 
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.6.8
+dsh plugin --profile web add dsh-cleanup@0.6.9
 
-# Tagged 0.6.8 release on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
+# Tagged 0.6.9 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.9
 
 # From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -135,7 +135,7 @@ Once `dsh-cleanup` is published and listed in one of those indexes, add that ind
 
 ## Requirements and compatibility
 
-- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3 and 0.3.0-rc.1** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.4.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2). 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile — bundle active with no compatibility error, all three client slots registered, and the inventory route answering — again with no code change beyond widening the range: the previous `<0.3.0` bound admitted the 0.3.0 release candidates (a prerelease sorts below its release) but would have refused the 0.3.0 release itself.
+- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1 and 0.3.0-rc.4** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.4.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2). 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile — bundle active with no compatibility error, all three client slots registered, and the inventory route answering — again with no code change beyond widening the range: the previous `<0.3.0` bound admitted the 0.3.0 release candidates (a prerelease sorts below its release) but would have refused the 0.3.0 release itself. 0.6.9 was checked against 0.3.0-rc.4 in the running web profile: the connected page reports all three client slots active (`settings.section` id `cleanup`, `shell.overlay` id `dsh-cleanup-dialog`, `contextMenu.icon` key `cleanup.trash`), and the Host `agents`/`sessions` surfaces used by force deletion still match (`create`/`resume`/`createFromData` returning an `AgentHandle` with `dispose`; `sessions.get`/`list`).
 - **Node.js ≥ 20** for the Host half.
 - The 0.6.5 maintenance code was exercised with DSH 0.2.3-alpha.4's JSONL persistence, exact session observations, and workspace registry in an isolated process.
 - **Web GUI.** The browser half is a web client module, registered through `window.__ModuleLoader__` and the `shell.overlay` / `settings.section` / `contextMenu.*` slots.

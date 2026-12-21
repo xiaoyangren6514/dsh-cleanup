@@ -1,6 +1,6 @@
 # 常见问题（FAQ）
 
-> 适用版本：dsh-cleanup 0.6.8 源码（含当前 Unreleased 改动）。公共 npm 当前提供 0.6.8。
+> 适用版本：dsh-cleanup 0.6.9（源码与公共 npm 版本一致）。
 > 文中 `~/.dsh` 指当前 profile 的 DSH home；插件状态文件位于 `~/.dsh/cleanup/`，回收站位于 `~/.dsh/trash/dsh-cleanup/`（除非在清理设置里配置了专用的 `trashRoot`）。
 
 ## 安装、升级与卸载
@@ -10,12 +10,12 @@
 
 ```sh
 # npm 已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.8
+dsh plugin --profile web add dsh-cleanup@0.6.9
 
-# GitHub 的 0.6.8 基线标签
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.8
+# GitHub 的 0.6.9 正式版标签
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.9
 
-# 从父目录安装含后续修复的本地 checkout
+# 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
 ```
 
@@ -48,8 +48,8 @@ Windows 上的行为：
 ### 它和「插件市场」是什么关系？
 DSH 0.2.2（rc.1 / rc.2 / rc.3）没有官方插件市场或官方索引。Discover 页签由可选的实验性 plugin-market bundle 提供，默认不配置任何索引；社区索引（例如 awesome-dsh-plugin.com、dshopen.org）需要用户自己添加索引 URL。安装本身始终是上面那条 `dsh plugin ... add` 命令。
 
-### dsh-cleanup 支持 DSH 0.3.0-rc.1 吗？
-支持。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过；0.6.8 又在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，设置页、`shell.overlay` 与右键菜单图标三个客户端 slot 均已注册，盘点接口正常应答，且全部测试通过。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.4.0` 表示可接受的版本区间；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate（预发布版本排在正式版之前），却会让插件管理器在 0.3.0 正式版上拒绝本插件，因此 0.6.8 将上限放宽到 `<0.4.0`。rc.2 新增的"精确版本插件兼容检查"只禁用那些把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。升级：`dsh plugin --profile web add dsh-cleanup@0.6.8`，然后刷新页面。
+### dsh-cleanup 支持 DSH 0.3.0-rc.4 吗？
+支持。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过；0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测；0.6.9 则在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（设置页 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、右键菜单图标 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致；自动化测试套件通过。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.4.0` 表示可接受的版本区间；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate（预发布版本排在正式版之前），却会让插件管理器在 0.3.0 正式版上拒绝本插件，因此 0.6.8 将上限放宽到 `<0.4.0`。rc.2 新增的"精确版本插件兼容检查"只禁用那些把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。升级：`dsh plugin --profile web add dsh-cleanup@0.6.9`，然后刷新页面。
 
 ## 删除与恢复
 

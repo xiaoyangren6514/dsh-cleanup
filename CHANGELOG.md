@@ -5,7 +5,13 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.9] - 2026-12-21
+
+Feature release on the 0.6.8 line: idle Sessions open in the current app run can now be
+force-deleted and leave the list immediately, the sidebar Workspaces header gains one-click
+expand/collapse for every project group, and the cleanup pages add workspace→Sessions navigation,
+a unified row layout with filtered measuring, and isolated Trash confirmations and errors.
+DSH 0.3.0-rc.4 verified. No route was removed and the trash-metadata schema is unchanged.
 
 ### Added
 
@@ -67,6 +73,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of replaying, and retrying failed purge items requires a second explicit confirmation. Empty-trash
   and suggested-purge actions are unavailable while a Trash query or load error is active, and the
   retention warning says when it covers the whole trash under a search.
+- **DSH 0.3.0-rc.4 verified.** In the running 0.3.0-rc.4 web profile the connected page reports all
+  three client slots active (`settings.section` id `cleanup`, `shell.overlay` id
+  `dsh-cleanup-dialog`, `contextMenu.icon` key `cleanup.trash`), and the Host
+  `agents`/`sessions` surfaces used by force deletion still match (`create`/`resume`/
+  `createFromData` returning an `AgentHandle` with `dispose`; `sessions.get`/`list`). The README,
+  DETAIL and FAQ now list rc.4 as tested.
 
 ### Fixed
 
