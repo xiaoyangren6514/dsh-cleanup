@@ -30,9 +30,9 @@ const execFile = promisify(execFileCallback)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const IS_WINDOWS = process.platform === 'win32'
 
-test('package metadata keeps 0.7.0 and supports DSH 0.3.0 through 0.4.x', async () => {
+test('package metadata keeps 0.7.1 and supports DSH 0.3.0 through 0.4.x', async () => {
   const manifest = JSON.parse(await fsp.readFile(path.join(ROOT, 'package.json'), 'utf8'))
-  assert.equal(manifest.version, '0.7.0', 'the patch release keeps the 0.7.0 version')
+  assert.equal(manifest.version, '0.7.1', 'the patch release bumps the version for the CI fixes')
   assert.equal(
     manifest.engines.dsh,
     '>=0.3.0-rc.1 <0.5.0',

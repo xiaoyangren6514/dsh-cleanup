@@ -15,7 +15,7 @@ kind: "package-bundle"
 
 DSH 本身对工作区只做「移除注册」——目录、文件与会话历史都留在磁盘上；对会话只有「归档」，没有删除。`dsh-cleanup` 补上这一段，同时把破坏面收窄：目标只能用 DSH 的身份指定、绝不用任意路径；每次删除都经过计划、复核与确认；工作区删除与清空默认进入回收站，会话删除复核默认选中永久删除（可改选回收站）。
 
-- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.7.0。
+- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.7.1。
 - 仓库：<https://github.com/xiaoyangren6514/dsh-cleanup>
 - 许可证：MIT © 2026 fly
 - 验证环境：DSH 0.4.0-alpha.1（运行验证）；DSH 0.3 path 模型由兼容性单测覆盖
@@ -190,10 +190,10 @@ DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.7.0
+dsh plugin --profile web add dsh-cleanup@0.7.1
 
-# 从 GitHub 安装已打标签的 0.7.0 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
+# 从 GitHub 安装已打标签的 0.7.1 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"

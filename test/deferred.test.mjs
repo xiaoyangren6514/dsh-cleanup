@@ -286,9 +286,10 @@ describe('deferred queue reads (P2-8.5)', () => {
 
   test('readDeferredStrict rethrows non-ENOENT read errors while readDeferred degrades', async () => {
     const dir = await tempDir()
-    const blocker = path.join(dir, 'not-a-directory')
-    await fsp.writeFile(blocker, 'x')
-    const queuePath = path.join(blocker, 'deferred.json')
+    // A directory path fails readFile with EISDIR on macOS, Linux and Windows (whereas a file as an
+    // intermediate path component is ENOTDIR on POSIX but ENOENT on Windows).
+    const queuePath = path.join(dir, 'not-a-file')
+    await fsp.mkdir(queuePath)
     await assert.rejects(
       readDeferredStrict(queuePath),
       (error) => {

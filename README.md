@@ -16,8 +16,8 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Source version | 0.7.0 |
-| Public npm version | 0.7.0 |
+| Source version | 0.7.1 |
+| Public npm version | 0.7.1 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
@@ -126,10 +126,10 @@ Install the bundle into a DSH profile, then refresh the Web page once. The Host 
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.7.0
+dsh plugin --profile web add dsh-cleanup@0.7.1
 
-# Tagged 0.7.0 release on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
+# Tagged 0.7.1 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
 
 # From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"

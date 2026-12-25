@@ -661,7 +661,9 @@ export function createLiveSessionCloser(ctx, handles, options = {}) {
       try {
         // A dispose that never resolves would keep the cross-process mutation lock (and this item's
         // deletion reservation) forever. Bound it and attach a rejection handler so a late failure
-        // after the timeout cannot surface as an unhandled rejection.
+        // after the timeout cannot surface as an unhandled rejection. The deadline timer stays
+        // referenced while the close is awaited: an unref'd timer lets the event loop drain before
+        // it fires and would leave the awaited close pending forever.
         let timer = null
         try {
           await Promise.race([
@@ -670,7 +672,6 @@ export function createLiveSessionCloser(ctx, handles, options = {}) {
               timer = setTimeout(() => {
                 reject(new Error(`the live AgentHandle did not finish disposing within ${closeTimeoutMs} ms`))
               }, closeTimeoutMs)
-              if (typeof timer?.unref === 'function') timer.unref()
             }),
           ])
         } finally {

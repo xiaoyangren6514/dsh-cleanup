@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-25
+
+Patch release for 0.7.0 that fixes the GitHub Actions failures on Node 20/22 and Windows.
+
+### Fixed
+
+- **A hanging `AgentHandle.dispose()` now reaches its timeout even when nothing else keeps the
+  process alive.** `createLiveSessionCloser` keeps its deadline timer referenced while the close is
+  awaited. The previous unref'd timer let the event loop drain first on Node 20/22, so the awaited
+  close never settled and the test runner cancelled the rest of `test/index.test.mjs`. The timeout
+  still answers `IO_ERROR`, and a late dispose rejection remains handled.
+- **The strict deferred-queue read test works on Windows.** It now uses a directory path (`EISDIR`
+  on Windows, macOS and Linux) instead of a file as an intermediate path component, which Windows
+  reports as `ENOENT` rather than `ENOTDIR`.
+
+### Added
+
+- **A cross-version regression test for the close deadline.** A child process with no other
+  referenced handle awaits a hanging `dispose()`, so the event-loop dependency is covered on every
+  Node version.
+
 ## [0.7.0] - 2026-12-25
 
 Feature release on the 0.6.9 line for DSH 0.4.0-alpha.1, with `engines.dsh` at

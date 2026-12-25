@@ -12,10 +12,14 @@
  */
 import { test, describe, before, after, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFile as execFileCallback } from 'node:child_process'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import * as plugin from '../index.js'
+
+const execFile = promisify(execFileCallback)
 
 /** Shared per-file temp root. */
 let TMP
@@ -1326,6 +1330,24 @@ describe('force delete: captured live AgentHandle', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled)
     }
+  })
+
+  test('the close deadline fires without any other referenced handle keeping the process alive', async () => {
+    const moduleUrl = new URL('../index.js', import.meta.url).href
+    const script = [
+      `import { createLiveSessionCloser } from ${JSON.stringify(moduleUrl)}`,
+      'const agent = { id: "s1", status: "idle" }',
+      'const handle = { agent, dispose: () => new Promise(() => {}) }',
+      'const closer = createLiveSessionCloser(',
+      '  { get: (name) => (name === "agents" ? { get: () => agent } : undefined) },',
+      '  new Map([["s1", handle]]),',
+      '  { closeTimeoutMs: 10 },',
+      ')',
+      'const closed = await closer.close("s1")',
+      'process.stdout.write(JSON.stringify({ ok: closed.ok, code: closed.code }))',
+    ].join('\n')
+    const { stdout } = await execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 })
+    assert.deepEqual(JSON.parse(stdout), { ok: false, code: 'IO_ERROR' })
   })
 })
 

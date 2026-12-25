@@ -1,6 +1,6 @@
 # 常见问题（FAQ）
 
-> 适用版本：dsh-cleanup 0.7.0（源码与公共 npm 版本一致）。
+> 适用版本：dsh-cleanup 0.7.1（源码与公共 npm 版本一致）。
 > 文中 `~/.dsh` 指当前 profile 的 DSH home；插件状态文件位于 `~/.dsh/cleanup/`，回收站位于 `~/.dsh/trash/dsh-cleanup/`（除非在清理设置里配置了专用的 `trashRoot`）。
 
 ## 安装、升级与卸载
@@ -10,10 +10,10 @@
 
 ```sh
 # npm 已发布版本
-dsh plugin --profile web add dsh-cleanup@0.7.0
+dsh plugin --profile web add dsh-cleanup@0.7.1
 
-# GitHub 的 0.7.0 正式版标签
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
+# GitHub 的 0.7.1 正式版标签
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -49,7 +49,7 @@ Windows 上的行为：
 本版本运行验证过的 DSH（0.4.0-alpha.1）没有官方插件市场或官方索引。Discover 页签由可选的实验性 plugin-market bundle 提供，默认不配置任何索引；社区索引（例如 awesome-dsh-plugin.com、dshopen.org）需要用户自己添加索引 URL。安装本身始终是上面那条 `dsh plugin ... add` 命令。
 
 ### dsh-cleanup 支持哪些 DSH 版本？
-支持 **DSH 0.3.0-rc.1 到 0.4.x**。`package.json` 的 `engines.dsh: >=0.3.0-rc.1 <0.5.0` 是声明区间；DSH 用 `includePrerelease` 匹配，因此会放行 0.3.0-rc.1 及后续 0.3.x、0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版。**本版本只在 DSH 0.4.0-alpha.1 上做过运行验证**；DSH 0.3 path 模型由兼容性单测覆盖，不是在 0.3 实机上复验，旧版本不再声称已验证。本插件只声明版本区间，因此不受"精确版本 `@deepseek-ai/*` 兼容检查"影响。**官方删除预留存在于 DSH 0.4 线（最早 0.4.0-alpha.1），0.3.x 没有：** `capabilities()` 与 `reserveDeletion()` 在 0.3.0-rc.1/0.3.0-rc.4/0.3.0 都不存在，0.3 上会话删除仍用旧的 `open('write')`/`close()` 探测，跨进程写入窗口仍然存在；DSH 0.4 才会在整次删除期间持有官方预留。0.7.0 针对 0.4.0-alpha.1 把工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，不可读环境以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止，并在运行 0.4.0-alpha.1 的 web profile 中经 profile 重组实测：9 个已注册工作区都返回真实主目录，只读计划成功且无 blocker。升级：`dsh plugin --profile web add dsh-cleanup@0.7.0`，然后刷新页面。
+支持 **DSH 0.3.0-rc.1 到 0.4.x**。`package.json` 的 `engines.dsh: >=0.3.0-rc.1 <0.5.0` 是声明区间；DSH 用 `includePrerelease` 匹配，因此会放行 0.3.0-rc.1 及后续 0.3.x、0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版。**本版本只在 DSH 0.4.0-alpha.1 上做过运行验证**；DSH 0.3 path 模型由兼容性单测覆盖，不是在 0.3 实机上复验，旧版本不再声称已验证。本插件只声明版本区间，因此不受"精确版本 `@deepseek-ai/*` 兼容检查"影响。**官方删除预留存在于 DSH 0.4 线（最早 0.4.0-alpha.1），0.3.x 没有：** `capabilities()` 与 `reserveDeletion()` 在 0.3.0-rc.1/0.3.0-rc.4/0.3.0 都不存在，0.3 上会话删除仍用旧的 `open('write')`/`close()` 探测，跨进程写入窗口仍然存在；DSH 0.4 才会在整次删除期间持有官方预留。0.7.0 针对 0.4.0-alpha.1 把工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，不可读环境以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止，并在运行 0.4.0-alpha.1 的 web profile 中经 profile 重组实测：9 个已注册工作区都返回真实主目录，只读计划成功且无 blocker。升级：`dsh plugin --profile web add dsh-cleanup@0.7.1`，然后刷新页面。
 
 ## 删除与恢复
 
