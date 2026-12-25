@@ -2,6 +2,6 @@
   "meta": {
     "title": "Nettoyage du stockage",
     "description": "Supprimez des dossiers d’espace de travail, des journaux de session isolés ou tous ceux d’un espace de travail : après vérification et sélection ligne par ligne ; la suppression d’un espace de travail ou son vidage passe par défaut par la corbeille récupérable, tandis que la revue des sessions choisit par défaut la suppression définitive. Affiche la consommation de jetons et le taux de cache par session, permet de choisir l’arbre de la famille de conversation et nettoie le cache de projection à la suppression.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.en.md"
   }
 }

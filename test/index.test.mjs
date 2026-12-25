@@ -525,6 +525,35 @@ describe('HTTP envelope', () => {
     await dispose()
   })
 
+  test('refuses an oversized body (1 MiB plugin cap) and never parses it', async () => {
+    const world = await makeWorld()
+    const { registrations, dispose } = startPlugin(world)
+    const registration = registrations.find((entry) => entry.path === '/api/cleanup.inventory')
+    assert.ok(registration)
+    // A declared content-length above the cap is rejected before the body is read at all.
+    let textCalls = 0
+    const declared = {
+      headers: { get: (name) => (name === 'content-length' ? String(2 * 1024 * 1024) : null) },
+      text: async () => {
+        textCalls += 1
+        return '{}'
+      },
+    }
+    const declaredResponse = await registration.fetch(declared)
+    assert.equal(declaredResponse.status, 400)
+    const declaredBody = await declaredResponse.json()
+    assert.equal(declaredBody.error.code, 'BAD_REQUEST')
+    assert.match(declaredBody.error.message, /too large/i)
+    assert.equal(textCalls, 0, 'the oversized declared body is never read')
+    // Without a usable content-length (chunked) the text length is checked before JSON.parse.
+    const oversized = JSON.stringify({ pad: 'x'.repeat(1024 * 1024) })
+    const response = await call(registrations, '/api/cleanup.inventory', oversized)
+    assert.equal(response.status, 400)
+    assert.equal(response.body.error.code, 'BAD_REQUEST')
+    assert.match(response.body.error.message, /too large/i)
+    await dispose()
+  })
+
   test('answers 400 BAD_REQUEST for a JSON body that is not an object', async () => {
     const world = await makeWorld()
     const { registrations, dispose } = startPlugin(world)
@@ -1261,6 +1290,43 @@ describe('force delete: captured live AgentHandle', () => {
     assert.equal(await pathExists(world.sessionDir), true)
     await run.dispose()
   })
+
+  test('a hanging AgentHandle dispose times out and does not leak an unhandled rejection', async () => {
+    const agent = { id: 's1', status: 'idle' }
+    let lateRejection = false
+    const handle = {
+      agent,
+      dispose() {
+        return new Promise((_, reject) => {
+          const timer = setTimeout(() => {
+            lateRejection = true
+            reject(new Error('late dispose failure'))
+          }, 40)
+          timer.unref?.()
+        })
+      },
+    }
+    let unhandled = null
+    const onUnhandled = (reason) => { unhandled = reason }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const closer = plugin.createLiveSessionCloser(
+        { get: (name) => (name === 'agents' ? { get: () => agent } : undefined) },
+        new Map([['s1', handle]]),
+        { closeTimeoutMs: 15 },
+      )
+      assert.equal(closer.canClose('s1'), true)
+      const closed = await closer.close('s1')
+      assert.equal(closed.ok, false)
+      assert.equal(closed.code, 'IO_ERROR')
+      assert.match(closed.message, /did not finish disposing/)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      assert.equal(lateRejection, true, 'the handle rejects after the close timeout')
+      assert.equal(unhandled, null, 'a late dispose rejection must be handled')
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
 
 // #endregion
@@ -1847,6 +1913,60 @@ describe('deferred-deletion routes and start-up hook', () => {
     await pending
     assert.equal(nextCalls, 1)
     assert.equal(await pathExists(world.sessionDir), false, 'the queued deletion ran before the gated request proceeded')
+    await dispose()
+  })
+
+  test('the startup gate stays closed while another Host owns the run claim, then retries and applies the queue', async () => {
+    const world = await makeWorld()
+    await writeDeferredQueue(world, [queuedSessionEntry('s1')])
+    const runLockPath = `${world.deferredFile}.run.lock`
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: process.pid, at: Date.now() }))
+    const { webListeners, dispose } = startPlugin(world, { webGate: true })
+    const requestListener = webListeners.find((entry) => entry.event === 'webserver/request')?.listener
+    assert.equal(typeof requestListener, 'function')
+    let nextCalls = 0
+    let gateSettled = false
+    const pending = requestListener({}, {}, async () => { nextCalls += 1 }).then(() => { gateSettled = true })
+    await new Promise((resolve) => setTimeout(resolve, 350))
+    assert.equal(gateSettled, false, 'another Host holds the run claim; the gate must not release yet')
+    assert.equal(nextCalls, 0)
+    const queued = await readDeferredQueue(world)
+    assert.equal(queued.entries.length, 1, 'the busy queue is not consumed')
+    await fsp.unlink(runLockPath)
+    await pending
+    assert.equal(gateSettled, true)
+    assert.equal(nextCalls, 1)
+    assert.equal(await pathExists(world.sessionDir), false, 'the bounded retry applied the queue before letting the request through')
+    await dispose()
+  })
+
+  test('the webServer inject callback returns a disposer bound to its lifecycle', async () => {
+    const world = await makeWorld()
+    let returned
+    const listeners = new Map()
+    const webCtx = {
+      on(event, listener) {
+        listeners.set(event, listener)
+        return () => listeners.delete(event)
+      },
+    }
+    const ctx = {
+      connection: { fetch: { register: () => () => {} } },
+      workspaceRegistry: world.registry,
+      sessionPersistence: world.persistence,
+      effect: (fn) => fn(),
+      emit: () => {},
+      get: () => undefined,
+      inject(deps, callback) {
+        if (Array.isArray(deps) && deps.includes('webServer')) returned = callback(webCtx)
+        return Promise.resolve()
+      },
+    }
+    const dispose = plugin.apply(ctx, { trashRoot: world.trashRoot, deferredFile: world.deferredFile })
+    assert.equal(typeof returned, 'function', 'the inject callback must return the listener release')
+    assert.equal(listeners.size, 2)
+    returned()
+    assert.equal(listeners.size, 0, 'the returned disposer removes both gate listeners')
     await dispose()
   })
 

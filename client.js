@@ -54,8 +54,18 @@ window.__ModuleLoader__.load({
      * successful deletes and clears close immediately with a toast (0.7.0).
      */
     const DONE_VISIBLE_MS = 8000
-    /** Ignore a confirming second activation for this long so a double click cannot purge. */
-    const CONFIRM_COOLDOWN_MS = 400
+    /**
+     * Ignore a confirming second activation for this long so a double click (or a held Enter key)
+     * cannot purge. The armed control moves keyboard focus to its Cancel button, so this is the
+     * second line of defence (0.7.0, P1-6).
+     */
+    const CONFIRM_COOLDOWN_MS = 800
+    /**
+     * Grace period before the sidebar expand/collapse-all toggle falls back to injecting a DOM
+     * control: DSH 0.4 declares the official `sidebar.workspaces.header.action` slot, older Hosts
+     * never do. 1.2s is long enough for the workspace plugin to declare its slot during boot.
+     */
+    const WORKSPACE_HEADER_FALLBACK_MS = 1200
     /**
      * Review selection edits update the UI immediately and are coalesced into one plan request
      * after this idle window (SPEC §9, 0.6.3 D). Rapid clicks must not queue one round trip each.
@@ -169,7 +179,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'section.label': '存储清理',
       'page.title': '存储清理',
-      'page.intro': '删除前会先复核范围。默认移入回收站，彻底删除后才释放空间。',
+      'page.intro': '删除前会先复核范围。工作区目录与清空会话默认移入回收站；会话删除默认永久删除，可在复核时改选。',
       'page.refresh': '刷新',
       'page.measure': '测量大小',
       'page.footer.note': '回收站不会自动清理，可随时恢复；彻底删除无法撤销。',
@@ -271,14 +281,15 @@ window.__ModuleLoader__.load({
       'deferred.retainedAt': '处理于 {time}',
       'deferred.retained.requeue': '重新安排',
       'deferred.retained.requeueConfirm': '确认重新安排',
-      'deferred.retained.forget': '忽略',
-      'deferred.retained.forgetConfirm': '确认忽略',
+      'deferred.retained.forget': '不再重试（移出队列）',
+      'deferred.retained.forgetConfirm': '确认移出队列',
       'deferred.retained.requeueArmed': '已选择重新安排该条目，再次点击确认',
-      'deferred.retained.forgetArmed': '已选择忽略该条目，再次点击确认',
+      'deferred.retained.forgetArmed': '已选择移出队列，再次点击确认',
+      'deferred.retained.forgetArmedNamed': '已选择将 {target} 移出队列，再次点击确认',
       'deferred.retained.requeued_one': '已重新安排 {count} 项',
       'deferred.retained.requeued_other': '已重新安排 {count} 项',
-      'deferred.retained.forgotten_one': '已忽略 {count} 项',
-      'deferred.retained.forgotten_other': '已忽略 {count} 项',
+      'deferred.retained.forgotten_one': '已移出队列 {count} 项',
+      'deferred.retained.forgotten_other': '已移出队列 {count} 项',
       'audit.title': '最近删除',
       'audit.health.unhealthy': '审计日志写入异常，最近的错误：{error}',
       'audit.health.rotation': '审计日志轮转失败（日志会继续增长）：{error}',
@@ -333,6 +344,7 @@ window.__ModuleLoader__.load({
       'workspace.sessions_other': '{count} 个会话',
       'workspace.extraDirectories_one': '另含 {count} 个目录',
       'workspace.extraDirectories_other': '另含 {count} 个目录',
+      'workspace.extraDirectoriesHint': '这些附加目录使该工作区无法删除；请在 DSH 的“编辑工作区”中移除后再试。',
       'badge.missing': '缺失',
       'badge.unsafe': '不安全',
       'badge.running': '运行中',
@@ -342,9 +354,13 @@ window.__ModuleLoader__.load({
       'badge.notDeletable': '不可删除',
       'session.untitled': '未命名会话',
       'action.delete': '删除…',
+      'action.deleteDirectory': '删除目录…',
+      'action.clearSessions': '清空会话…',
       'action.viewBlockers': '查看阻塞原因',
       'action.deleteSelected_one': '删除选中 ({count})',
       'action.deleteSelected_other': '删除选中 ({count})',
+      'action.deleteSelectedWorkspaces_one': '删除所选工作区 ({count})',
+      'action.deleteSelectedWorkspaces_other': '删除所选工作区 ({count})',
       'action.clearSelection': '取消选择',
       'action.restore': '恢复',
       'action.purge': '彻底删除',
@@ -424,8 +440,10 @@ window.__ModuleLoader__.load({
       'deferred.notice_other': '{count} 个待删除安排 · 下次启动 DSH 时自动执行',
       'deferred.show': '查看',
       'deferred.hide': '收起',
-      'deferred.cancelAll': '全部取消',
-      'deferred.cancelAllConfirm': '确认全部取消',
+      'deferred.cancelAll': '取消全部删除安排',
+      'deferred.cancelAllConfirm': '确认取消全部安排',
+      'deferred.cancelEntry': '取消此删除安排',
+      'deferred.cancelEntryConfirm': '确认取消此安排',
       'deferred.cancelConfirm': '确认取消',
       'deferred.cancelArmed': '已进入确认状态：再次激活将取消该待删除安排。',
       'deferred.cancelAllArmed': '已进入确认状态：再次激活将取消全部待删除安排。',
@@ -599,9 +617,12 @@ window.__ModuleLoader__.load({
       'toast.deleteTrash_other': '已移入回收站 {count} 项，共 {size}',
       'toast.deletePermanent_one': '已永久删除 {count} 项，共 {size}',
       'toast.deletePermanent_other': '已永久删除 {count} 项，共 {size}',
-      'toast.deleteMixed_one': '已处理 {count} 项，共 {size}（其中 {trashed} 项移入回收站）',
-      'toast.deleteMixed_other': '已处理 {count} 项，共 {size}（其中 {trashed} 项移入回收站）',
-      'toast.forceNote': '；强制删除只关闭当前进程中的会话',
+      'toast.deleteMixed_one': '已移入回收站 {trashed} 项、永久删除 {perm} 项（共 {count} 项，{size}）',
+      'toast.deleteMixed_other': '已移入回收站 {trashed} 项、永久删除 {perm} 项（共 {count} 项，{size}）',
+      'toast.forceNote': '；强制删除会关闭本进程中的会话并移除日志',
+      'toast.cachePending_one': '；{count} 项投影缓存未清理',
+      'toast.cachePending_other': '；{count} 项投影缓存未清理',
+      'toast.undoFailed': '撤销删除失败，请到回收站重试',
       'dialog.includeSessions': '同时删除该目录内的会话记录',
       'dialog.includeDescendants': '同时删除子代理会话',
       'dialog.descendants.autoOff': '已自动关闭「同时删除子代理会话」：取消勾选的子代理会话必须保留。重新勾选子代理会话后可再开启。',
@@ -610,16 +631,24 @@ window.__ModuleLoader__.load({
       'dialog.confirm.mismatch': '输入的文件夹名称不匹配',
       'dialog.typedReset': '复核目标已变化，之前输入的文件夹名称已清空，请重新输入。',
       'dialog.force.toggle': '强制删除正在使用的会话',
-      'dialog.force.hint': '仅对已打开但未运行的会话生效；开启后会先关闭本次进程中的会话，再删除日志。运行中的会话仍需先停止；如果开启后仍被阻止，请重启一次 DSH。',
-      'dialog.force.active': '已开启强制删除。删除前会关闭本次进程中的这些会话，然后移除日志；它们会立即从当前窗口的会话列表消失。如果另一个 DSH 进程也打开了同一会话，该进程可能需要关闭或重启后才会消失。',
+      'dialog.force.hint': '仅对已打开但未运行的本地会话生效；开启后会先关闭本次进程中的会话，再删除日志。运行中的会话、以及另一个 DSH 进程正在写入的会话仍需先停止或等待对方关闭。',
+      'dialog.force.active': '已开启强制删除。删除前会关闭本次进程中的这些会话，然后移除日志；它们会立即从当前窗口的会话列表消失。',
       'dialog.force.warning': '以下会话正在使用，将被关闭并删除：',
       'dialog.force.affected_one': '涉及 {count} 个会话',
       'dialog.force.affected_other': '涉及 {count} 个会话',
       'dialog.force.runningBlocked': '仍有会话正在运行，不能强制删除；请先停止它。',
-      'dialog.force.doneNote': '强制删除已关闭本次进程中的会话并移除日志；如果另一个 DSH 进程也打开了其中某个会话，那里可能仍会显示到该进程重启。',
+      'dialog.force.doneNote': '强制删除已关闭本次进程中的会话并移除日志。',
       'dialog.footer.delete': '删除',
       'dialog.footer.clear': '清空会话',
       'dialog.footer.forceDelete': '强制删除',
+      'dialog.footer.deletePermanent': '永久删除（不可恢复）',
+      'dialog.footer.deleteTrash': '移入回收站',
+      'dialog.footer.clearTrash': '清空会话（移入回收站）',
+      'dialog.footer.clearPermanent': '永久清空会话',
+      'dialog.footer.forceDeletePermanent': '强制永久删除',
+      'dialog.permAck': '我了解将永久删除 {count} 个会话日志（含子代理），无法恢复',
+      'dialog.permAckPlain': '我了解将永久删除 {count} 个会话日志，无法恢复',
+      'dialog.timeoutRefresh': '刷新库存并重新复核',
       'dialog.items.workspace': '工作区目录',
       'dialog.items.session': '会话',
       'dialog.items.subagent': '子代理会话',
@@ -741,6 +770,8 @@ window.__ModuleLoader__.load({
       'warn.SCAN_TRUNCATED': '已达到扫描上限，显示的大小只是下限。',
       'warn.LARGE_TARGET': '目标超过 1 GB，删除可能需要一些时间。',
       'warn.FORCED_LIVE_SESSION': '该会话正在本次启动中使用；强制删除会先关闭它，再移除日志。',
+      'warn.DEFERRED_ALREADY_APPLIED': '该待删除条目的目标已不存在，按上一轮已应用处理。',
+      'error.DEFERRED_ALREADY_APPLIED': '该待删除条目的目标已不存在，按上一轮已应用处理。',
       'warn.SESSIONS_FROM_DIR': '有会话的日志位于别处但工作目录在此目录内；删除目录后这些会话将不再分组。',
       'warn.SESSION_HAS_DESCENDANTS': '该会话包含子代理会话，会被一并删除。',
       'warn.SESSION_NOT_DELETABLE': '有会话的存储结构无法识别，已跳过而不是让整份计划失败。',
@@ -814,7 +845,7 @@ window.__ModuleLoader__.load({
       'dialog.tree.selected_other': '已选 {checked}/{total} 条日志',
       'dialog.tree.rootOff': '该会话已取消勾选，它的子代理会话不会被删除。',
       // 0.6.0: permanent mode is irreversible; say so next to the mode selector.
-      'dialog.mode.permIrreversible': '彻底删除会立即销毁数据，无法撤销，也不会进入回收站。',
+      'dialog.mode.permIrreversible': '永久删除会立即销毁数据，无法撤销，也不会进入回收站。',
       // 0.6.0: folder/cache opener (SPEC §4.11).
       'open.folder': '打开文件夹',
       'open.cache': '打开缓存目录',
@@ -830,7 +861,7 @@ window.__ModuleLoader__.load({
     const en = {
       'section.label': 'Storage cleanup',
       'page.title': 'Storage cleanup',
-      'page.intro': 'Review what will be deleted first. Items move to trash by default and take up space until permanently deleted.',
+      'page.intro': 'Review what will be deleted first. Workspace folders and clears default to the trash; session reviews default to permanent deletion and can be switched.',
       'page.refresh': 'Refresh',
       'page.measure': 'Measure sizes',
       'page.footer.note': 'The trash is never emptied on a timer and can be restored at any time; permanent deletion cannot be undone.',
@@ -932,14 +963,15 @@ window.__ModuleLoader__.load({
       'deferred.retainedAt': 'Processed {time}',
       'deferred.retained.requeue': 'Schedule again',
       'deferred.retained.requeueConfirm': 'Confirm scheduling again',
-      'deferred.retained.forget': 'Forget',
-      'deferred.retained.forgetConfirm': 'Confirm forgetting',
+      'deferred.retained.forget': 'Remove from queue (do not retry)',
+      'deferred.retained.forgetConfirm': 'Confirm removal',
       'deferred.retained.requeueArmed': 'Armed to schedule this entry again; activate again to confirm',
-      'deferred.retained.forgetArmed': 'Armed to forget this entry; activate again to confirm',
+      'deferred.retained.forgetArmed': 'Armed to remove this entry from the queue; activate again to confirm',
+      'deferred.retained.forgetArmedNamed': 'Armed to remove {target} from the queue; activate again to confirm',
       'deferred.retained.requeued_one': 'Scheduled {count} entry again',
       'deferred.retained.requeued_other': 'Scheduled {count} entries again',
-      'deferred.retained.forgotten_one': 'Forgot {count} entry',
-      'deferred.retained.forgotten_other': 'Forgot {count} entries',
+      'deferred.retained.forgotten_one': 'Removed {count} entry from the queue',
+      'deferred.retained.forgotten_other': 'Removed {count} entries from the queue',
       'audit.title': 'Recent deletions',
       'audit.health.unhealthy': 'The audit log could not be written; last error: {error}',
       'audit.health.rotation': 'The audit log could not rotate (it keeps growing): {error}',
@@ -994,6 +1026,7 @@ window.__ModuleLoader__.load({
       'workspace.sessions_other': '{count} sessions',
       'workspace.extraDirectories_one': '{count} additional folder',
       'workspace.extraDirectories_other': '{count} additional folders',
+      'workspace.extraDirectoriesHint': 'These additional folders keep the workspace from being deleted; remove them in DSH\'s Edit workspace dialog and try again.',
       'badge.missing': 'Missing',
       'badge.unsafe': 'Unsafe',
       'badge.running': 'Running',
@@ -1003,13 +1036,17 @@ window.__ModuleLoader__.load({
       'badge.notDeletable': 'Not deletable',
       'session.untitled': 'Untitled session',
       'action.delete': 'Delete…',
+      'action.deleteDirectory': 'Delete folder…',
+      'action.clearSessions': 'Clear sessions…',
       'action.viewBlockers': 'View reason',
       'action.deleteSelected_one': 'Delete selected ({count})',
       'action.deleteSelected_other': 'Delete selected ({count})',
+      'action.deleteSelectedWorkspaces_one': 'Delete selected workspaces ({count})',
+      'action.deleteSelectedWorkspaces_other': 'Delete selected workspaces ({count})',
       'action.clearSelection': 'Clear selection',
       'action.restore': 'Restore',
       'action.purge': 'Delete permanently',
-      'action.purgeConfirm': 'Confirm permanent delete',
+      'action.purgeConfirm': 'Confirm permanent deletion',
       'action.undoDelete': 'Undo delete',
       'action.cancelUndo': 'Cancel undo',
       'action.retryFailedRestore_one': 'Retry the {count} failed restore',
@@ -1085,8 +1122,10 @@ window.__ModuleLoader__.load({
       'deferred.notice_other': '{count} scheduled deletions · run automatically at the next DSH start',
       'deferred.show': 'Show',
       'deferred.hide': 'Hide',
-      'deferred.cancelAll': 'Cancel all',
+      'deferred.cancelAll': 'Cancel all scheduled deletions',
       'deferred.cancelAllConfirm': 'Confirm cancel all',
+      'deferred.cancelEntry': 'Cancel this scheduled deletion',
+      'deferred.cancelEntryConfirm': 'Confirm cancel',
       'deferred.cancelConfirm': 'Confirm cancel',
       'deferred.cancelArmed': 'Confirmation required: activate again to cancel this scheduled deletion.',
       'deferred.cancelAllArmed': 'Confirmation required: activate again to cancel every scheduled deletion.',
@@ -1260,9 +1299,12 @@ window.__ModuleLoader__.load({
       'toast.deleteTrash_other': 'Moved {count} items to the trash, {size} total',
       'toast.deletePermanent_one': 'Permanently deleted {count} item, {size} total',
       'toast.deletePermanent_other': 'Permanently deleted {count} items, {size} total',
-      'toast.deleteMixed_one': 'Done: {count} item, {size} total ({trashed} moved to the trash)',
-      'toast.deleteMixed_other': 'Done: {count} items, {size} total ({trashed} moved to the trash)',
-      'toast.forceNote': '; force deletion closes only Sessions in this process',
+      'toast.deleteMixed_one': 'Moved {trashed} to trash and permanently deleted {perm} (total {count}, {size})',
+      'toast.deleteMixed_other': 'Moved {trashed} to trash and permanently deleted {perm} (total {count}, {size})',
+      'toast.forceNote': '; force deletion closes Sessions in this process and removes their logs',
+      'toast.cachePending_one': '; {count} projection-cache record not cleared',
+      'toast.cachePending_other': '; {count} projection-cache records not cleared',
+      'toast.undoFailed': 'Could not undo the deletion; retry from the trash',
       'dialog.includeSessions': 'Also delete session logs inside this folder',
       'dialog.includeDescendants': 'Also delete its subagent sessions',
       'dialog.descendants.autoOff': '“Also delete its subagent sessions” was turned off automatically: an un-checked subagent session must be kept. Re-check the subagent sessions to enable it again.',
@@ -1271,16 +1313,24 @@ window.__ModuleLoader__.load({
       'dialog.confirm.mismatch': 'The folder name does not match',
       'dialog.typedReset': 'The review changed, so the typed folder name was cleared; type it again.',
       'dialog.force.toggle': 'Force-delete in-use sessions',
-      'dialog.force.hint': 'Only applies to sessions that are open but not running; turning it on closes those sessions in this process before removing their logs. Stop a running session first; if a blocker remains after turning it on, restart DSH once.',
-      'dialog.force.active': 'Force deletion is on. These sessions in this process are closed first and their logs are removed, so they leave this window\'s session list immediately. If another DSH process has the same session open, it may keep it until that process closes or restarts.',
+      'dialog.force.hint': 'Only applies to sessions open but not running in this process; turning it on closes those sessions in this process before removing their logs. Stop a running session first; a session another DSH process is writing still blocks deletion until that process closes it.',
+      'dialog.force.active': 'Force deletion is on. These sessions in this process are closed first and their logs are removed, so they leave this window\'s session list immediately.',
       'dialog.force.warning': 'These sessions are in use and will be closed and deleted:',
       'dialog.force.affected_one': '{count} session affected',
       'dialog.force.affected_other': '{count} sessions affected',
       'dialog.force.runningBlocked': 'A running session still blocks deletion; stop it first.',
-      'dialog.force.doneNote': 'Force deletion closed the sessions open in this process and removed their logs; if another DSH process had one open, it may still show it until that process restarts.',
+      'dialog.force.doneNote': 'Force deletion closed the sessions open in this process and removed their logs.',
       'dialog.footer.delete': 'Delete',
       'dialog.footer.clear': 'Clear sessions',
       'dialog.footer.forceDelete': 'Force delete',
+      'dialog.footer.deletePermanent': 'Delete permanently (cannot undo)',
+      'dialog.footer.deleteTrash': 'Move to trash',
+      'dialog.footer.clearTrash': 'Clear sessions (to trash)',
+      'dialog.footer.clearPermanent': 'Permanently clear sessions',
+      'dialog.footer.forceDeletePermanent': 'Force permanent delete',
+      'dialog.permAck': 'I understand that {count} session logs (including subagents) will be permanently deleted and cannot be restored',
+      'dialog.permAckPlain': 'I understand that {count} session logs will be permanently deleted and cannot be restored',
+      'dialog.timeoutRefresh': 'Refresh inventory and review again',
       'dialog.items.workspace': 'Workspace folder',
       'dialog.items.session': 'Session',
       'dialog.items.subagent': 'Subagent session',
@@ -1402,6 +1452,8 @@ window.__ModuleLoader__.load({
       'warn.SCAN_TRUNCATED': 'The scan budget was reached; the shown size is a lower bound.',
       'warn.LARGE_TARGET': 'The target is over 1 GB, so deletion may take a while.',
       'warn.FORCED_LIVE_SESSION': 'This session is in use in this app run; force deletion closes it and removes its log.',
+      'warn.DEFERRED_ALREADY_APPLIED': 'The targets of this scheduled entry are already gone; treated as applied by the previous start.',
+      'error.DEFERRED_ALREADY_APPLIED': 'The targets of this scheduled entry are already gone; treated as applied by the previous start.',
       'warn.SESSIONS_FROM_DIR': 'Some session logs live elsewhere but use this folder as their working directory; they will lose their grouping.',
       'warn.SESSION_HAS_DESCENDANTS': 'This session has subagent sessions, which will be deleted too.',
       'warn.SESSION_NOT_DELETABLE': 'A session with an unrecognizable stored layout was skipped instead of failing the whole plan.',
@@ -2540,6 +2592,42 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Permanent-deletion acknowledgement facts for one review (0.7.0, P1-3 + P3).
+     *
+     * A permanent review covering more than one Session log needs the light acknowledgement.
+     * A workspace clear covers the whole pre-flight (`clear.total`), which can span several
+     * batches, so the count is the larger of that total and the logs in the current plan; the
+     * "including subagents" copy is used only when the plan really carries a descendant log,
+     * otherwise it would claim something the reviewed set does not hold.
+     * @param {object} state - dialog snapshot.
+     * @param {object | null} [plan] - current plan; defaults to `state.plan`.
+     * @returns {{ count: number, required: boolean, hasDescendant: boolean, labelKey: string }}
+     */
+    function permanentAckInfo(state, plan) {
+      const current = plan !== undefined ? plan : (state && state.plan ? state.plan : null)
+      const items = current && Array.isArray(current.items) ? current.items : []
+      let sessionCount = 0
+      let hasDescendant = false
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]
+        if (!item || item.kind !== 'session') continue
+        sessionCount += 1
+        if (item.isDescendant === true) hasDescendant = true
+      }
+      const clear = state && state.clear && typeof state.clear === 'object' ? state.clear : null
+      const clearTotal = clear && typeof clear.total === 'number' && isFinite(clear.total) && clear.total > 0
+        ? Math.floor(clear.total)
+        : 0
+      const count = clearTotal > sessionCount ? clearTotal : sessionCount
+      return {
+        count: count,
+        required: !!current && !!(state && state.mode === 'permanent') && count > 1,
+        hasDescendant: hasDescendant,
+        labelKey: hasDescendant ? 'dialog.permAck' : 'dialog.permAckPlain',
+      }
+    }
+
+    /**
      * One delete result folded into the dialog's restore journal (0.6.5).
      *
      * A trash `entryId` is the only id `cleanup.trash.restore` accepts, and the result carries one
@@ -2813,7 +2901,24 @@ window.__ModuleLoader__.load({
 
     function settingsFormHasChanges(t, form, effectiveSettings) {
       const validation = validateSettingsForm(t, form, effectiveSettings)
-      return Object.keys(validation.patch).length > 0
+      // An invalid draft still differs from the saved settings: judging only by `patch` would make
+      // a cleared/invalid numeric field look clean, disabling Save and letting a background load
+      // replace the draft (0.7.0, P2-6).
+      if (Object.keys(validation.fieldErrors).length > 0) return true
+      if (Object.keys(validation.patch).length > 0) return true
+      if (!form || typeof form !== 'object') return false
+      // Text that normalizes to the saved value (for example " 30 ") is still a draft edit, so
+      // compare the raw inputs too. Booleans are compared by value, not by their string form.
+      const baseline = settingsFormFromValues(effectiveSettings)
+      for (const field of SETTINGS_BOOLEAN_FIELDS) {
+        if ((form[field] === true) !== (baseline[field] === true)) return true
+      }
+      for (const field of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
+        const baselineText = typeof baseline[field] === 'string' ? baseline[field] : String(baseline[field] === undefined ? '' : baseline[field])
+        const raw = typeof form[field] === 'string' ? form[field] : String(form[field] === undefined ? '' : form[field])
+        if (raw !== baselineText) return true
+      }
+      return false
     }
 
     /**
@@ -3112,9 +3217,11 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-page-updated{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;font-variant-numeric:tabular-nums}',
       '.dsh-cleanup-summary{display:flex;align-items:center;gap:4px 18px;flex-wrap:wrap;padding:10px 12px;background:var(--dsw-alias-bg-layer-2);border-radius:8px}',
       '.dsh-cleanup-summary-chip{font-size:12px;line-height:18px;font-weight:500;font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-summary-chip-warn{color:var(--dsw-alias-state-warn-primary)}',
+      // Contrast (0.7.0, P2-11): warning/success colour is a marker, never body text. Warning text
+      // keeps the readable primary label colour and carries a semantic edge instead.
+      '.dsh-cleanup-summary-chip-warn{color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-warn-primary);padding-inline-start:6px}',
       '.dsh-cleanup-page-actions{display:flex;align-items:center;gap:8px;max-width:100%;flex-wrap:wrap;justify-content:flex-end}',
-      '.dsh-cleanup-page-foot{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:10px}',
+      '.dsh-cleanup-page-foot{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;border-top:1px solid var(--dsw-alias-border-l1);padding-top:10px}',
       '.dsh-cleanup-tabs{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-cleanup-tab{appearance:none;border:0;background:transparent;font:inherit;font-size:13px;line-height:20px;padding:6px 10px;margin-bottom:-1px;color:var(--dsw-alias-label-secondary);border-bottom:2px solid transparent;cursor:pointer;border-radius:6px 6px 0 0}',
       '.dsh-cleanup-tab:hover{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 5%,transparent)}',
@@ -3122,7 +3229,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;margin-left:5px;padding:0 4px;border-radius:999px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent);color:var(--dsw-alias-brand-primary);font-size:10.5px;line-height:16px;font-variant-numeric:tabular-nums}',
       '.dsh-cleanup-panel{display:flex;flex-direction:column;gap:10px;min-height:120px;min-width:0}',
       '.dsh-cleanup-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;flex-wrap:wrap}',
-      '.dsh-cleanup-list{display:flex;flex-direction:column;gap:8px}',
+      '.dsh-cleanup-list{display:flex;flex-direction:column;gap:8px;list-style:none;margin:0;padding:0}',
       '.dsh-cleanup-item{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);min-width:0}',
       '.dsh-cleanup-item-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}',
       '.dsh-cleanup-item-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}',
@@ -3133,40 +3240,48 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-size{font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.dsh-cleanup-sep{color:var(--dsw-alias-state-idle-primary)}',
       '.dsh-cleanup-badge{flex:none;display:inline-flex;align-items:center;font-size:11px;line-height:16px;padding:0 6px;border-radius:6px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-1)}',
-      '.dsh-cleanup-badge-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent)}',
-      '.dsh-cleanup-badge-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 40%,transparent)}',
-      '.dsh-cleanup-badge-success{color:var(--dsw-alias-state-success-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 40%,transparent)}',
+      '.dsh-cleanup-badge-warn{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 14%,transparent)}',
+      '.dsh-cleanup-badge-error{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 12%,transparent)}',
+      '.dsh-cleanup-badge-success{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-success-primary) 55%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 14%,transparent)}',
       '.dsh-cleanup-badge-brand{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 40%,transparent)}',
       '.dsh-cleanup-badge-idle{color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-check{accent-color:var(--dsw-alias-brand-primary);flex:none;margin:0;width:14px;height:14px;cursor:pointer}',
       '.dsh-cleanup-row-select{display:inline-grid;place-items:center;flex:none;min-width:28px;min-height:28px;cursor:pointer;border-radius:6px}',
-      '.dsh-cleanup-row-select:has(:focus-visible){outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-row-select:has(:focus-visible){outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;font:inherit;font-size:12.5px;line-height:18px;padding:5px 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;white-space:nowrap}',
       '.dsh-cleanup-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}',
-      '.dsh-cleanup-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-btn:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-btn:disabled{color:var(--dsw-alias-state-idle-primary);border-color:var(--dsw-alias-border-l1);cursor:not-allowed;background:transparent}',
       '.dsh-cleanup-btn-sm{padding:3px 10px;font-size:12px;line-height:17px}',
       '.dsh-cleanup-btn-ghost{border-color:transparent;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-btn-ghost:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent);color:var(--dsw-alias-label-primary)}',
-      '.dsh-cleanup-btn-danger{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 8%,transparent)}',
-      '.dsh-cleanup-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 16%,transparent)}',
+      // Outline danger: the red is a border/marker, never the label text. The primary label colour
+      // keeps AA on every layer background in both schemes; no tinted fill at rest (0.7.0, P2-5).
+      '.dsh-cleanup-btn-danger{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 65%,transparent)}',
+      '.dsh-cleanup-btn-danger:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}',
       '.dsh-cleanup-btn-danger:disabled{color:var(--dsw-alias-state-idle-primary);border-color:var(--dsw-alias-border-l1);background:transparent}',
+      // Solid danger for the irreversible permanent-delete confirmation (0.7.0, P1-3/P2-5). A deep
+      // red with the on-colour label keeps >4.5:1 in both schemes; hover darkens further instead of
+      // drifting towards the light label colour, which used to reduce contrast.
+      '.dsh-cleanup-btn-danger-solid{color:var(--dsw-alias-label-on-color);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 65%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 65%,#000)}',
+      '.dsh-cleanup-btn-danger-solid:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,#000);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,#000)}',
+      '.dsh-cleanup-btn-danger-solid:disabled{color:var(--dsw-alias-state-idle-primary);border-color:var(--dsw-alias-border-l1);background:transparent}',
       '.dsh-cleanup-btn-accent{color:var(--dsw-alias-brand-primary);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent)}',
-      // 0.7.0 sidebar workspace header controls (injected into the DSH ui-workspace header).
-      // The native action cluster hugs two 28px icon buttons (max-width 60px); the added toggle
-      // makes three, so the cluster needs 92px while it is present.
+      // Sidebar workspace header control. DSH 0.4 renders the official
+      // `sidebar.workspaces.header.action` slot and sizes the button itself; the width below only
+      // matters to the legacy DOM fallback (installed when that slot is absent), whose marker
+      // attribute below never exists on a Host that declares the slot.
       '.dsh-cleanup-sidebar-action{appearance:none;display:inline-flex;align-items:center;justify-content:center;flex:none;width:28px;height:28px;padding:0;margin:0;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;-webkit-app-region:no-drag}',
       '.dsh-cleanup-sidebar-action:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
       '.dsh-cleanup-sidebar-action:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4176e6));outline-offset:-2px}',
       '.dsh-cleanup-sidebar-action svg{display:block;flex:none;width:16px;height:16px}',
+      // Legacy-fallback-only: the native action cluster hugs two 28px icon buttons (max-width
+      // 60px); the injected toggle makes three, so the cluster needs 92px while it is present.
       '[data-dsh-cleanup-workspace-actions]{max-width:92px!important}',
       '[data-dsh-cleanup-workspace-actions][class*="headerActionsHidden"]{max-width:0!important}',
-      '.dsh-cleanup-sidebar-tooltip{position:fixed;z-index:1100;display:inline-flex;align-items:center;box-sizing:border-box;max-width:min(50vw,calc(100vw - 24px));padding:3px 7px;border-radius:var(--dsw-radius-sm,6px);background:var(--dsw-alias-tooltip-bg,#393939);color:var(--dsw-alias-tooltip-label,#fff);font-size:13px;line-height:20px;white-space:nowrap;pointer-events:none;animation:dsh-cleanup-sidebar-tip-in 150ms var(--ds-ease-in-out,ease)}',
-      '.dsh-cleanup-sidebar-tooltip[hidden]{display:none}',
-      '@keyframes dsh-cleanup-sidebar-tip-in{from{opacity:0}}',
       '.dsh-cleanup-banner{display:flex;align-items:flex-start;gap:10px;padding:8px 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;background:var(--dsw-alias-bg-layer-2)}',
-      '.dsh-cleanup-banner-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 35%,transparent)}',
-      '.dsh-cleanup-banner-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent)}',
+      '.dsh-cleanup-banner-warn{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);border-inline-start:3px solid var(--dsw-alias-state-warn-primary)}',
+      '.dsh-cleanup-banner-error{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,transparent);border-inline-start:3px solid var(--dsw-alias-state-error-primary)}',
       '.dsh-cleanup-banner-text{flex:1;min-width:0}',
       '.dsh-cleanup-state{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:16px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
       '.dsh-cleanup-state-title{color:var(--dsw-alias-label-primary);font-weight:500}',
@@ -3177,7 +3292,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
       '.dsh-cleanup-toolbar-field{display:flex;align-items:center;gap:5px;min-width:0;max-width:100%}',
       '.dsh-cleanup-select{font:inherit;font-size:12.5px;line-height:18px;padding:4px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}',
-      '.dsh-cleanup-select:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-select:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-deferred{display:flex;flex-direction:column;gap:8px}',
       '.dsh-cleanup-deferred-banner{align-items:center}',
       '.dsh-cleanup-deferred-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}',
@@ -3201,26 +3316,32 @@ window.__ModuleLoader__.load({
       // the review above every sheet surface without ever competing with the sheet itself.
       '.dsh-cleanup-overlay-inline{z-index:60}',
       '.dsh-cleanup-backdrop{position:absolute;inset:0;background:var(--dsw-alias-bg-base);opacity:.72}',
-      '.dsh-cleanup-dialog{position:relative;z-index:1;display:flex;flex-direction:column;width:600px;max-width:100%;max-height:calc(100vh - 48px);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;box-shadow:0 18px 48px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font-size:13px;line-height:20px;overflow:hidden}',
+      '.dsh-cleanup-dialog{position:relative;z-index:1;display:flex;flex-direction:column;width:600px;max-width:100%;max-height:calc(100vh - 48px);container:cleanup / inline-size;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);border-radius:14px;box-shadow:0 18px 48px color-mix(in srgb,var(--dsw-alias-label-primary) 16%,transparent);font-size:13px;line-height:20px;overflow:hidden}',
       '.dsh-cleanup-dialog:focus{outline:none}',
       '.dsh-cleanup-dialog-head{display:flex;flex-direction:column;gap:3px;padding:16px 20px 10px}',
       '.dsh-cleanup-dialog-title{margin:0;font-size:15px;line-height:22px;font-weight:600}',
-      '.dsh-cleanup-dialog-sub{color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}',
+      // The target line is a flex row (0.7.0): a long path ellipsizes instead of pushing the
+      // "Open folder" button out of the clip box.
+      '.dsh-cleanup-dialog-sub{display:flex;align-items:center;gap:8px;min-width:0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
+      '.dsh-cleanup-dialog-sub-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}',
+      '.dsh-cleanup-dialog-sub .dsh-cleanup-open{flex:none}',
       '.dsh-cleanup-dialog-body{flex:1;min-height:200px;overflow:auto;padding:2px 20px 14px;display:flex;flex-direction:column;gap:14px}',
       '.dsh-cleanup-dialog-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:10px 20px;border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}',
       '.dsh-cleanup-dialog-footer .dsh-cleanup-progress{margin-right:auto}',
       '.dsh-cleanup-progress{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
       '.dsh-cleanup-section{display:flex;flex-direction:column;gap:8px}',
       '.dsh-cleanup-section-title{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;line-height:17px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
-      '.dsh-cleanup-section-title-error{color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-section-title-error{color:var(--dsw-alias-label-primary);border-inline-start:3px solid var(--dsw-alias-state-error-primary);padding-inline-start:8px}',
       '.dsh-cleanup-notices{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}',
       '.dsh-cleanup-notice{display:flex;align-items:flex-start;gap:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}',
-      '.dsh-cleanup-notice-warn{color:var(--dsw-alias-state-warn-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 32%,transparent)}',
-      '.dsh-cleanup-notice-error{color:var(--dsw-alias-state-error-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,transparent)}',
+      '.dsh-cleanup-notice-warn{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent);border-inline-start:3px solid var(--dsw-alias-state-warn-primary)}',
+      '.dsh-cleanup-notice-error{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 32%,transparent);border-inline-start:3px solid var(--dsw-alias-state-error-primary)}',
+      // The mark stays a semantic marker; only the surrounding text is label-primary.
+      '.dsh-cleanup-notice-error .dsh-cleanup-notice-mark{color:var(--dsw-alias-state-error-primary)}',
       '.dsh-cleanup-blocker-targets{margin-top:3px;overflow-wrap:anywhere}.dsh-cleanup-blocker-targets summary{cursor:pointer}.dsh-cleanup-blocker-targets ul{margin:3px 0;padding-inline-start:20px}',
       '.dsh-cleanup-notice-mark{flex:none;width:14px;text-align:center;font-weight:600}',
       '.dsh-cleanup-totals{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-muted{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-cleanup-muted{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-restore-notice{display:flex;flex-direction:column;gap:2px}',
       '.dsh-cleanup-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace}',
       '.dsh-cleanup-modes{display:flex;align-items:flex-start;gap:8px}',
@@ -3229,20 +3350,24 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-mode-card{display:flex;flex-direction:column;gap:2px;width:100%;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;cursor:pointer;background:transparent;min-width:0}',
       '.dsh-cleanup-mode-active .dsh-cleanup-mode-card{border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,transparent)}',
       '.dsh-cleanup-mode-disabled .dsh-cleanup-mode-card{cursor:not-allowed;opacity:.62}',
-      '.dsh-cleanup-sr:focus-visible+.dsh-cleanup-mode-card{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-sr:focus-visible+.dsh-cleanup-mode-card{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-mode-label{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary)}',
       '.dsh-cleanup-radio{flex:none;width:12px;height:12px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);box-sizing:border-box;margin-top:3px}',
       '.dsh-cleanup-mode-card{flex-direction:row;align-items:flex-start;gap:8px}',
       '.dsh-cleanup-mode-card .dsh-cleanup-mode-text{display:flex;flex-direction:column;gap:2px;min-width:0}',
       '.dsh-cleanup-mode-active .dsh-cleanup-radio{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);box-shadow:inset 0 0 0 2px var(--dsw-alias-bg-layer-1)}',
-      '.dsh-cleanup-mode-note{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-cleanup-mode-note{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-checkrow{display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary);cursor:pointer}',
       // Review rows: one checkbox per reviewed target; the plan items that ride along with it
       // (subagent logs, folder Sessions) collapse underneath instead of flooding the list.
-      '.dsh-cleanup-inline-action{background:none;border:none;padding:0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer}',
+      '.dsh-cleanup-inline-action{display:inline-flex;align-items:center;background:none;border:none;padding:3px 6px;margin:-3px -6px;min-height:24px;border-radius:6px;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer}',
+      '.dsh-cleanup-inline-action:hover:not(:disabled){color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}',
       '.dsh-cleanup-inline-action:disabled{opacity:.5;cursor:default}',
+      // Cascade fix (0.7.0, P2-7): the summary chip is a button carrying both classes; without this
+      // later, more specific rule the generic inline-action reset would win colour/border/font.
+      '.dsh-cleanup-summary-chip-warn.dsh-cleanup-inline-action{color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-warn-primary);padding-inline-start:6px;font-weight:500}',
       '.dsh-cleanup-select-actions{display:flex;align-items:center;gap:12px;margin-left:auto}',
-      '.dsh-cleanup-select-required{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-warn-primary)}',
+      '.dsh-cleanup-select-required{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);font-weight:500}',
       '.dsh-cleanup-target-list{display:flex;flex-direction:column;gap:8px}',
       '.dsh-cleanup-target-block{display:flex;flex-direction:column;gap:6px;min-width:0}',
       '.dsh-cleanup-target{display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);cursor:pointer;min-width:0}',
@@ -3250,7 +3375,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-target-check{accent-color:var(--dsw-alias-brand-primary);flex:none;width:14px;height:14px;margin:2px 0 0;cursor:pointer}',
       '.dsh-cleanup-target-mark{flex:none;width:14px;text-align:center;color:var(--dsw-alias-label-secondary);font-weight:600}',
       '.dsh-cleanup-target-children{display:flex;flex-direction:column;gap:6px;padding-left:24px}',
-      '.dsh-cleanup-target-more{align-self:flex-start;background:none;border:none;padding:0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11.5px;cursor:pointer;text-decoration:underline}',
+      '.dsh-cleanup-target-more{align-self:flex-start;display:inline-flex;align-items:center;background:none;border:none;padding:3px 2px;margin:-3px -2px;min-height:24px;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;text-decoration:underline}',
       '.dsh-cleanup-target-more:disabled{opacity:.6;cursor:default;text-decoration:none}',
       '.dsh-cleanup-target-child-list{display:flex;flex-direction:column;gap:6px}',
       '.dsh-cleanup-tree{display:flex;flex-direction:column;gap:2px;padding:2px 0}',
@@ -3264,7 +3389,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-usage-total{min-width:54px;text-align:right}',
       '.dsh-cleanup-usage-hit{min-width:42px;text-align:right}',
       '.dsh-cleanup-usage-unavailable{flex-basis:100%}',
-      '.dsh-cleanup-usage-error{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-usage-error{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-error-primary);padding-inline-start:6px}',
       '.dsh-cleanup-perm-warning{margin-top:6px}',
       '.dsh-cleanup-session-group{display:flex;flex-direction:column;gap:6px;min-width:0}',
       '.dsh-cleanup-field{display:flex;flex-direction:column;gap:5px}',
@@ -3272,7 +3397,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-input{font:inherit;font-size:13px;line-height:20px;padding:5px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);outline:none;box-sizing:border-box}',
       '.dsh-cleanup-input:focus{border-color:var(--dsw-alias-brand-primary)}',
       '.dsh-cleanup-input[aria-invalid="true"]{border-color:var(--dsw-alias-state-error-primary)}',
-      '.dsh-cleanup-field-error{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-field-error{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-error-primary);padding-inline-start:6px}',
       '.dsh-cleanup-spinner{flex:none;width:13px;height:13px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);border-top-color:var(--dsw-alias-brand-primary);animation:dsh-cleanup-spin .8s linear infinite}',
       '@keyframes dsh-cleanup-spin{to{transform:rotate(360deg)}}',
       '.dsh-cleanup-skeleton{display:flex;flex-direction:column;gap:10px;padding:6px 0}',
@@ -3281,39 +3406,41 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-skeleton-line:nth-child(3){width:64%}',
       '@keyframes dsh-cleanup-pulse{0%,100%{opacity:.55}50%{opacity:1}}',
       '.dsh-cleanup-done{display:flex;flex-direction:column;gap:8px}',
-      '.dsh-cleanup-done-title{font-size:13.5px;line-height:20px;font-weight:600;color:var(--dsw-alias-state-success-primary)}',
+      '.dsh-cleanup-done-title{font-size:13.5px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-primary);border-inline-start:3px solid var(--dsw-alias-state-success-primary);padding-inline-start:8px}',
       '.dsh-cleanup-failed{display:flex;flex-direction:column;gap:8px}',
-      '.dsh-cleanup-failed-title{font-size:13.5px;line-height:20px;font-weight:600;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-failed-title{font-size:13.5px;line-height:20px;font-weight:600;color:var(--dsw-alias-label-primary);border-inline-start:3px solid var(--dsw-alias-state-error-primary);padding-inline-start:8px}',
       '.dsh-cleanup-settings{display:flex;flex-direction:column;gap:14px}',
       '.dsh-cleanup-group{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);min-width:0}',
       '.dsh-cleanup-setting{display:flex;align-items:center;gap:12px;flex-wrap:wrap;min-width:0}',
       '.dsh-cleanup-setting-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}',
       '.dsh-cleanup-setting-label{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary)}',
-      '.dsh-cleanup-setting-hint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-cleanup-setting-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-setting-control{display:flex;align-items:center;gap:6px;flex:none}',
       '.dsh-cleanup-input-sm{width:140px}',
       '.dsh-cleanup-search-input{width:180px}',
       '.dsh-cleanup-session-count{justify-content:flex-start}',
-      '.dsh-cleanup-status-success{color:var(--dsw-alias-state-success-primary);font-size:12px;line-height:18px}',
-      '.dsh-cleanup-status-warn{color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}',
+      '.dsh-cleanup-status-success{color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px}',
+      '.dsh-cleanup-status-success::before{content:"";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:50%;background:var(--dsw-alias-state-success-primary);vertical-align:middle}',
+      '.dsh-cleanup-status-warn{color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px}',
+      '.dsh-cleanup-status-warn::before{content:"";display:inline-block;width:6px;height:6px;margin-inline-end:5px;border-radius:50%;background:var(--dsw-alias-state-warn-primary);vertical-align:middle}',
       '.dsh-cleanup-retention{flex-direction:column;align-items:stretch}',
       '.dsh-cleanup-retention .dsh-cleanup-item-actions{justify-content:flex-start}',
       '.dsh-cleanup-deferred-retained{display:flex;flex-direction:column;gap:6px;padding-top:4px;border-top:1px solid var(--dsw-alias-border-l1)}',
       '.dsh-cleanup-deferred-banner .dsh-cleanup-banner-text{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}',
       '.dsh-cleanup-wizard{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-2);min-width:0}',
-      '.dsh-cleanup-wizard:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.dsh-cleanup-wizard:focus{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-wizard-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}',
       '.dsh-cleanup-wizard-title{margin:0;font-size:13px;line-height:20px;font-weight:600}',
       '.dsh-cleanup-wizard-filters{display:flex;flex-wrap:wrap;gap:10px 14px;margin:0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-width:0}',
       '.dsh-cleanup-wizard-legend{padding:0 4px;font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-wizard-field{display:flex;flex-direction:column;gap:3px;min-width:0}',
       '.dsh-cleanup-wizard-field-label{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}',
-      '.dsh-cleanup-wizard-hint{font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-cleanup-wizard-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-wizard-toggle{display:flex;align-items:center;gap:8px;font-size:12.5px;line-height:18px;cursor:pointer}',
-      '.dsh-cleanup-wizard-capnote{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-secondary)}',
+      '.dsh-cleanup-wizard-capnote{font-size:12px;line-height:18px;color:var(--dsw-alias-label-secondary)}',
       '.dsh-cleanup-wizard-result-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}',
       '.dsh-cleanup-wizard-summary{font-size:12.5px;line-height:18px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}',
-      '.dsh-cleanup-wizard-warn{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-warn-primary)}',
+      '.dsh-cleanup-wizard-warn{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);font-weight:500;text-decoration:underline dotted var(--dsw-alias-state-warn-primary);text-underline-offset:3px}',
       '.dsh-cleanup-wizard-selectbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;line-height:18px}',
       '.dsh-cleanup-wizard-selectall{display:flex;align-items:center;gap:8px;cursor:pointer}',
       '.dsh-cleanup-wizard-results{display:flex;flex-direction:column;gap:8px;min-width:0}',
@@ -3321,7 +3448,7 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-wizard-row{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);min-width:0}',
       '.dsh-cleanup-wizard-row-blocked{opacity:.72}',
       '.dsh-cleanup-wizard-row-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}',
-      '.dsh-cleanup-wizard-blockers{font-size:11.5px;line-height:17px;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-wizard-blockers{font-size:11.5px;line-height:17px;color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-error-primary);padding-inline-start:6px}',
       '.dsh-cleanup-wizard-footer{display:flex;justify-content:flex-end;gap:8px}',
       '.dsh-cleanup-progress-items{font-variant-numeric:tabular-nums}',
       '.dsh-cleanup-progress-elapsed{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary)}',
@@ -3329,9 +3456,11 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-measure-progress progress{width:70px;height:6px;accent-color:var(--dsw-alias-brand-primary)}',
       // The settings sheet can be narrow on a wide monitor. Keep the list responsive to its own width.
       '.dsh-cleanup-page-heading{flex:1 1 300px}',
-      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-select,.dsh-cleanup-input){min-height:32px;min-width:0;max-width:100%;box-sizing:border-box}',
-      '.dsh-cleanup-page .dsh-cleanup-btn{white-space:normal;overflow-wrap:anywhere}',
-      '.dsh-cleanup-page .dsh-cleanup-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      // The dialog renders beside the page in the sheet, so it never inherited these size rules
+      // (0.7.0, P3): scope them to the dialog root too. Neither rule reaches the side panel.
+      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-select,.dsh-cleanup-input),.dsh-cleanup-dialog :is(.dsh-cleanup-btn,.dsh-cleanup-select,.dsh-cleanup-input){min-height:32px;min-width:0;max-width:100%;box-sizing:border-box}',
+      '.dsh-cleanup-page .dsh-cleanup-btn,.dsh-cleanup-dialog .dsh-cleanup-btn{white-space:normal;overflow-wrap:anywhere}',
+      '.dsh-cleanup-page .dsh-cleanup-input:focus-visible,.dsh-cleanup-dialog .dsh-cleanup-input:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
       '.dsh-cleanup-filters{gap:8px 12px;align-items:flex-end}',
       '.dsh-cleanup-filters .dsh-cleanup-toolbar-field:not(.dsh-cleanup-usage-toggle){flex:1 1 130px;flex-direction:column;align-items:stretch;gap:3px}',
       '.dsh-cleanup-filters .dsh-cleanup-toolbar-field.dsh-cleanup-search{flex:2 1 170px}',
@@ -3352,8 +3481,8 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-records :is(.dsh-cleanup-item-meta,.dsh-cleanup-path),.dsh-cleanup-settings .dsh-cleanup-setting-hint{font-size:12px;line-height:18px}',
       '.dsh-cleanup-records .dsh-cleanup-item-actions{gap:4px;min-width:0}',
       '.dsh-cleanup-records .dsh-cleanup-open{padding:0;width:32px;flex-shrink:0}',
-      '.dsh-cleanup-records .dsh-cleanup-purge{color:var(--dsw-alias-state-error-primary);border-color:transparent}',
-      '.dsh-cleanup-purge-warning{grid-column:1/-1;font-size:12px;color:var(--dsw-alias-state-error-primary)}',
+      '.dsh-cleanup-records .dsh-cleanup-purge{color:var(--dsw-alias-label-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 55%,transparent)}',
+      '.dsh-cleanup-purge-warning{grid-column:1/-1;font-size:12px;color:var(--dsw-alias-label-primary);border-inline-start:2px solid var(--dsw-alias-state-error-primary);padding-inline-start:6px}',
       '.dsh-cleanup-row-size{display:grid;justify-items:end;align-content:center;gap:5px;text-align:right;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}',
       '.dsh-cleanup-row-size .dsh-cleanup-size{font-size:13px;font-weight:600;color:var(--dsw-alias-label-primary)}',
       '.dsh-cleanup-size-track{display:flex;width:76px;height:4px;background:var(--dsw-alias-border-l1);border-radius:4px;overflow:hidden}',
@@ -3370,16 +3499,16 @@ window.__ModuleLoader__.load({
       '.dsh-cleanup-settings .dsh-cleanup-setting-control{max-width:100%}',
       // 0.6.3 a11y: one visible focus ring for the controls that relied on the UA default (tabs and
       // inline text buttons were effectively invisible on the coloured cards).
-      '.dsh-cleanup-tab:focus-visible,.dsh-cleanup-inline-action:focus-visible,.dsh-cleanup-target-more:focus-visible,.dsh-cleanup-open:focus-visible,.dsh-cleanup-usage-toggle input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
-      '.dsh-cleanup-tree-node:focus-within,.dsh-cleanup-checkrow:focus-within,.dsh-cleanup-target:focus-within{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-radius:8px}',
-      '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}.dsh-cleanup-sidebar-tooltip{animation:none}}',
-      '@media (max-width:560px){.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-item{flex-wrap:wrap}}',
+      '.dsh-cleanup-tab:focus-visible,.dsh-cleanup-inline-action:focus-visible,.dsh-cleanup-target-more:focus-visible,.dsh-cleanup-open:focus-visible,.dsh-cleanup-usage-toggle input:focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px}',
+      '.dsh-cleanup-tree-node:focus-within,.dsh-cleanup-checkrow:focus-within,.dsh-cleanup-target:focus-within{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:1px;border-radius:8px}',
+      '@media (prefers-reduced-motion:reduce){.dsh-cleanup-spinner{animation:none}.dsh-cleanup-skeleton-line{animation:none;opacity:.8}}',
       '@container cleanup (max-width:560px){',
+      '.dsh-cleanup-modes{flex-direction:column}.dsh-cleanup-item{flex-wrap:wrap}',
       '.dsh-cleanup-page-heading{flex-basis:100%}.dsh-cleanup-page-actions{justify-content:flex-start}',
       '.dsh-cleanup-records .dsh-cleanup-item{grid-template-columns:36px minmax(0,1fr) 88px;gap:4px;padding-inline:2px}',
       '.dsh-cleanup-records .dsh-cleanup-trash-item{grid-template-columns:minmax(0,1fr) 88px}',
       '.dsh-cleanup-records .dsh-cleanup-item-actions{grid-column:1/-1;gap:8px}',
-      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-tab,.dsh-cleanup-select,.dsh-cleanup-input,.dsh-cleanup-row-select,.dsh-cleanup-usage-toggle){min-height:40px}',
+      '.dsh-cleanup-page :is(.dsh-cleanup-btn,.dsh-cleanup-tab,.dsh-cleanup-select,.dsh-cleanup-input,.dsh-cleanup-row-select,.dsh-cleanup-usage-toggle),.dsh-cleanup-dialog :is(.dsh-cleanup-btn,.dsh-cleanup-select,.dsh-cleanup-input){min-height:40px}',
       '.dsh-cleanup-tab{padding-inline:6px}.dsh-cleanup-batchbar{gap:6px;padding:6px}.dsh-cleanup-batchbar-text{flex-basis:100%}',
       '.dsh-cleanup-banner{flex-wrap:wrap}.dsh-cleanup-banner:not(.dsh-cleanup-retention)>.dsh-cleanup-banner-text{flex-basis:200px}.dsh-cleanup-usage{flex-wrap:wrap;margin-left:0;gap:4px}',
       '.dsh-cleanup-wizard-field{max-width:100%}.dsh-cleanup-wizard-footer{flex-wrap:wrap}',
@@ -3430,11 +3559,58 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'dsh-cleanup-sep', 'aria-hidden': 'true' }, '·')
     }
 
-    /** Focus trap used by the modal: Tab wraps inside the dialog. */
+    /**
+     * Keyboard repeat guard for two-step (arm, then confirm) destructive controls (0.7.0, P1-6).
+     * A held Enter/Space repeats `keydown` faster than the cooldown; every repeat is swallowed so a
+     * second activation needs a fresh press. `keyup` is not required because the first activation
+     * also moves focus to the paired Cancel button (see the trash/deferred panels).
+     */
+    function ignoreRepeatedActivation(event) {
+      if (!event || event.repeat !== true) return
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
+      if (typeof event.preventDefault === 'function') event.preventDefault()
+      if (typeof event.stopPropagation === 'function') event.stopPropagation()
+    }
+
+    /**
+     * Move keyboard focus to the paired Cancel button after a two-step destructive control arms
+     * (0.7.0, P1-6). React's `autoFocus` only fires when the button mounts, while a row's Cancel
+     * button can reuse the previous button node; this explicit post-commit move always lands.
+     * @param {Element | null} container - root to search inside.
+     * @param {string} [scope] - optional `data-dsh-cleanup-disarm` value.
+     */
+    function focusArmedDisarm(container, scope) {
+      if (!container || typeof container.querySelector !== 'function') return
+      const selector = typeof scope === 'string' && scope !== ''
+        ? '[data-dsh-cleanup-disarm="' + scope + '"]'
+        : '[data-dsh-cleanup-disarm]'
+      let target = null
+      try { target = container.querySelector(selector) } catch (error) { target = null }
+      if (!target || typeof target.focus !== 'function') return
+      try {
+        target.focus({ preventScroll: true })
+      } catch (error) {
+        try { target.focus() } catch (ignored) { /* focus is best effort */ }
+      }
+    }
+
+    /** True when `a` precedes `b` in document order (numeric flags keep this DOM-global free). */
+    function precedesInDocument(a, b) {
+      if (!a || !b || typeof a.compareDocumentPosition !== 'function') return false
+      // Node.DOCUMENT_POSITION_FOLLOWING = 4: `b` follows `a`.
+      return (a.compareDocumentPosition(b) & 4) !== 0
+    }
+
+    /**
+     * Focus trap used by the modal: Tab wraps inside the dialog (0.7.0, P2-10). The selector includes
+     * `<summary>` and contenteditable nodes, and the wrap is decided by document order against the
+     * first/last focusable element rather than membership in the queried list, so a summary (or any
+     * other natively focusable element) cannot be yanked back to the top on Tab.
+     */
     function trapFocus(event, container) {
       if (!container) return
       const candidates = container.querySelectorAll(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
       )
       const focusable = Array.prototype.filter.call(candidates, function (node) {
         return node.offsetParent !== null || node === document.activeElement
@@ -3446,17 +3622,22 @@ window.__ModuleLoader__.load({
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
       const active = document.activeElement
-      // The dialog container itself is tabbable (tabIndex -1) but is not in the
-      // focusable list, so a first Tab from it must still land inside the dialog.
-      const inside = focusable.indexOf(active) !== -1
+      // The dialog container itself is tabbable (tabIndex -1) but is not in the focusable list, so
+      // a first Tab from it must still land inside the dialog. Out-of-container focus is pulled
+      // back as well.
+      const inside = !!active && (typeof container.contains === 'function' ? container.contains(active) : false)
       if (event.shiftKey) {
-        if (active === first || !inside) {
+        const atOrBeforeFirst = active === first || !inside || active === container || !precedesInDocument(first, active)
+        if (atOrBeforeFirst) {
           event.preventDefault()
           last.focus()
         }
-      } else if (!inside || active === last) {
-        event.preventDefault()
-        first.focus()
+      } else {
+        const atOrAfterLast = active === last || !inside || active === container || !precedesInDocument(active, last)
+        if (atOrAfterLast) {
+          event.preventDefault()
+          first.focus()
+        }
       }
     }
 
@@ -4280,10 +4461,84 @@ window.__ModuleLoader__.load({
       const permanentNote = permanentMultipleDirectories
         ? t('dialog.mode.permMulti')
         : (!permanentAllowed ? t('dialog.mode.permDisabled') : null)
+      // P1-3/P3: a permanent review that will destroy more than one Session log needs one light
+      // acknowledgement. A clear counts the whole pre-flight total; the "including subagents"
+      // copy is reserved for a plan that really contains descendant logs.
+      const ackInfo = permanentAckInfo(state, plan)
+      const permAckRequired = ackInfo.required
       const typed = state.typed
       const mismatch = confirmation !== null && typed.length > 0 && typed.trim() !== String(confirmation.expected)
 
       const children = []
+
+      // 0.7.0 (P2-10): the deletion mode is the first thing in the body, ahead of the long target
+      // list. `modeNotice` is a live region so an automatic permanent -> trash fallback is
+      // announced, not only drawn.
+      children.push(h('div', { className: 'dsh-cleanup-section', key: 'mode' },
+        h('div', { className: 'dsh-cleanup-section-title', id: context.modeLabelId }, t('dialog.mode.label')),
+        h('div', { className: 'dsh-cleanup-modes', role: 'radiogroup', 'aria-labelledby': context.modeLabelId },
+          renderModeOption(t, {
+            mode: 'trash',
+            label: t('dialog.mode.trash'),
+            active: state.mode === 'trash',
+            blocked: false,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+          renderModeOption(t, {
+            mode: 'permanent',
+            label: t('dialog.mode.perm'),
+            active: state.mode === 'permanent',
+            blocked: permanentBlocked,
+            note: permanentNote,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+        ),
+        h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
+        // 0.6.0: permanent mode is destructive on a different level than the trash; state the
+        // irreversibility next to the selector, not only in the hint. Session reviews default to
+        // permanent (0.7.0); workspace reviews and clears still default to trash.
+        state.mode === 'permanent'
+          ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+            h('span', null, t('dialog.mode.permIrreversible')),
+          )
+          : null,
+        permAckRequired
+          ? h('label', { className: 'dsh-cleanup-checkrow', key: 'perm-ack' },
+            h('input', {
+              type: 'checkbox',
+              className: 'dsh-cleanup-check',
+              checked: state.permAck === true,
+              disabled: semanticsLocked,
+              onChange: function (event) { context.onPermAck(event.target.checked) },
+            }),
+            h('span', null, t(ackInfo.labelKey, { count: formatNumber(ackInfo.count) })),
+          )
+          : null,
+        state.modeNotice === true
+          ? h('div', {
+            className: 'dsh-cleanup-notice',
+            key: 'mode-notice',
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-atomic': 'true',
+          },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
+            h('span', null, t(state.modeNoticeReason === 'permanent-disabled'
+              ? 'dialog.mode.permDisabledNotice'
+              : 'dialog.mode.permAutoTrash')),
+          )
+          : null,
+        // The typed confirmation can disappear with the new plan (permanent -> trash); explain the
+        // lost input here because the input itself is no longer rendered (0.6.3 D).
+        state.typedReset === true && confirmation === null
+          ? h('div', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
+          : null,
+      ))
 
       children.push(h('div', { className: 'dsh-cleanup-section', key: 'targets' },
         h('div', { className: 'dsh-cleanup-section-title' },
@@ -4501,54 +4756,6 @@ window.__ModuleLoader__.load({
         ))
       }
 
-      children.push(h('div', { className: 'dsh-cleanup-section', key: 'mode' },
-        h('div', { className: 'dsh-cleanup-section-title', id: context.modeLabelId }, t('dialog.mode.label')),
-        h('div', { className: 'dsh-cleanup-modes', role: 'radiogroup', 'aria-labelledby': context.modeLabelId },
-          renderModeOption(t, {
-            mode: 'trash',
-            label: t('dialog.mode.trash'),
-            active: state.mode === 'trash',
-            blocked: false,
-            disabled: semanticsLocked,
-            groupName: context.modeGroupName,
-            onChange: context.onMode,
-          }),
-          renderModeOption(t, {
-            mode: 'permanent',
-            label: t('dialog.mode.perm'),
-            active: state.mode === 'permanent',
-            blocked: permanentBlocked,
-            note: permanentNote,
-            disabled: semanticsLocked,
-            groupName: context.modeGroupName,
-            onChange: context.onMode,
-          }),
-        ),
-        h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
-        // 0.6.0: permanent mode is destructive on a different level than the trash; state the
-        // irreversibility next to the selector, not only in the hint. Session reviews default to
-        // permanent (0.7.0); workspace reviews and clears still default to trash.
-        state.mode === 'permanent'
-          ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
-            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
-            h('span', null, t('dialog.mode.permIrreversible')),
-          )
-          : null,
-        state.modeNotice === true
-          ? h('div', { className: 'dsh-cleanup-notice', key: 'mode-notice' },
-            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
-            h('span', null, t(state.modeNoticeReason === 'permanent-disabled'
-              ? 'dialog.mode.permDisabledNotice'
-              : 'dialog.mode.permAutoTrash')),
-          )
-          : null,
-        // The typed confirmation can disappear with the new plan (permanent -> trash); explain the
-        // lost input here because the input itself is no longer rendered (0.6.3 D).
-        state.typedReset === true && confirmation === null
-          ? h('div', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
-          : null,
-      ))
-
       if (hasWorkspaceTarget) {
         children.push(h('label', { className: 'dsh-cleanup-checkrow', key: 'include-sessions' },
           h('input', {
@@ -4608,6 +4815,32 @@ window.__ModuleLoader__.load({
       const code = item && typeof item.code === 'string' ? item.code : null
       const message = item && typeof item.message === 'string' ? item.message : ''
       return localizedCode(t, 'error', code, message)
+    }
+
+    /**
+     * Successful Session removals whose projection-cache record could not be dropped (0.7.0, P2-4).
+     * The Host reports this as `cacheDropped: false` and never fails the deletion over it, so the
+     * result has to say it somewhere; a failed or workspace item never carries the flag.
+     */
+    function cachePendingCount(items, capabilities) {
+      // The Host reports `cacheDropped: false` for "no projection cache capability" too (no storage
+      // domain), so a pending cache record is only reportable when this Host actually has one.
+      if (!capabilities || capabilities.projectionCache !== true) return 0
+      const list = Array.isArray(items) ? items : []
+      let count = 0
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].cacheDropped === false) count += 1
+      }
+      return count
+    }
+
+    /**
+     * The shared `toast.cachePending` copy without its leading separator: the toast appends it with
+     * a semicolon after another sentence, the done view shows it as a standalone muted line.
+     */
+    function cachePendingText(t, count) {
+      const text = plural(t, 'toast.cachePending', count)
+      return typeof text === 'string' ? text.replace(/^[\s;；]+/, '') : text
     }
 
     /**
@@ -4690,6 +4923,9 @@ window.__ModuleLoader__.load({
       const count = typeof done.count === 'number' ? done.count : 0
       const bytes = typeof done.bytes === 'number' ? done.bytes : 0
       const failed = typeof done.failed === 'number' ? done.failed : 0
+      // The controller only adds to `clear.done.cachePending` when this Host has the projection-cache
+      // capability, so the folded count is already capability-gated (0.7.0, P3).
+      const cachePending = typeof done.cachePending === 'number' && done.cachePending > 0 ? done.cachePending : 0
       const skipped = typeof clear.skipped === 'number' ? clear.skipped : 0
       const excluded = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
       const stop = clear.stop && typeof clear.stop === 'object' ? clear.stop : null
@@ -4733,6 +4969,9 @@ window.__ModuleLoader__.load({
       }
       if (failed > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'failed' }, plural(t, 'dialog.done.partial', failed)))
+      }
+      if (cachePending > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cache-pending' }, cachePendingText(t, cachePending)))
       }
       if (journal.entries.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
@@ -4791,6 +5030,7 @@ window.__ModuleLoader__.load({
       const succeeded = trashed + deleted
       const allFailed = succeeded === 0 && failed > 0
       const items = result && Array.isArray(result.items) ? result.items : []
+      const cachePending = cachePendingCount(items, state.capabilities)
       // 0.6.5: the restore journal proves which moved items carry a trash entry, including a failed
       // item whose payload moved first; the body says what Undo does not cover.
       const journal = restoreJournalOf(state)
@@ -4865,6 +5105,9 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.done.partial', failed)),
         ))
+      }
+      if (cachePending > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cache-pending' }, cachePendingText(t, cachePending)))
       }
       if (journal.failedItems.length > 0) {
         children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))
@@ -5187,21 +5430,25 @@ window.__ModuleLoader__.load({
       useEffect(function () {
         if (!api) return undefined
         return function () {
-          // A sheet-hosted dialog unmounts with its sheet: closing the settings panel must
-          // drop the review and hand focus back, but it must not tear down a dialog the
-          // overlay copy is still presenting.
+          const snapshot = api.dialogStore.getSnapshot()
+          // Only the copy that owns the current surface may tear the review down: an overlay review
+          // opened while the sheet closed (and vice versa) belongs to the other copy and survives.
+          if (snapshot.surface !== surface) return
+          // P1-5 (0.7.0): a delete/queue/undo already on the wire is not cancelled by an overlay or
+          // sheet unmount. The Host keeps executing; aborting would stop the batch halfway and lose
+          // the results. Keep the state so any re-mount shows the settled result; a clean result
+          // still closes itself with a toast (0.7.0).
+          if (
+            snapshot.phase === 'deleting'
+            || snapshot.phase === 'deferring'
+            || snapshot.undoBusy === true
+          ) {
+            api.dialogStore.setState({ keepSummary: true })
+            return
+          }
+          // A sheet-hosted review dies with the sheet, but an overlay review must not tear down a
+          // dialog the settings copy is still presenting (and vice versa).
           if (surface === 'settings') {
-            // Only a sheet-hosted review dies with the sheet; an overlay review opened while the sheet
-            // happened to be open belongs to the other copy and must survive it.
-            const snapshot = api.dialogStore.getSnapshot()
-            if (snapshot.surface !== 'settings') return
-            // A delete already on the wire is not cancelled by closing the sheet: its result would be
-            // lost while the Host keeps executing. Keep the state so reopening the page shows a
-            // partial/failed result; a clean result closes itself with a toast (0.7.0).
-            if (snapshot.phase === 'deleting' || snapshot.phase === 'deferring') {
-              api.dialogStore.setState({ keepSummary: true })
-              return
-            }
             api.closeDialog()
             return
           }
@@ -5288,14 +5535,23 @@ window.__ModuleLoader__.load({
       const deletingItemCount = plan && Array.isArray(plan.items) ? plan.items.length : 0
       const confirmation = plan && isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
       const typedMatches = confirmation === null || state.typed.trim() === String(confirmation.expected)
-      const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false
       const forceDelete = plan !== null && plan.force === true
+      // P1-3/P3: the acknowledgement is required for the same set the body describes (clear total
+      // or planned Session logs); deferring the irreversible action must not bypass it.
+      const permAckRequired = permanentAckInfo(state, plan).required
+      const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false || (permAckRequired && state.permAck !== true)
+      // The irreversible action says what it does (P1-3): permanent/trash, clear/delete, force.
+      const confirmLabel = state.clear !== null
+        ? t(state.mode === 'permanent' ? 'dialog.footer.clearPermanent' : 'dialog.footer.clearTrash')
+        : (forceDelete
+          ? t(state.mode === 'permanent' ? 'dialog.footer.forceDeletePermanent' : 'dialog.footer.forceDelete')
+          : t(state.mode === 'permanent' ? 'dialog.footer.deletePermanent' : 'dialog.footer.deleteTrash'))
       const deferrability = planDeferrability(plan)
       // A workspace clear normally plans one batch that is immediately deletable, so queueing is
       // withheld; when nothing can run now (every row waits for a restart) the queue is the only
       // useful action and is offered instead.
       const canDefer = deferrability.canDefer && (state.clear === null || state.clear.deletable === 0)
-      const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false
+      const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false || (permAckRequired && state.permAck !== true)
       const canDismiss = busy === false && restoring === false
       // 0.6.3 result controls (SPEC §9 "done"): the dialog can open the Trash tab only when its
       // host page passed a tab switcher (the settings surface does; the shell.overlay copy has no
@@ -5354,10 +5610,10 @@ window.__ModuleLoader__.load({
           h('button', {
             key: 'delete',
             type: 'button',
-            className: 'dsh-cleanup-btn dsh-cleanup-btn-danger',
+            className: 'dsh-cleanup-btn ' + (state.mode === 'permanent' ? 'dsh-cleanup-btn-danger-solid' : 'dsh-cleanup-btn-danger'),
             disabled: deleteDisabled,
             onClick: api.confirmDelete,
-          }, t(state.clear !== null ? 'dialog.footer.clear' : (forceDelete ? 'dialog.footer.forceDelete' : 'dialog.footer.delete'))),
+          }, confirmLabel),
         ]
       } else if (phase === 'deleting') {
         footer = [
@@ -5490,6 +5746,10 @@ window.__ModuleLoader__.load({
           }, t('action.close')),
         ]
       } else {
+        // 0.7.0 (P3): a delete that timed out may still have finished on the Host. Offer a fresh
+        // inventory + re-plan next to Retry; retrying keeps the plan and clears the typed name.
+        const timeoutRefresh = phase === 'failed' && state.failureStage === 'delete'
+          && state.error !== null && state.error.transport === 'timeout'
         footer = [
           // An oversized review can be narrowed from the failure itself: keep the first 64 planned
           // targets and re-plan, instead of forcing a close and a manual re-selection (SPEC §9).
@@ -5508,6 +5768,14 @@ window.__ModuleLoader__.load({
             className: 'dsh-cleanup-btn',
             onClick: api.closeDialog,
           }, t('action.close')),
+          timeoutRefresh
+            ? h('button', {
+              key: 'timeout-refresh',
+              type: 'button',
+              className: 'dsh-cleanup-btn',
+              onClick: api.refreshAfterTimeout,
+            }, t('dialog.timeoutRefresh'))
+            : null,
           h('button', {
             key: 'retry',
             ref: retryRef,
@@ -5560,6 +5828,7 @@ window.__ModuleLoader__.load({
             onForce: api.setDialogForce,
             onIncludeSessions: api.setIncludeSessions,
             onTyped: api.setTypedText,
+            onPermAck: api.setDialogPermAck,
           }),
         ))
       }
@@ -5643,6 +5912,7 @@ window.__ModuleLoader__.load({
       const state = props.state
       const store = props.store
       const onDelete = props.onDelete
+      const onClear = props.onClear
       const inventory = state.inventory
       const search = state.workspaceSearch
       const sort = state.workspaceSort
@@ -5715,7 +5985,7 @@ window.__ModuleLoader__.load({
               const targets = selected.map(function (id) { return { kind: 'workspace', id: id } })
               onDelete(targets)
             },
-          }, plural(t, 'action.deleteSelected', selected.length)),
+          }, plural(t, 'action.deleteSelectedWorkspaces', selected.length)),
           state.selectionNotice && selected.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
@@ -5751,10 +6021,16 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dsh-cleanup-path', title: typeof row.path === 'string' ? row.path : '' },
               middleEllipsis(typeof row.path === 'string' ? row.path : '', 64)),
             Array.isArray(row.extraPaths) && row.extraPaths.length > 0
-              ? h('div', {
-                className: 'dsh-cleanup-path dsh-cleanup-muted',
-                title: row.extraPaths.join('\n'),
-              }, plural(t, 'workspace.extraDirectories', row.extraPaths.length))
+              ? h('details', {
+                className: 'dsh-cleanup-blocker-targets dsh-cleanup-extra-dirs',
+                key: 'extra-dirs',
+              },
+                h('summary', null, plural(t, 'workspace.extraDirectories', row.extraPaths.length)),
+                h('div', { className: 'dsh-cleanup-muted' }, t('workspace.extraDirectoriesHint')),
+                h('ul', null, row.extraPaths.map(function (extraPath) {
+                  return h('li', { key: extraPath, className: 'dsh-cleanup-path' }, extraPath)
+                })),
+              )
               : null,
             h('div', { className: 'dsh-cleanup-item-meta' },
               count > 0
@@ -5779,12 +6055,20 @@ window.__ModuleLoader__.load({
           ),
           h('div', { className: 'dsh-cleanup-item-actions' },
             openPath && !missing ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('workspace', row.id) } }) : null,
+            onClear && (count > 0 || truncated)
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+                'aria-label': t('a11y.rowAction', { action: t('action.clearSessions'), title: title }),
+                onClick: function () { onClear({ id: row.id, title: title }) },
+              }, t('action.clearSessions'))
+              : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'aria-label': t('a11y.rowAction', { action: t(blocked ? 'action.viewBlockers' : 'action.delete'), title: title }),
+              'aria-label': t('a11y.rowAction', { action: t(blocked ? 'action.viewBlockers' : 'action.deleteDirectory'), title: title }),
               onClick: function () { onDelete([{ kind: 'workspace', id: row.id, title: title, path: row.path }]) },
-            }, t(blocked ? 'action.viewBlockers' : 'action.delete')),
+            }, t(blocked ? 'action.viewBlockers' : 'action.deleteDirectory')),
           ),
         )
       })
@@ -5861,8 +6145,24 @@ window.__ModuleLoader__.load({
       // Escape closes the wizard without dismissing the settings modal around it.
       useEffect(function () {
         if (typeof document === 'undefined') return undefined
+        // 0.7.0 (P2-6): a review dialog opened from this wizard owns Escape. Its overlay is the
+        // durable indicator (the dialog store lives in the controller, not in these props), so do
+        // not consume the event while one is on screen; the dialog's own listener closes only it
+        // and the wizard keeps its filters, selection and focus.
+        function reviewDialogOpen() {
+          try {
+            return typeof document.querySelector === 'function'
+              && document.querySelector('.dsh-cleanup-overlay') !== null
+          } catch (error) {
+            return false
+          }
+        }
         function handleEscape(event) {
           if (event.defaultPrevented || event.key !== 'Escape') return
+          // A held Escape must not close the dialog and then, on the repeat, also close the wizard
+          // underneath it (the overlay is gone by then).
+          if (event.repeat === true) return
+          if (reviewDialogOpen()) return
           event.preventDefault()
           event.stopPropagation()
           store.closeWizard()
@@ -6668,6 +6968,7 @@ window.__ModuleLoader__.load({
       const trash = state.trash
       const actionError = state.actionError
       const confirmPurge = state.confirmPurge === undefined ? null : state.confirmPurge
+      const panelRef = useRef(null)
 
       // An armed "delete permanently" must be disarmed by an outside click,
       // Escape, or the window losing focus; the cooldown itself lives in the store.
@@ -6698,6 +6999,15 @@ window.__ModuleLoader__.load({
           }
         }
       }, [confirmPurge, store])
+
+      // P1-6 (0.7.0): when an arming state opens, move keyboard focus to the paired Cancel button.
+      // `autoFocus` only fires on mount, and a row's Cancel button can reuse the previous button
+      // node, so focus is moved explicitly after the armed render commits.
+      useEffect(function () {
+        if (confirmPurge === null) return undefined
+        focusArmedDisarm(panelRef.current)
+        return undefined
+      }, [confirmPurge])
 
       if (!trash) {
         if (state.trashError) return renderErrorBlock(t, state.trashError, function () { store.loadTrash() })
@@ -6796,6 +7106,8 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'dsh-cleanup-btn',
                 'data-dsh-cleanup-confirm': 'all',
+                'data-dsh-cleanup-disarm': 'all',
+                autoFocus: true,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : null,
@@ -6805,6 +7117,7 @@ window.__ModuleLoader__.load({
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
                 disabled: busy || loading || preparing || purgeReview?.entries === 0 || !!state.trashError,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
+                onKeyDown: ignoreRepeatedActivation,
                 onClick: function () { store.requestPurgeAll() },
               }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
               : null,
@@ -6900,13 +7213,16 @@ window.__ModuleLoader__.load({
           confirmRetry ? h('span', { role: 'status', 'data-dsh-cleanup-confirm': 'retry' },
             plural(t, 'trash.purgeRetryNotice', failures.length)) : null,
           confirmRetry ? h('button', {
-            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+            'data-dsh-cleanup-disarm': 'retry',
+            autoFocus: true,
             onClick: function () { store.setConfirmPurge(null) },
           }, t('action.cancel')) : null,
           failures.length > 0 ? h('button', {
             type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (confirmRetry ? ' dsh-cleanup-btn-danger' : ''),
             disabled: busy || loading || !!state.trashError || confirmAll,
             'data-dsh-cleanup-confirm': confirmRetry ? 'retry' : undefined,
+            onKeyDown: ignoreRepeatedActivation,
             onClick: function () { store.retryPurgeFailures() },
           }, t(confirmRetry ? 'action.purgeConfirm' : 'trash.purgeRetryFailed')) : null,
         )
@@ -6981,7 +7297,7 @@ window.__ModuleLoader__.load({
             lines.push(h('strong', { key: 'warning', 'data-dsh-cleanup-confirm': 'suggest' }, armedNotice))
             retentionActions.push(h('button', {
               key: 'cancel', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'data-dsh-cleanup-confirm': 'suggest', onClick: function () { store.setConfirmPurge(null) },
+              'data-dsh-cleanup-confirm': 'suggest', 'data-dsh-cleanup-disarm': 'suggest', autoFocus: true, onClick: function () { store.setConfirmPurge(null) },
             }, t('action.cancel')))
           }
           retentionActions.push(h('button', {
@@ -6990,6 +7306,7 @@ window.__ModuleLoader__.load({
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
             disabled: busy || loading || confirmAll || !!state.trashError,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
+            onKeyDown: ignoreRepeatedActivation,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
             ? t('action.purgeConfirm')
@@ -7063,6 +7380,8 @@ window.__ModuleLoader__.load({
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                    disabled: busy || loading,
                 'data-dsh-cleanup-confirm': id,
+                'data-dsh-cleanup-disarm': id,
+                autoFocus: true,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : (restoreMode !== null
@@ -7079,6 +7398,7 @@ window.__ModuleLoader__.load({
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm ' + (confirming ? 'dsh-cleanup-btn-danger' : 'dsh-cleanup-purge'),
               disabled: busy || confirmAll,
               'data-dsh-cleanup-confirm': confirming ? id : undefined,
+              onKeyDown: ignoreRepeatedActivation,
               'aria-label': t('a11y.rowAction', {
                 action: confirming ? t('action.purgeConfirm') : t('action.purge'),
                 title: title,
@@ -7105,7 +7425,7 @@ window.__ModuleLoader__.load({
             onClick: function () { store.setTrashOffset(trash.nextOffset) },
           }, t('trash.nextPage')),
         ) : null
-      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
+      return h('div', { className: 'dsh-cleanup-panel', ref: panelRef }, armedStatus, actionStatus,
         toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanners, retentionBanner,
         state.trashError ? null : loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
           : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)
@@ -7180,6 +7500,7 @@ window.__ModuleLoader__.load({
         ? inventoryDeferred.retained
         : 0
       const retainedCount = retained.length > 0 ? retained.length : inventoryRetained
+      const rootRef = useRef(null)
       const retainedConfirm = state.retainedConfirm === undefined ? null : state.retainedConfirm
       const retainedBusy = state.retainedActionBusy !== null && state.retainedActionBusy !== undefined
       const retainedLoaded = state.deferredLoaded === true
@@ -7251,6 +7572,20 @@ window.__ModuleLoader__.load({
         }
       }, [retainedConfirm, store])
 
+      // P1-6 (0.7.0): arming puts keyboard focus on the paired Cancel button, so a held Enter/Space
+      // cannot confirm a second time. Both arms are separate states, so each owns its own focus
+      // move; `autoFocus` stays as the mount-time fallback.
+      useEffect(function () {
+        if (confirmValue === null) return undefined
+        focusArmedDisarm(rootRef.current, 'deferred')
+        return undefined
+      }, [confirmValue])
+      useEffect(function () {
+        if (retainedConfirm === null) return undefined
+        focusArmedDisarm(rootRef.current, 'retained')
+        return undefined
+      }, [retainedConfirm])
+
       // F8: an armed "cancel all" must not survive the queue emptying (or this banner
       // unmounting) — otherwise one later click would cancel a newly queued batch.
       useEffect(function () {
@@ -7314,6 +7649,8 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                 'data-dsh-cleanup-deferred-confirm': 'all',
+                'data-dsh-cleanup-disarm': 'deferred',
+                autoFocus: true,
                 onClick: function () { store.setDeferredConfirm(null) },
               }, t('action.cancel'))
               : null,
@@ -7321,9 +7658,12 @@ window.__ModuleLoader__.load({
               ? h('button', {
                 key: 'cancel-all',
                 type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                // P3: cancelling a scheduled deletion is protective, not destructive; the danger
+                // styling belongs to the deletion, not to calling it off.
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                 disabled: busy,
                 'data-dsh-cleanup-deferred-confirm': confirmAll ? 'all' : undefined,
+                onKeyDown: ignoreRepeatedActivation,
                 onClick: function () { store.requestDeferredCancelAll() },
               }, confirmAll ? t('deferred.cancelAllConfirm') : t('deferred.cancelAll'))
               : null,
@@ -7361,15 +7701,18 @@ window.__ModuleLoader__.load({
           lineChildren.push(h(Sep, { key: 'sep-failed' }))
           lineChildren.push(h('span', { key: 'failed' }, plural(t, 'deferred.lastRunFailed', lastRunStats.failed)))
         }
+        // P3: the last-run summary, its details toggle and the details list share one visibility
+        // condition, so the toggle can never appear under a summary header that is not rendered.
+        const showLastRunDetails = !startupNotice && (!showQueue || expanded)
         const blockChildren = []
-        if (!startupNotice && (!showQueue || expanded)) {
+        if (showLastRunDetails) {
           blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren))
         }
         if (lastRun && typeof lastRun.persistenceError === 'string' && lastRun.persistenceError !== '') {
           blockChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'persistence' },
             t('deferred.persistenceError', { error: lastRun.persistenceError.slice(0, 160) })))
         }
-        if (attention.length > 0) {
+        if (showLastRunDetails && attention.length > 0) {
           blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun-actions', key: 'toggle' },
             h('button', {
               type: 'button',
@@ -7380,7 +7723,7 @@ window.__ModuleLoader__.load({
             }, detailsExpanded ? t('deferred.hideDetails') : t('deferred.showDetails')),
           ))
         }
-        if (detailsExpanded && attention.length > 0) {
+        if (showLastRunDetails && detailsExpanded && attention.length > 0) {
           blockChildren.push(h('ul', { className: 'dsh-cleanup-deferred-results', key: 'results', id: resultsId },
             attention.map(function (result, index) {
               const status = typeof result.status === 'string' && result.status !== '' ? result.status : 'failed'
@@ -7448,7 +7791,8 @@ window.__ModuleLoader__.load({
               const targetsId = listId + '-entry-' + entryIndex + '-targets'
               const confirming = confirmValue === entry.id
               const entryBusy = busy && state.deferredActionBusy === entry.id
-              const cancelAction = confirming ? t('deferred.cancelConfirm') : t('action.cancel')
+              // P3: say what is being called off (the scheduled deletion), not a bare "Cancel".
+              const cancelAction = confirming ? t('deferred.cancelEntryConfirm') : t('deferred.cancelEntry')
               return h('li', { className: 'dsh-cleanup-deferred-entry', key: entry.id || 'entry-' + entryIndex },
                 h('div', { className: 'dsh-cleanup-deferred-entry-main' },
                   h('div', { className: 'dsh-cleanup-item-meta' },
@@ -7476,20 +7820,23 @@ window.__ModuleLoader__.load({
                       className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                       disabled: busy,
                       'data-dsh-cleanup-deferred-confirm': entry.id,
+                      'data-dsh-cleanup-disarm': 'deferred',
                       'aria-describedby': targetsId,
+                      autoFocus: true,
                       onClick: function () { store.setDeferredConfirm(null) },
                     }, t('action.cancel'))
                     : null,
                   h('button', {
                     key: 'cancel',
                     type: 'button',
-                    className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                    className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                     disabled: busy || (confirmAll && !confirming),
                     'data-dsh-cleanup-deferred-confirm': confirming ? entry.id : undefined,
                     'aria-label': t('a11y.rowAction', { action: cancelAction, title: entryTitle }),
                     'aria-describedby': targetsId,
+                    onKeyDown: ignoreRepeatedActivation,
                     onClick: function () { store.requestDeferredCancel(entry.id) },
-                  }, entryBusy ? t('common.working') : (confirming ? t('deferred.cancelConfirm') : t('action.cancel'))),
+                  }, entryBusy ? t('common.working') : cancelAction),
                 ),
               )
             }),
@@ -7566,6 +7913,8 @@ window.__ModuleLoader__.load({
                       className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                       disabled: anyBusy,
                       'data-dsh-cleanup-retained-confirm': armedAction + ':' + record.id,
+                      'data-dsh-cleanup-disarm': 'retained',
+                      autoFocus: true,
                       onClick: function () { store.setRetainedConfirm(null) },
                     }, t('action.cancel'))
                     : null,
@@ -7583,11 +7932,12 @@ window.__ModuleLoader__.load({
                   h('button', {
                     key: 'forget',
                     type: 'button',
-                    className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                    className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                     disabled: anyBusy || (retainedConfirm !== null && armedAction !== 'forget'),
                     'data-dsh-cleanup-retained-confirm': armedAction === 'forget' ? 'forget:' + record.id : undefined,
                     'aria-label': t('a11y.rowAction', { action: forgetLabel, title: rowTitleText }),
                     'aria-describedby': targetsId,
+                    onKeyDown: ignoreRepeatedActivation,
                     onClick: function () { store.requestRetainedForget(record.id) },
                   }, forgetLabel),
                 ),
@@ -7597,7 +7947,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return h('div', { className: 'dsh-cleanup-deferred', role: 'group', 'aria-label': t('deferred.section') },
+      return h('div', { className: 'dsh-cleanup-deferred', role: 'group', 'aria-label': t('deferred.section'), ref: rootRef },
         head,
         errorBanner,
         lastRunBlock,
@@ -7615,12 +7965,15 @@ window.__ModuleLoader__.load({
       const field = props.field
       const error = props.error || null
       const errorId = props.inputId + '-error'
+      const hintId = props.inputId + '-hint'
       const label = settingsFieldLabel(t, field)
       const hintKey = 'settings.field.' + field + 'Hint'
+      const hintText = hasKey(hintKey) ? t(hintKey) : null
+      const describedBy = [hintText !== null ? hintId : null, error ? errorId : null].filter(Boolean).join(' ')
       return h('div', { className: 'dsh-cleanup-setting', key: field },
         h('div', { className: 'dsh-cleanup-setting-main' },
           h('label', { className: 'dsh-cleanup-setting-label', htmlFor: props.inputId }, label),
-          hasKey(hintKey) ? h('div', { className: 'dsh-cleanup-setting-hint' }, t(hintKey)) : null,
+          hintText !== null ? h('div', { className: 'dsh-cleanup-setting-hint', id: hintId }, hintText) : null,
         ),
         h('div', { className: 'dsh-cleanup-setting-control' },
           h('input', {
@@ -7634,7 +7987,7 @@ window.__ModuleLoader__.load({
             value: props.value,
             disabled: props.disabled === true,
             'aria-invalid': error ? 'true' : undefined,
-            'aria-describedby': error ? errorId : undefined,
+            'aria-describedby': describedBy === '' ? undefined : describedBy,
             'aria-label': label,
             onChange: function (event) { props.onChange(event.target.value) },
           }),
@@ -7649,10 +8002,12 @@ window.__ModuleLoader__.load({
       const field = props.field
       const label = settingsFieldLabel(t, field)
       const hintKey = 'settings.field.' + field + 'Hint'
+      const hintId = props.inputId + '-hint'
+      const hintText = hasKey(hintKey) ? t(hintKey) : null
       return h('div', { className: 'dsh-cleanup-setting', key: field },
         h('div', { className: 'dsh-cleanup-setting-main' },
           h('span', { className: 'dsh-cleanup-setting-label', id: props.inputId + '-label' }, label),
-          hasKey(hintKey) ? h('div', { className: 'dsh-cleanup-setting-hint' }, t(hintKey)) : null,
+          hintText !== null ? h('div', { className: 'dsh-cleanup-setting-hint', id: hintId }, hintText) : null,
         ),
         h('div', { className: 'dsh-cleanup-setting-control' },
           h('input', {
@@ -7662,12 +8017,12 @@ window.__ModuleLoader__.load({
             checked: props.checked === true,
             disabled: props.disabled === true,
             'aria-labelledby': props.inputId + '-label',
+            'aria-describedby': hintText !== null ? hintId : undefined,
             onChange: function (event) { props.onChange(event.target.checked) },
           }),
         ),
       )
     }
-
     /** «最近删除» + last-startup line from `inventory.audit` (P1 item 4). */
     function AuditSection(props) {
       const t = props.t
@@ -7815,6 +8170,8 @@ window.__ModuleLoader__.load({
       }
 
       let dirty = false
+      // Settings draft vs. saved values; an invalid draft is dirty too, so Save stays available to
+      // surface the field error and a background load cannot replace it (0.7.0, P2-6).
       try { dirty = settingsFormHasChanges(t, form, settings) } catch (error) { dirty = false }
 
       function fieldInputId(field) {
@@ -7937,7 +8294,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-accent',
-            disabled: busy,
+            disabled: busy || !dirty,
             onClick: function () { store.saveSettings() },
           }, busy ? t('settings.saving') : t('settings.save')),
           h('button', {
@@ -7950,7 +8307,6 @@ window.__ModuleLoader__.load({
         h(AuditSection, { t: t, audit: audit, catalog: catalog, workspaceLabels: workspaceLabels }),
       )
     }
-
     function CleanupPage(props) {
       const api = props.api
       const t = props.t || (api && api.t)
@@ -8075,17 +8431,30 @@ window.__ModuleLoader__.load({
       const summaryChips = summary === null
         ? null
         : h('div', { className: 'dsh-cleanup-summary' },
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'workspaces' },
-            t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
-            t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'workspaces',
+            onClick: function () { store.setTab('workspaces') },
+          }, t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'sessions',
+            onClick: function () { store.setTab('sessions') },
+          }, t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'trash',
+            onClick: function () { store.setTab('trash') },
+          },
             inventory.trash?.unavailable ? t('error.TRASH_UNAVAILABLE') : t('summary.trash', {
               count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
               size: (inventory.trash?.truncated || inventory.trash?.bytesComplete === false ? '≥ ' : '') + formatBytes(summary.trashBytes),
             })),
           summary.deferred > 0
-            ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },
+            ? h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn',
+              key: 'deferred',
+              'aria-expanded': state.deferredExpanded === true ? 'true' : 'false',
+              onClick: function () { store.toggleDeferredExpanded() },
+            },
               t('summary.deferred', { count: formatNumber(summary.deferred) }))
             : null,
         )
@@ -8100,12 +8469,12 @@ window.__ModuleLoader__.load({
       function onTabKeyDown(event) {
         const current = tabNames.indexOf(state.tab)
         if (current < 0) return
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        if (event.key === 'ArrowRight') {
           event.preventDefault()
           const next = tabNames[(current + 1) % tabNames.length]
           store.setTab(next)
           focusTab(next)
-        } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        } else if (event.key === 'ArrowLeft') {
           event.preventDefault()
           const next = tabNames[(current + tabNames.length - 1) % tabNames.length]
           store.setTab(next)
@@ -8159,6 +8528,11 @@ window.__ModuleLoader__.load({
       let panelContent
       if (state.tab === 'workspaces') {
         panelContent = h(WorkspacesPanel, { t, state, store, onDelete, matches, maximum: sizes.maximum,
+          onClear: function (workspace) {
+            if (api && typeof api.openWorkspaceClear === 'function') {
+              api.openWorkspaceClear(workspace, { surface: 'settings' })
+            }
+          },
           onShowSessions: function (id) { store.showWorkspaceSessions(id); focusTab('sessions') },
         })
       } else if (state.tab === 'sessions') {
@@ -8221,8 +8595,19 @@ window.__ModuleLoader__.load({
         : ''
       const retainedNoticeKey = 'retained-notice-' + (retainedNoticeState ? String(retainedNoticeState.seq) : 'none')
       const retainedConfirmState = state.retainedConfirm
+      const retainedTargetLabel = (function () {
+        if (!retainedConfirmState || retainedConfirmState.action !== 'forget') return ''
+        const retainedRows = state.deferred && Array.isArray(state.deferred.retained) ? state.deferred.retained : []
+        const record = retainedRows.find(function (row) { return row && row.id === retainedConfirmState.id })
+        if (!record || !Array.isArray(record.targets) || record.targets.length === 0) return ''
+        return auditTargetsLabel(t, catalog, deferredWorkspaceLabels(inventory), record.targets, 3)
+      })()
       const retainedArmedText = retainedConfirmState && retainedConfirmState.action
-        ? t(retainedConfirmState.action === 'requeue' ? 'deferred.retained.requeueArmed' : 'deferred.retained.forgetArmed')
+        ? (retainedConfirmState.action === 'requeue'
+          ? t('deferred.retained.requeueArmed')
+          : (retainedTargetLabel !== ''
+            ? t('deferred.retained.forgetArmedNamed', { target: retainedTargetLabel })
+            : t('deferred.retained.forgetArmed')))
         : ''
       const retainedArmedKey = 'retained-armed-' + (retainedConfirmState ? String(retainedConfirmState.action) + ':' + String(retainedConfirmState.id) : 'none')
       // P1 item 4: one-time notice for a startup run that is recent and not acknowledged.
@@ -8601,22 +8986,365 @@ window.__ModuleLoader__.load({
     // ------------------------------------------- sidebar workspace header controls
 
     /**
-     * The DSH workspace browser (ui-workspace) has no header-action slot, so the one
-     * expand/collapse-all toggle is mounted at the DOM edge of its header. The browser's
-     * own persisted view store supplies the expansion writes: it is reached through the
-     * public slot ledger (`ctx.slots.entries('sidebar.workspaces')`) and driven with its
-     * declared `setGroupExpanded` action, never by simulated clicks. The button's displayed
-     * state follows the rendered group rows. The controls are removed again by the returned
-     * disposer (plugin unload or hot reload).
+     * Shared expand/collapse-all state for the sidebar workspace header (0.7.0, P2-7).
+     *
+     * DSH 0.4 renders the official `sidebar.workspaces.header.action` slot; older Hosts do not.
+     * Both the slot component and the DOM fallback read this one controller, which resolves the
+     * workspace browser's persisted view store through the public slot ledger
+     * (`ctx.slots.entries('sidebar.workspaces')`) and keeps a single subscription. Expansion is
+     * still driven with the store's declared `setGroupExpanded` action, never by simulated clicks.
+     * The snapshot exposes only what a header toggle needs: is the store available, is the view
+     * grouped, and is any group currently expanded.
      *
      * @param {object} ctx - client plugin context.
      * @param {Function} t - bound translator for the cleanup namespace.
+     * @returns {object} controller (`getSnapshot`, `subscribe`, `ensure`, `view`, `setAllGroups`, `dispose`).
+     */
+    function createWorkspaceExpansionController(ctx, t) {
+      const slots = ctx && ctx.slots
+      const listeners = new Set()
+      let view = null
+      let viewHandle = null
+      let viewUnsubscribe = null
+      let slotsUnsubscribe = null
+      let disposed = false
+      let snapshot = { available: false, grouped: false, expanded: false }
+
+      function readSnapshot() {
+        if (view === null) return { available: false, grouped: false, expanded: false }
+        try {
+          const current = view.getSnapshot()
+          const grouped = !(current && current.groupBy === 'flat')
+          let expanded = false
+          const expansion = current && current.groupExpansion && typeof current.groupExpansion === 'object'
+            ? current.groupExpansion
+            : null
+          if (expansion !== null) {
+            const keys = Object.keys(expansion)
+            for (let i = 0; i < keys.length; i += 1) {
+              if (expansion[keys[i]] === true) { expanded = true; break }
+            }
+          }
+          return { available: true, grouped: grouped, expanded: expanded }
+        } catch (error) {
+          return { available: false, grouped: false, expanded: false }
+        }
+      }
+
+      function publish() {
+        if (disposed) return
+        const next = readSnapshot()
+        if (
+          next.available === snapshot.available
+          && next.grouped === snapshot.grouped
+          && next.expanded === snapshot.expanded
+        ) return
+        snapshot = next
+        for (const listener of Array.from(listeners)) {
+          try { listener() } catch (error) { /* a broken subscriber must not break the header */ }
+        }
+      }
+
+      function resolveView() {
+        if (disposed) return null
+        let entries = []
+        try {
+          entries = slots && typeof slots.entries === 'function' ? slots.entries('sidebar.workspaces') || [] : []
+        } catch (error) {
+          entries = []
+        }
+        let foundHandle = null
+        let found = null
+        for (let index = 0; index < entries.length; index += 1) {
+          const handle = entries[index] && entries[index].store
+          if (!handle || typeof handle.create !== 'function') continue
+          let instance
+          try {
+            instance = handle.create()
+          } catch (error) {
+            continue
+          }
+          if (
+            instance
+            && typeof instance.getSnapshot === 'function'
+            && typeof instance.subscribe === 'function'
+            && instance.actions
+            && typeof instance.actions.setGroupExpanded === 'function'
+          ) {
+            foundHandle = handle
+            found = instance
+            break
+          }
+        }
+        if (found !== view || foundHandle !== viewHandle) {
+          if (viewUnsubscribe !== null) {
+            try { viewUnsubscribe() } catch (error) { /* ignore */ }
+            viewUnsubscribe = null
+          }
+          view = found
+          viewHandle = foundHandle
+          if (view !== null) {
+            try {
+              viewUnsubscribe = view.subscribe(publish)
+            } catch (error) {
+              viewUnsubscribe = null
+            }
+          }
+        }
+        publish()
+        return view
+      }
+
+      /**
+       * Expand or collapse every group key the browser can hold: the ungrouped bucket, every
+       * registered workspace, previously recorded expansion keys and workspace rows already drawn.
+       * One call covers nested Workspace-tree groups too. The official slot path passes no options
+       * and never reads the host DOM: its keys come from the workspace service and the browser's
+       * own expansion record. The legacy DOM fallback opts into `includeDomKeys` to also collect
+       * workspace rows it drew itself (0.7.0, P3).
+       * @param {boolean} expanded - target state.
+       * @param {{ includeDomKeys?: boolean }} [options] - DOM-key escape hatch for the fallback.
+       */
+      function setAllGroups(expanded, options) {
+        const store = resolveView()
+        if (store === null) return
+        const includeDomKeys = !!(options && options.includeDomKeys === true)
+        const keys = []
+        const seen = new Set()
+        const add = function (key) {
+          if (typeof key === 'string' && !seen.has(key)) {
+            seen.add(key)
+            keys.push(key)
+          }
+        }
+        add('')
+        try {
+          const service = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
+          const list = service && service.list
+          const current = list && typeof list.getSnapshot === 'function' ? list.getSnapshot() : null
+          if (current && Array.isArray(current.items)) {
+            for (const item of current.items) {
+              if (item !== null && typeof item === 'object') add(item.workspaceId)
+            }
+          }
+        } catch (error) { /* the workspace service is optional for this additive control */ }
+        try {
+          const current = store.getSnapshot()
+          if (current && current.groupExpansion && typeof current.groupExpansion === 'object') {
+            for (const key of Object.keys(current.groupExpansion)) add(key)
+          }
+        } catch (error) { /* ignore */ }
+        try {
+          if (includeDomKeys && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            const rows = document.querySelectorAll('[data-row-key^="workspace:"]')
+            for (let index = 0; index < rows.length; index += 1) {
+              const raw = rows[index].getAttribute('data-row-key')
+              if (typeof raw === 'string' && raw.indexOf('workspace:') === 0) add(raw.slice('workspace:'.length))
+            }
+          }
+        } catch (error) { /* ignore */ }
+        for (const key of keys) {
+          try {
+            store.actions.setGroupExpanded(key, expanded)
+          } catch (error) { /* one bad action must not leave the rest unset */ }
+        }
+      }
+
+      function subscribe(listener) {
+        if (disposed || typeof listener !== 'function') return function () { }
+        listeners.add(listener)
+        return function () { listeners.delete(listener) }
+      }
+
+      function ensure() {
+        resolveView()
+      }
+
+      function dispose() {
+        if (disposed) return
+        disposed = true
+        listeners.clear()
+        if (viewUnsubscribe !== null) {
+          try { viewUnsubscribe() } catch (error) { /* ignore */ }
+          viewUnsubscribe = null
+        }
+        if (slotsUnsubscribe !== null) {
+          try { slotsUnsubscribe() } catch (error) { /* ignore */ }
+          slotsUnsubscribe = null
+        }
+        view = null
+        viewHandle = null
+      }
+
+      if (slots && typeof slots.subscribe === 'function') {
+        try {
+          slotsUnsubscribe = slots.subscribe('sidebar.workspaces', function () {
+            if (!disposed) resolveView()
+          })
+        } catch (error) {
+          slotsUnsubscribe = null
+        }
+      }
+      resolveView()
+
+      return {
+        getSnapshot: function () { return snapshot },
+        subscribe: subscribe,
+        ensure: ensure,
+        view: resolveView,
+        setAllGroups: setAllGroups,
+        dispose: dispose,
+      }
+    }
+
+    /** 16px list + outward/inward chevrons for the official header slot button (0.7.0, P2-7). */
+    function WorkspaceHeaderActionIcon(props) {
+      const kind = props && props.kind === 'collapse' ? 'collapse' : 'expand'
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+        h('path', { d: 'M2.5 4h5.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M2.5 8h4', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M2.5 12h5.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        kind === 'expand'
+          ? h('path', { d: 'M10.75 5.25L12.5 3.5l1.75 1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' })
+          : h('path', { d: 'M10.75 3.5L12.5 5.25l1.75-1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        kind === 'expand'
+          ? h('path', { d: 'M10.75 10.75L12.5 12.5l1.75-1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' })
+          : h('path', { d: 'M10.75 12.5L12.5 10.75l1.75 1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    /**
+     * The official `sidebar.workspaces.header.action` entry (0.7.0, P2-7): one state-aware
+     * expand/collapse-all button. The Host's own header supplies size, hover and focus treatment;
+     * the plugin class only carries the icon geometry. The button is labelled both for assistive
+     * technology and with a native title (no shared tooltip, no document.body portal).
+     *
+     * @param {object} props - slot props plus the injected `api` and `expansion` controller.
+     */
+    function WorkspaceHeaderAction(props) {
+      const expansion = props && props.expansion
+      const translate = typeof props.t === 'function'
+        ? props.t
+        : (props.api && typeof props.api.t === 'function' ? props.api.t : null)
+      const snapshot = useSyncExternalStore(
+        expansion ? expansion.subscribe : function () { return function () { } },
+        expansion ? expansion.getSnapshot : function () { return { available: false, grouped: false, expanded: false } },
+      )
+      useEffect(function () {
+        if (expansion && typeof expansion.ensure === 'function') expansion.ensure()
+      }, [expansion])
+      if (!expansion || snapshot.available !== true || snapshot.grouped !== true) return null
+      const kind = snapshot.expanded === true ? 'collapse' : 'expand'
+      const fallbackLabel = kind === 'expand' ? 'Expand all projects' : 'Collapse all projects'
+      const label = translate
+        ? translate(kind === 'expand' ? 'sidebar.expandAllProjects' : 'sidebar.collapseAllProjects')
+        : fallbackLabel
+      return h('button', {
+        type: 'button',
+        className: 'dsh-cleanup-sidebar-action dsh-cleanup-sidebar-action-' + kind,
+        title: label,
+        'aria-label': label,
+        'data-dsh-cleanup-sidebar-action': kind === 'expand' ? 'expand-all' : 'collapse-all',
+        onClick: function () { expansion.setAllGroups(kind === 'expand') },
+      }, h(WorkspaceHeaderActionIcon, { kind: kind }))
+    }
+
+    /**
+     * Late fallback for Hosts without the official header slot (0.7.0, P2-7). `slots.inject` only
+     * calls its callback when the owning package declares the slot, so a Host that has it clears
+     * this timer at boot; a Host that never declares it installs the legacy DOM control after
+     * WORKSPACE_HEADER_FALLBACK_MS. A slot declaration arriving after that removes the fallback
+     * again. One disposer owns the timer, the fallback and the shared expansion controller.
+     *
+     * @param {object} ctx - client plugin context.
+     * @param {Function} t - bound translator.
+     * @param {object} expansion - controller from createWorkspaceExpansionController.
+     * @returns {{ markSlotRegistered: Function, installFallback: Function, dispose: Function }}
+     */
+    function createWorkspaceHeaderFallback(ctx, t, expansion) {
+      const slots = ctx && ctx.slots
+      let timer = null
+      let fallbackDispose = null
+      let slotRegistered = false
+      let disposed = false
+
+      function clearTimer() {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+      }
+
+      function disposeFallback() {
+        if (fallbackDispose === null) return
+        const dispose = fallbackDispose
+        fallbackDispose = null
+        try { dispose() } catch (error) { /* best effort */ }
+      }
+
+      function officialSlotDeclared() {
+        try {
+          return !!(slots && typeof slots.spec === 'function'
+            && slots.spec('sidebar.workspaces.header.action') !== undefined)
+        } catch (error) {
+          return false
+        }
+      }
+
+      function installFallback() {
+        if (disposed || slotRegistered || fallbackDispose !== null) return
+        if (typeof document === 'undefined' || !document.body) return
+        if (officialSlotDeclared()) return
+        fallbackDispose = installWorkspaceHeaderControls(ctx, t, expansion)
+      }
+
+      function markSlotRegistered() {
+        slotRegistered = true
+        clearTimer()
+        disposeFallback()
+      }
+
+      function dispose() {
+        if (disposed) return
+        disposed = true
+        clearTimer()
+        disposeFallback()
+        if (expansion && typeof expansion.dispose === 'function') expansion.dispose()
+      }
+
+      if (typeof document !== 'undefined' && !officialSlotDeclared()) {
+        timer = setTimeout(function () {
+          timer = null
+          if (!disposed && !slotRegistered) installFallback()
+        }, WORKSPACE_HEADER_FALLBACK_MS)
+      }
+
+      return { markSlotRegistered: markSlotRegistered, installFallback: installFallback, dispose: dispose }
+    }
+
+    /**
+     * Legacy DOM fallback (Hosts without the official header slot). The browser's own persisted view
+     * store comes from the shared expansion controller. The button's displayed state follows the
+     * rendered group rows; it carries a native `title` (never a tooltip appended to document.body)
+     * and the controls are removed by the returned disposer (plugin unload or hot reload).
+     *
+     * @param {object} ctx - client plugin context.
+     * @param {Function} t - bound translator for the cleanup namespace.
+     * @param {object} expansion - shared expansion controller.
      * @returns {Function} disposer.
      */
-    function installWorkspaceHeaderControls(ctx, t) {
+    function installWorkspaceHeaderControls(ctx, t, expansion) {
       if (typeof document === 'undefined' || !document.body) return function () { }
-      const slots = ctx && ctx.slots
-      if (!slots || typeof slots.entries !== 'function') return function () { }
+      if (!expansion || typeof expansion.view !== 'function' || typeof expansion.setAllGroups !== 'function') {
+        return function () { }
+      }
       const Observer = typeof MutationObserver === 'function'
         ? MutationObserver
         : (typeof window !== 'undefined' && typeof window.MutationObserver === 'function'
@@ -8625,26 +9353,17 @@ window.__ModuleLoader__.load({
       if (typeof Observer !== 'function') return function () { }
 
       const doc = document
-      const win = typeof window !== 'undefined' ? window : null
       const HEADER_SELECTOR = '[data-sidebar-workspace-header]'
       const ACTION_ATTR = 'data-dsh-cleanup-sidebar-action'
       const ACTIONS_ATTR = 'data-dsh-cleanup-workspace-actions'
-      const TIP_DELAY_MS = 500
 
       /** @type {Map<Element, { button: HTMLButtonElement, kind: 'expand' | 'collapse' }>} */
       const records = new Map()
       let disposed = false
       let refreshQueued = false
       let observer = null
-      let view = null
-      let viewHandle = null
-      let viewUnsubscribe = null
       let localeUnsubscribe = null
-      let tip = null
-      let tipTimer = null
-      let tipTimerButton = null
-      let tipButton = null
-      let viewportListenersAttached = false
+      let expansionUnsubscribe = null
 
       function labelFor(kind) {
         try {
@@ -8687,55 +9406,6 @@ window.__ModuleLoader__.load({
         return svg
       }
 
-      /** Resolve the live workspace-browser store instance, keeping one subscription. */
-      function workspaceView() {
-        let foundHandle = null
-        let found = null
-        let entries = []
-        try {
-          entries = slots.entries('sidebar.workspaces') || []
-        } catch (error) {
-          entries = []
-        }
-        for (let index = 0; index < entries.length; index += 1) {
-          const handle = entries[index] && entries[index].store
-          if (!handle || typeof handle.create !== 'function') continue
-          let instance
-          try {
-            instance = handle.create()
-          } catch (error) {
-            continue
-          }
-          if (
-            instance
-            && typeof instance.getSnapshot === 'function'
-            && typeof instance.subscribe === 'function'
-            && instance.actions
-            && typeof instance.actions.setGroupExpanded === 'function'
-          ) {
-            foundHandle = handle
-            found = instance
-            break
-          }
-        }
-        if (found !== view || foundHandle !== viewHandle) {
-          if (viewUnsubscribe !== null) {
-            try { viewUnsubscribe() } catch (error) { /* ignore */ }
-            viewUnsubscribe = null
-          }
-          view = found
-          viewHandle = foundHandle
-          if (view !== null) {
-            try {
-              viewUnsubscribe = view.subscribe(scheduleRefresh)
-            } catch (error) {
-              viewUnsubscribe = null
-            }
-          }
-        }
-        return view
-      }
-
       function isFlatView(store) {
         try {
           const snapshot = store.getSnapshot()
@@ -8745,161 +9415,24 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /**
-       * Every group key the browser can hold: the ungrouped bucket, every registered
-       * workspace, previously recorded expansion keys and workspace rows already drawn.
-       * One call expands or collapses all of them, including nested Workspace-tree groups.
-       */
-      function setAllGroups(expanded) {
-        const store = workspaceView()
-        if (store === null) return
-        const keys = []
-        const seen = new Set()
-        const add = function (key) {
-          if (typeof key === 'string' && !seen.has(key)) {
-            seen.add(key)
-            keys.push(key)
-          }
-        }
-        add('')
-        try {
-          const service = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
-          const list = service && service.list
-          const snapshot = list && typeof list.getSnapshot === 'function' ? list.getSnapshot() : null
-          if (snapshot && Array.isArray(snapshot.items)) {
-            for (const item of snapshot.items) {
-              if (item !== null && typeof item === 'object') add(item.workspaceId)
-            }
-          }
-        } catch (error) { /* the workspace service is optional for this additive control */ }
-        try {
-          const snapshot = store.getSnapshot()
-          if (snapshot && snapshot.groupExpansion && typeof snapshot.groupExpansion === 'object') {
-            for (const key of Object.keys(snapshot.groupExpansion)) add(key)
-          }
-        } catch (error) { /* ignore */ }
-        try {
-          const rows = doc.querySelectorAll('[data-row-key^="workspace:"]')
-          for (let index = 0; index < rows.length; index += 1) {
-            const raw = rows[index].getAttribute('data-row-key')
-            if (typeof raw === 'string' && raw.indexOf('workspace:') === 0) add(raw.slice('workspace:'.length))
-          }
-        } catch (error) { /* ignore */ }
-        for (const key of keys) {
-          try {
-            store.actions.setGroupExpanded(key, expanded)
-          } catch (error) { /* one bad action must not leave the rest unset */ }
-        }
-      }
-
-      function ensureTip() {
-        if (tip !== null) return tip
-        tip = doc.createElement('div')
-        tip.id = 'dsh-cleanup-sidebar-tooltip'
-        tip.className = 'dsh-cleanup-sidebar-tooltip'
-        tip.setAttribute('role', 'tooltip')
-        tip.hidden = true
-        doc.body.appendChild(tip)
-        return tip
-      }
-
-      function clearTipTimer() {
-        if (tipTimer !== null) {
-          clearTimeout(tipTimer)
-          tipTimer = null
-        }
-        tipTimerButton = null
-      }
-
-      function hideTip() {
-        clearTipTimer()
-        if (tipButton !== null) {
-          tipButton.removeAttribute('aria-describedby')
-          tipButton = null
-        }
-        if (tip !== null) {
-          tip.hidden = true
-          tip.style.visibility = ''
-        }
-      }
-
-      function showTip(button) {
-        if (disposed || !button || button.isConnected !== true) return
-        clearTipTimer()
-        if (typeof button.closest === 'function' && button.closest('[class*="headerActionsHidden"]') !== null) return
-        const label = button.getAttribute('aria-label') || ''
-        if (label === '') return
-        const bubble = ensureTip()
-        bubble.textContent = label
-        bubble.hidden = false
-        bubble.style.visibility = 'hidden'
-        const rect = button.getBoundingClientRect()
-        const bubbleRect = bubble.getBoundingClientRect()
-        const margin = 8
-        const viewportWidth = win && typeof win.innerWidth === 'number' ? win.innerWidth : 0
-        const viewportHeight = win && typeof win.innerHeight === 'number' ? win.innerHeight : 0
-        let left = rect.left + rect.width / 2 - bubbleRect.width / 2
-        if (viewportWidth > 0) left = Math.max(margin, Math.min(left, viewportWidth - bubbleRect.width - margin))
-        let top = rect.bottom + 8
-        if (viewportHeight > 0 && top + bubbleRect.height > viewportHeight - margin) {
-          top = rect.top - bubbleRect.height - 8
-        }
-        bubble.style.left = Math.round(left) + 'px'
-        bubble.style.top = Math.round(top) + 'px'
-        bubble.style.visibility = 'visible'
-        if (tipButton !== null && tipButton !== button) tipButton.removeAttribute('aria-describedby')
-        tipButton = button
-        button.setAttribute('aria-describedby', bubble.id)
-      }
-
-      function scheduleTip(button) {
-        if (disposed || !button || button.isConnected !== true) return
-        if (tipButton !== null && tipButton !== button) hideTip()
-        clearTipTimer()
-        tipTimerButton = button
-        tipTimer = setTimeout(function () {
-          tipTimer = null
-          tipTimerButton = null
-          if (!disposed) showTip(button)
-        }, TIP_DELAY_MS)
-      }
-
-      function cancelTip(button) {
-        if (tipTimerButton === button) clearTipTimer()
-        if (tipButton === button) hideTip()
-      }
-
       /** Paint the single toggle as its current state: expand all when none is open, else collapse all. */
       function applyButtonKind(button, kind) {
         button.className = 'dsh-cleanup-sidebar-action dsh-cleanup-sidebar-action-' + kind
         button.setAttribute(ACTION_ATTR, kind === 'expand' ? 'expand-all' : 'collapse-all')
-        button.setAttribute('aria-label', labelFor(kind))
+        // Native tooltip: the plugin must not append nodes to document.body (README promise), and a
+        // title is not announced twice the way aria-label + a same-text describedby would be.
+        const label = labelFor(kind)
+        button.setAttribute('aria-label', label)
+        button.title = label
         while (button.firstChild) button.removeChild(button.firstChild)
         button.appendChild(createIcon(kind))
-        if (tipButton === button && tip !== null) tip.textContent = labelFor(kind)
       }
 
       function createButton(kind) {
         const button = doc.createElement('button')
         button.type = 'button'
         button.addEventListener('click', function () {
-          hideTip()
-          setAllGroups(button.getAttribute(ACTION_ATTR) === 'expand-all')
-        })
-        button.addEventListener('mouseenter', function () { scheduleTip(button) })
-        button.addEventListener('mouseleave', function () { cancelTip(button) })
-        button.addEventListener('focus', function () {
-          let keyboardFocus = true
-          try {
-            if (typeof button.matches === 'function') keyboardFocus = button.matches(':focus-visible')
-          } catch (error) {
-            keyboardFocus = true
-          }
-          if (keyboardFocus) showTip(button)
-        })
-        button.addEventListener('blur', function () { cancelTip(button) })
-        button.addEventListener('keydown', function (event) {
-          if (event.key === 'Escape') hideTip()
+          expansion.setAllGroups(button.getAttribute(ACTION_ATTR) === 'expand-all', { includeDomKeys: true })
         })
         applyButtonKind(button, kind)
         return button
@@ -8944,10 +9477,7 @@ window.__ModuleLoader__.load({
         if (record !== undefined) {
           if (record.button.parentNode === container) container.removeChild(record.button)
           records.delete(container)
-          cancelTip(record.button)
         }
-        if (tipButton !== null && container.contains(tipButton)) cancelTip(tipButton)
-        if (tipTimerButton !== null && container.contains(tipTimerButton)) clearTipTimer()
         const strays = container.querySelectorAll('[' + ACTION_ATTR + ']')
         for (let index = 0; index < strays.length; index += 1) {
           if (strays[index].parentNode === container) container.removeChild(strays[index])
@@ -8963,7 +9493,7 @@ window.__ModuleLoader__.load({
        */
       function refresh() {
         if (disposed) return
-        const store = workspaceView()
+        const store = expansion.view()
         const grouped = store !== null && !isFlatView(store)
         const kind = doc.querySelector('[data-row-key^="workspace:"][aria-expanded="true"]') !== null
           ? 'collapse'
@@ -8975,16 +9505,6 @@ window.__ModuleLoader__.load({
           const container = findActionContainer(header)
           if (container === null) continue
           liveContainers.add(container)
-          // Expanding the inline search hides the native action cluster with a class; a visible
-          // tooltip anchored there must not outlive its button's visibility.
-          if (
-            typeof container.className === 'string'
-            && container.className.indexOf('headerActionsHidden') !== -1
-            && tipButton !== null
-            && container.contains(tipButton)
-          ) {
-            hideTip()
-          }
           const wide = header.querySelector('[class*="sectionLabel"]') !== null
           if (wide && grouped) ensureControls(container, kind)
           else removeControls(container)
@@ -9057,17 +9577,19 @@ window.__ModuleLoader__.load({
         attributes: true,
         attributeFilter: ['aria-expanded'],
       })
+      // The shared controller owns the view-store subscription; its snapshot changes when a group
+      // opens/closes, which re-evaluates the DOM-based toggle state.
+      try {
+        expansionUnsubscribe = expansion.subscribe(scheduleRefresh)
+      } catch (error) {
+        expansionUnsubscribe = null
+      }
       if (ctx.locale && typeof ctx.locale.subscribe === 'function') {
         try {
           localeUnsubscribe = ctx.locale.subscribe(refreshLabels)
         } catch (error) {
           localeUnsubscribe = null
         }
-      }
-      if (win) {
-        win.addEventListener('scroll', hideTip, true)
-        win.addEventListener('resize', hideTip)
-        viewportListenersAttached = true
       }
       refresh()
 
@@ -9078,26 +9600,16 @@ window.__ModuleLoader__.load({
           try { observer.disconnect() } catch (error) { /* ignore */ }
           observer = null
         }
-        if (viewUnsubscribe !== null) {
-          try { viewUnsubscribe() } catch (error) { /* ignore */ }
-          viewUnsubscribe = null
+        if (expansionUnsubscribe !== null) {
+          try { expansionUnsubscribe() } catch (error) { /* ignore */ }
+          expansionUnsubscribe = null
         }
         if (localeUnsubscribe !== null) {
           try { localeUnsubscribe() } catch (error) { /* ignore */ }
           localeUnsubscribe = null
         }
-        hideTip()
         for (const container of Array.from(records.keys())) removeControls(container)
         records.clear()
-        if (tip !== null && tip.parentNode) tip.parentNode.removeChild(tip)
-        tip = null
-        if (win && viewportListenersAttached) {
-          win.removeEventListener('scroll', hideTip, true)
-          win.removeEventListener('resize', hideTip)
-          viewportListenersAttached = false
-        }
-        view = null
-        viewHandle = null
       }
     }
     /**
@@ -9230,7 +9742,9 @@ window.__ModuleLoader__.load({
       function scheduleReviewPlan() {
         clearPlanDebounce()
         abortDialogFetch()
-        if (dialogStore.getSnapshot().phase === 'review') dialogStore.setState({ refreshing: true, typedReset: false })
+        if (dialogStore.getSnapshot().phase === 'review') {
+          dialogStore.setState({ refreshing: true, typedReset: false, permAck: false })
+        }
         planDebounceTimer = setTimeout(function () {
           planDebounceTimer = null
           startPlan()
@@ -9528,6 +10042,7 @@ window.__ModuleLoader__.load({
           nodeSelection: keptNodes.map(function (node) { return node.id }),
           plan: null,
           force: false,
+          permAck: false,
           error: null,
           failureStage: null,
           refreshing: false,
@@ -9602,6 +10117,7 @@ window.__ModuleLoader__.load({
           refreshing: keepReview,
           error: null,
           failureStage: null,
+          permAck: false,
         })
         const planTargets = planRows.map(function (target) { return { kind: target.kind, id: target.id } })
         for (let i = 0; i < explicit.length; i += 1) planTargets.push(explicit[i])
@@ -9678,6 +10194,7 @@ window.__ModuleLoader__.load({
             error: null,
             plan: plan,
             mode: plan.mode === 'permanent' ? 'permanent' : 'trash',
+            permAck: false,
             typed: keepTyped ? currentTyped : '',
             typedReset: keepTyped !== true && currentTyped !== '',
             knownNodes: mergeKnownNodes(state.knownNodes, plan, state.targets),
@@ -9721,6 +10238,9 @@ window.__ModuleLoader__.load({
           selection: targets.map(targetKey),
           capabilities: {
             openPath: !!(deps.capabilities && deps.capabilities.openPath === true),
+            // Needed to decide whether a `cacheDropped: false` result is a real leftover record or
+            // just a Host without a projection-cache storage domain (0.7.0, P3).
+            projectionCache: !!(deps.capabilities && deps.capabilities.projectionCache === true),
           },
         }, restored))
         startPlan()
@@ -9749,7 +10269,7 @@ window.__ModuleLoader__.load({
           truncated: false,
           rounds: 0,
           batches: 0,
-          done: { count: 0, trashed: 0, deleted: 0, bytes: 0, failed: 0 },
+          done: { count: 0, trashed: 0, deleted: 0, bytes: 0, failed: 0, cachePending: 0 },
           // 0.6.5: one growing restore journal for the whole walk, so a multi-batch clear can still
           // undo every moved log from its final summary.
           restore: emptyRestoreJournal(),
@@ -9860,9 +10380,12 @@ window.__ModuleLoader__.load({
        * inside it); the resolved `{ ok, empty?, total? }` only lets the caller answer a malformed
        * menu target with a toast.
        */
-      function openWorkspaceClear(workspace) {
+      function openWorkspaceClear(workspace, options) {
         const workspaceId = workspace && typeof workspace.id === 'string' ? workspace.id : ''
         if (workspaceId === '') return Promise.resolve({ ok: false, reason: 'badTarget' })
+        // The settings page hosts its own copy of the dialog; opening the clear from there must use
+        // that surface or the overlay copy would render behind the settings sheet.
+        const surface = options && options.surface === 'settings' ? 'settings' : 'overlay'
         // A clear already in progress owns the dialog (its folded totals and queue would be lost if a
         // second context-menu action reset the store mid-walk).
         const running = dialogStore.getSnapshot()
@@ -9877,7 +10400,7 @@ window.__ModuleLoader__.load({
         const clear = initialClearState({ id: workspaceId, title: workspace.title })
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
-          surface: 'overlay',
+          surface: surface,
           clear: clear,
         }))
         return runClearPreflight()
@@ -9971,11 +10494,19 @@ window.__ModuleLoader__.load({
         })
       }
 
-      /** Retry the pre-flight of a clear that failed before any batch existed. */
-      function reopenClearPreflight(clear) {
+      /**
+       * Retry the pre-flight of a clear that failed before any batch existed. The surface the
+       * dialog was opened on (settings sheet or shell overlay) must survive the retry: switching
+       * to `overlay` from the settings page hides the dialog behind the sheet (0.7.0, P2-2).
+       */
+      function reopenClearPreflight(clear, surface) {
+        const current = dialogStore.getSnapshot()
+        const nextSurface = surface === 'settings' || surface === 'overlay'
+          ? surface
+          : (current.surface === 'settings' ? 'settings' : 'overlay')
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
-          surface: 'overlay',
+          surface: nextSurface,
           clear: initialClearState({ id: clear.workspaceId, title: clear.title }),
         }))
         void runClearPreflight()
@@ -9985,6 +10516,17 @@ window.__ModuleLoader__.load({
       function stableFocusFallback() {
         if (typeof document === 'undefined') return null
         const selectors = [
+          // 0.7.0 (P2-10): plugin-owned stable controls first. After a successful delete the opener
+          // row is usually gone, so focus lands on the selected page tab (or the page heading)
+          // rather than a host selector that does not exist in the current shell.
+          '.dsh-cleanup-tab[aria-selected="true"]',
+          '.dsh-cleanup-page-title',
+          // Overlay discoveries after a successful delete have no settings page to fall back to;
+          // the plugin's sidebar toggle and the legacy header stay connected, so prefer them over
+          // the host selectors that often do not exist in the current shell (0.7.0, P3).
+          '.dsh-cleanup-sidebar-action',
+          '[data-sidebar-workspace-header] button',
+          '[data-sidebar-workspace-header]',
           '[data-dsh-settings-trigger]',
           '[data-testid="settings-trigger"]',
           '[data-settings-trigger]',
@@ -10050,6 +10592,17 @@ window.__ModuleLoader__.load({
         restoreFocus()
       }
 
+      /**
+       * Close after a success that was already reported (toast or done summary). The opener is
+       * frequently the row or settings section the deletion itself refreshed away, so drop the
+       * captured element and let restoreFocus fall back to a stable control; focusing a detached
+       * button would bounce to #root and restart Tab at the top of the page (0.7.0, P2-10).
+       */
+      function closeDialogAfterSuccess() {
+        returnFocus = null
+        closeDialog()
+      }
+
       function dismissDialog() {
         const state = dialogStore.getSnapshot()
         const phase = state.phase
@@ -10062,6 +10615,18 @@ window.__ModuleLoader__.load({
       }
 
       function disposeDialog() {
+        const state = dialogStore.getSnapshot()
+        // P1-5 (0.7.0): an in-flight delete, queue write or restore walk is never aborted or reset by
+        // a teardown. The Host keeps executing; dropping the state would lose the result and the
+        // undo credentials. Record that a summary should be preserved once it settles and return.
+        if (
+          state.phase === 'deleting'
+          || state.phase === 'deferring'
+          || state.undoBusy === true
+        ) {
+          dialogStore.setState({ keepSummary: true })
+          return
+        }
         clearDoneTimer()
         clearPlanDebounce()
         doneAutoClose = false
@@ -10136,7 +10701,7 @@ window.__ModuleLoader__.load({
             return
           }
           // Nothing is in flight: the failure happened before any batch, so re-run the pre-flight.
-          reopenClearPreflight(state.clear)
+          reopenClearPreflight(state.clear, state.surface)
           return
         }
         if (state.targets.length === 0) {
@@ -10150,6 +10715,27 @@ window.__ModuleLoader__.load({
           deferPlan()
           return
         }
+        // P3 (0.7.0): a delete that timed out may have completed on the Host. Re-planning must not
+        // keep a typed folder confirmation that was given for an inventory that may have changed.
+        const timedOut = state.failureStage === 'delete'
+          && state.error !== null && state.error !== undefined
+          && state.error.transport === 'timeout'
+        if (timedOut) dialogStore.setState({ typed: '', typedReset: false, permAck: false })
+        startPlan()
+      }
+
+      /**
+       * "Refresh inventory and review again" for a delete that timed out (0.7.0, P3). A timeout
+       * only means the client stopped waiting, so re-read the Host state and plan again instead of
+       * retrying the same reviewed set blind. The typed confirmation and acknowledgement are
+       * cleared because the target set may have changed while the Host was still working.
+       */
+      function refreshAfterTimeout() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'failed' || state.failureStage !== 'delete') return
+        if (!state.error || state.error.transport !== 'timeout') return
+        notifyMutation()
+        dialogStore.setState({ typed: '', typedReset: false, permAck: false })
         startPlan()
       }
 
@@ -10168,7 +10754,7 @@ window.__ModuleLoader__.load({
           }
           if (workspaceTargets > 1) return
         }
-        dialogStore.setState({ mode: mode, modeNotice: false, modeNoticeReason: null })
+        dialogStore.setState({ mode: mode, modeNotice: false, modeNoticeReason: null, permAck: false })
         startPlan()
       }
 
@@ -10183,7 +10769,7 @@ window.__ModuleLoader__.load({
         if (state.phase !== 'review' || state.refreshing === true) return
         if (state.clear !== null) return
         if (state.force === (value === true)) return
-        dialogStore.setState({ force: value === true })
+        dialogStore.setState({ force: value === true, permAck: false })
         startPlan()
       }
 
@@ -10191,8 +10777,23 @@ window.__ModuleLoader__.load({
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'review' || state.refreshing === true) return
         if (state.includeSessions === (value === true)) return
-        dialogStore.setState({ includeSessions: value === true })
+        dialogStore.setState({ includeSessions: value === true, permAck: false })
         startPlan()
+      }
+
+      /**
+       * Light acknowledgement for a permanent review covering more than one Session log (0.7.0,
+       * P1-3). The dialog disables its confirm button until this is true; the guard is deliberately
+       * UI-only so `confirmDelete` and the Host contract are unchanged. Every mode/selection/force/
+       * plan change resets it, so an old acknowledgement can never authorize a new target set.
+       * @param {boolean} value - whether the user ticked the acknowledgement.
+       */
+      function setDialogPermAck(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        const next = value === true
+        if (state.permAck === next) return
+        dialogStore.setState({ permAck: next })
       }
 
       /**
@@ -10262,6 +10863,7 @@ window.__ModuleLoader__.load({
         else delete selected[key]
         const patch = selectionPatch(state, Object.keys(selected))
         patch.force = false
+        patch.permAck = false
         // Row/tree coherence (SPEC §9): an un-checked Session row must not leave its known
         // subagent nodes checked, or an explicit re-plan could still name them.
         if (checked !== true && key.indexOf('session:') === 0) {
@@ -10327,6 +10929,7 @@ window.__ModuleLoader__.load({
         const patch = selectionPatch(state, state.selection)
         patch.nodeSelection = nextSelection
         patch.force = false
+        patch.permAck = false
         patch.includeDescendants = false
         // The auto-off explanation only applies when THIS toggle turned the switch off; a node
         // edit while it was already off (or inside a workspace clear) must not raise it (§9).
@@ -10360,6 +10963,7 @@ window.__ModuleLoader__.load({
         }
         const patch = selectionPatch(state, next)
         patch.force = false
+        patch.permAck = false
         const nodeIds = knownNodeIds(state)
         if (nodeIds.length > 0) {
           const checkedNodes = checkedNodeSet(state)
@@ -10392,6 +10996,7 @@ window.__ModuleLoader__.load({
           nodeSelection: [],
           descendantsAutoOff: false,
           force: false,
+          permAck: false,
         })
         startPlan()
       }
@@ -10410,6 +11015,7 @@ window.__ModuleLoader__.load({
         if (allRows && (nodeIds.length === 0 || everyNode)) return
         const patch = selectionPatch(state, state.targets.map(targetKey))
         patch.force = false
+        patch.permAck = false
         if (nodeIds.length > 0 && state.includeDescendants !== true) {
           patch.nodeSelection = nodeIds
           const checkedSet = Object.create(null)
@@ -10441,6 +11047,10 @@ window.__ModuleLoader__.load({
           return
         }
         if (!planDeferrability(plan).canDefer) return
+        // P2-1 (0.7.0): queueing a permanent deletion for the next start is as irreversible as
+        // deleting now, so the permanent acknowledgement is required here too, not only in the
+        // disabled footer button.
+        if (permanentAckInfo(state, plan).required && state.permAck !== true) return
         const confirmation = isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
         if (confirmation !== null && state.typed.trim() !== String(confirmation.expected)) return
         const handle = beginDialogFetch()
@@ -10538,10 +11148,78 @@ window.__ModuleLoader__.load({
         const deleted = typeof counts.deleted === 'number' ? counts.deleted : 0
         const size = formatBytes(typeof counts.bytes === 'number' ? counts.bytes : 0)
         if (trashed > 0 && deleted > 0) {
-          return plural(t, 'toast.deleteMixed', count, { size: size, trashed: formatNumber(trashed) })
+          // Both numbers are named explicitly (0.7.0): the old copy made the reader subtract.
+          return plural(t, 'toast.deleteMixed', count, {
+            size: size,
+            trashed: formatNumber(trashed),
+            perm: formatNumber(deleted),
+          })
         }
         if (trashed > 0) return plural(t, 'toast.deleteTrash', count, { size: size })
         return plural(t, 'toast.deletePermanent', count, { size: size })
+      }
+
+      /** Successful Session removals whose projection-cache record could not be dropped. */
+      function cachePendingOf(items) {
+        // `cacheDropped: false` is also what a Host without a projection-cache storage domain
+        // reports; only a Host with the capability can have a pending record (0.7.0, P3).
+        if (!deps.capabilities || deps.capabilities.projectionCache !== true) return 0
+        const list = Array.isArray(items) ? items : []
+        let count = 0
+        for (let i = 0; i < list.length; i += 1) {
+          if (list[i] && list[i].cacheDropped === false) count += 1
+        }
+        return count
+      }
+
+      /**
+       * Inline "Undo delete" toast action for moved items (0.7.0, P2-4). The restore journal's
+       * entry ids are captured in this closure: the dialog store is reset when the review closes,
+       * so the action must not read it when the toast button is clicked. Every entry is attempted
+       * even when an earlier one fails; the accumulated failure still rejects afterwards so the
+       * Host shows `failureLabel`, while a partial success triggers the mutation refresh.
+       * @param {Array} entries - restore-journal entries.
+       * @returns {object | null} host toast action, or null when nothing is restorable.
+       */
+      function undoActionForEntries(entries) {
+        const ids = []
+        if (Array.isArray(entries)) {
+          for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]
+            if (entry && typeof entry.entryId === 'string' && entry.entryId !== '') ids.push(entry.entryId)
+          }
+        }
+        if (ids.length === 0) return null
+        return {
+          label: t('action.undoDelete'),
+          failureLabel: t('toast.undoFailed'),
+          run: function () {
+            let chain = Promise.resolve()
+            let failed = 0
+            let lastError = null
+            for (let i = 0; i < ids.length; i += 1) {
+              const entryId = ids[i]
+              chain = chain.then(function () {
+                return request(ROUTE.trashRestore, { entryId: entryId }, undefined, REQUEST_TIMEOUT_MS)
+                  .then(function (envelope) {
+                    if (envelope && envelope.transport === undefined && envelope.ok === true) return undefined
+                    failed += 1
+                    lastError = new Error('cleanup restore failed')
+                    return undefined
+                  }, function (error) {
+                    failed += 1
+                    lastError = error instanceof Error ? error : new Error('cleanup restore failed')
+                    return undefined
+                  })
+              })
+            }
+            return chain.then(function () {
+              notifyMutation()
+              if (failed > 0) throw lastError || new Error('cleanup restore failed')
+              return undefined
+            })
+          },
+        }
       }
 
       /**
@@ -10563,12 +11241,25 @@ window.__ModuleLoader__.load({
       function finishDelete(result) {
         const counts = resultCounts(result)
         notifyMutation()
+        let toastUnavailable = false
         if (counts.failed === 0 && counts.count > 0) {
-          const plan = dialogStore.getSnapshot().plan
+          const state = dialogStore.getSnapshot()
+          const plan = state.plan
           const forceNote = plan && plan.force === true ? t('toast.forceNote') : ''
-          notifyToast(successToastText(counts) + forceNote, true)
-          closeDialog()
-          return
+          let text = successToastText(counts) + forceNote
+          // P2-4: a Session whose projection cache was not dropped still succeeded; say so rather
+          // than presenting a clean result that leaves stale cache behind.
+          const cachePending = cachePendingOf(result && result.items)
+          if (cachePending > 0) text += plural(t, 'toast.cachePending', cachePending)
+          // Only moved (trashed) items can be undone; permanent deletes never enter the journal.
+          const action = counts.trashed > 0 ? undoActionForEntries(resultRestoreJournal(result).entries) : null
+          // If the Host cannot show a toast (no contextMenus.notify, or it threw), keep the done
+          // summary with its Undo / Open trash controls instead of closing with no feedback.
+          if (notifyToast(text, true, action) !== false) {
+            closeDialogAfterSuccess()
+            return
+          }
+          toastUnavailable = true
         }
         dialogStore.setState({
           phase: 'done',
@@ -10583,7 +11274,7 @@ window.__ModuleLoader__.load({
         // This fallthrough is a zero-item success or a result with failures. Failures (and the
         // occasional zero-item fallback) stay in the live region; only the zero-item fallback may
         // arm the legacy dwell, while normal clean results already closed with a toast above.
-        doneAutoClose = counts.failed === 0 && dialogStore.getSnapshot().keepSummary !== true
+        doneAutoClose = counts.failed === 0 && toastUnavailable !== true && dialogStore.getSnapshot().keepSummary !== true
         scheduleDoneTimer()
       }
 
@@ -10800,6 +11491,8 @@ window.__ModuleLoader__.load({
             deleted: (typeof clear.done.deleted === 'number' ? clear.done.deleted : 0) + counts.deleted,
             bytes: clear.done.bytes + counts.bytes,
             failed: clear.done.failed + counts.failed,
+            cachePending: (typeof clear.done.cachePending === 'number' ? clear.done.cachePending : 0)
+              + cachePendingOf(result && result.items),
           },
           batches: clear.batches + 1,
           // Fold this batch into the running journal: every batch result is merged by entry id, so
@@ -10846,17 +11539,27 @@ window.__ModuleLoader__.load({
         if (clear === null) return
         const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
         const drained = stopCode === null && clear.done.failed === 0 && clear.skipped === 0 && excludedCount === 0
+        let toastUnavailable = false
         // A fully successful clear closes the review with a toast; skipped, excluded, failed or
         // stopped walks keep their summary so the remaining work stays visible (SPEC §9).
         if (drained && clear.done.count > 0) {
-          notifyToast(successToastText({
+          let text = successToastText({
             count: clear.done.count,
             trashed: typeof clear.done.trashed === 'number' ? clear.done.trashed : 0,
             deleted: typeof clear.done.deleted === 'number' ? clear.done.deleted : 0,
             bytes: clear.done.bytes,
-          }), true)
-          closeDialog()
-          return
+          })
+          // P2-4: report cache records the clear could not drop, and attach the same one-click undo
+          // as a single delete. The journal's entry ids are captured before the store is reset.
+          const cachePending = typeof clear.done.cachePending === 'number' ? clear.done.cachePending : 0
+          if (cachePending > 0) text += plural(t, 'toast.cachePending', cachePending)
+          const trashed = typeof clear.done.trashed === 'number' ? clear.done.trashed : 0
+          const action = trashed > 0 ? undoActionForEntries(restoreJournalOf(state).entries) : null
+          if (notifyToast(text, true, action) !== false) {
+            closeDialogAfterSuccess()
+            return
+          }
+          toastUnavailable = true
         }
         // What is left when the walk stops early: an explicit count when the caller knows it,
         // otherwise the queue plus the batch that was not executed.
@@ -10878,7 +11581,7 @@ window.__ModuleLoader__.load({
         })
         // Only a fully drained clear may dismiss itself. "Skipped", "excluded" or a stopped walk all
         // mean the workspace is not empty, so the summary must stay until the user closes it (SPEC §9).
-        doneAutoClose = drained
+        doneAutoClose = drained && toastUnavailable !== true
         scheduleDoneTimer()
       }
 
@@ -11146,6 +11849,7 @@ window.__ModuleLoader__.load({
         confirmDelete: confirmDelete,
         setDialogMode: setDialogMode,
         setDialogForce: setDialogForce,
+        setDialogPermAck: setDialogPermAck,
         setDialogSelection: setDialogSelection,
         setDialogNodeSelection: setDialogNodeSelection,
         toggleDialogGroup: toggleDialogGroup,
@@ -11162,6 +11866,7 @@ window.__ModuleLoader__.load({
         pauseDoneDismiss: pauseDoneDismiss,
         resumeDoneDismiss: resumeDoneDismiss,
         requestClearStop: requestClearStop,
+        refreshAfterTimeout: refreshAfterTimeout,
       }
     }
     /**
@@ -11986,7 +12691,11 @@ window.__ModuleLoader__.load({
 
       /** Load `settings.get` (effective values + defaults + persisted flag). */
       function loadSettings() {
-        const handle = requests.begin('settings')
+        // A save and a reload are different request families: a background refresh must never abort
+        // an in-flight save (which used to leave `settingsSaving` stuck true). A save in progress also
+        // owns the form, so a reload skips instead of racing it.
+        if (pageStore.getSnapshot().settingsSaving === true) return Promise.resolve()
+        const handle = requests.begin('settings-load')
         const controller = handle.controller
         pageStore.setState({ settingsLoading: true, settingsError: null, settingsErrorSource: null })
         return request(ROUTE.settingsGet, {}, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
@@ -12003,7 +12712,12 @@ window.__ModuleLoader__.load({
           }
           const normalized = normalizeSettings(envelope)
           pageStore.setState(function (current) {
-            return Object.assign({}, current, {
+            let dirty = false
+            try {
+              dirty = current.settingsForm !== null && current.settings !== null
+                && settingsFormHasChanges(t, current.settingsForm, current.settings)
+            } catch (error) { dirty = false }
+            const next = {
               settingsLoading: false,
               settingsLoaded: true,
               settingsError: null,
@@ -12011,10 +12725,14 @@ window.__ModuleLoader__.load({
               settings: normalized.settings,
               settingsDefaults: normalized.defaults,
               settingsPersisted: normalized.persisted,
-              settingsForm: settingsFormFromValues(normalized.settings),
-              settingsFieldErrors: {},
-              settingsStatus: null,
-            })
+            }
+            // A background refresh must not discard an unsaved draft: only a clean form is replaced.
+            if (!dirty) {
+              next.settingsForm = settingsFormFromValues(normalized.settings)
+              next.settingsFieldErrors = {}
+              next.settingsStatus = null
+            }
+            return Object.assign({}, current, next)
           })
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
@@ -12065,26 +12783,35 @@ window.__ModuleLoader__.load({
         const state = pageStore.getSnapshot()
         if (state.settingsSaving === true) return Promise.resolve()
         if (!state.settings || !state.settingsForm) return Promise.resolve()
+        // P2-3 (0.7.0): a save owns the form from here on. Invalidate (and abort) any in-flight
+        // background load now, so its older payload cannot overwrite the values this save writes
+        // when that response settles later. `begin` bumps the load sequence and `end` releases its
+        // controller slot; the superseded load sees `requests.stale(handle)` and drops its result.
+        requests.end(requests.begin('settings-load'))
         const validated = validateSettingsForm(t, state.settingsForm, state.settings)
         if (Object.keys(validated.fieldErrors).length > 0) {
-          pageStore.setState({ settingsFieldErrors: validated.fieldErrors, settingsStatus: null, settingsError: null, settingsErrorSource: null })
+          pageStore.setState({ settingsLoading: false, settingsFieldErrors: validated.fieldErrors, settingsStatus: null, settingsError: null, settingsErrorSource: null })
           return Promise.resolve()
         }
         if (Object.keys(validated.patch).length === 0) {
-          pageStore.setState({ settingsFieldErrors: {}, settingsStatus: { kind: 'unchanged' } })
+          pageStore.setState({ settingsLoading: false, settingsFieldErrors: {}, settingsStatus: { kind: 'unchanged' } })
           return Promise.resolve()
         }
-        const handle = requests.begin('settings')
+        const handle = requests.begin('settings-save')
         const controller = handle.controller
         pageStore.setState({
           settingsSaving: true,
+          settingsLoading: false,
           settingsFieldErrors: {},
           settingsError: null,
           settingsErrorSource: null,
           settingsStatus: null,
         })
         return request(ROUTE.settingsSet, { patch: validated.patch }, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
-          if (requests.stale(handle)) return
+          if (requests.stale(handle)) {
+            if (pageStore.getSnapshot().settingsSaving === true) pageStore.setState({ settingsSaving: false })
+            return
+          }
           requests.end(handle)
           if (envelope && envelope.transport) {
             pageStore.setState({ settingsSaving: false, settingsError: { transport: envelope.transport }, settingsErrorSource: 'save' })
@@ -12125,8 +12852,10 @@ window.__ModuleLoader__.load({
           // The trash retention banner and the audit section read the live settings.
           loadInventory()
         }).catch(function (error) {
-          if (isAbortError(error)) return
-          if (requests.stale(handle)) return
+          if (isAbortError(error) || requests.stale(handle)) {
+            if (pageStore.getSnapshot().settingsSaving === true) pageStore.setState({ settingsSaving: false })
+            return
+          }
           requests.end(handle)
           pageStore.setState({ settingsSaving: false, settingsError: { transport: 'network' }, settingsErrorSource: 'save' })
         })
@@ -13172,7 +13901,7 @@ window.__ModuleLoader__.load({
      * @param {object} api - injected api object.
      * @param {Function} t - bound translator.
      */
-    function registerSlotEntries(ctx, api, t) {
+    function registerSlotEntries(ctx, api, t, expansion, headerFallback) {
       const slots = ctx.slots
       if (slots && typeof slots.inject === 'function' && typeof slots.register === 'function') {
         slots.inject('contextMenu.icon', function () {
@@ -13201,6 +13930,27 @@ window.__ModuleLoader__.load({
             inject: function () { return { api: api } },
           }, CleanupPage)
         })
+
+        // 0.7.0 (P2-7): the official DSH 0.4 sidebar workspace header action. `slots.inject` calls
+        // this callback only when ui-workspace declares the slot; doing so clears the legacy DOM
+        // fallback timer (older Hosts never call it and keep the fallback).
+        try {
+          slots.inject('sidebar.workspaces.header.action', function () {
+            if (headerFallback && typeof headerFallback.markSlotRegistered === 'function') {
+              headerFallback.markSlotRegistered()
+            }
+            return slots.register({
+              name: 'sidebar.workspaces.header.action',
+              id: 'dsh-cleanup-expand-all',
+              order: 100,
+              locale: NS,
+              inject: function () { return { api: api, expansion: expansion } },
+            }, WorkspaceHeaderAction)
+          })
+        } catch (error) {
+          // An older Host may reject an unknown slot key outright instead of waiting for its
+          // declaration. The DOM fallback (armed in apply) still provides the control there.
+        }
       }
     }
 
@@ -13308,11 +14058,12 @@ window.__ModuleLoader__.load({
       const t = registerLocale(ctx, locale)
       if (t === null) return
 
-      // The expand/collapse-all toggle lives in the DSH Workspaces header (ui-workspace has no
-      // header slot); the installer owns its DOM node, observer and store subscription.
-      ctx.effect(function () {
-        return installWorkspaceHeaderControls(ctx, t)
-      }, 'dsh-cleanup: workspace header controls')
+      // 0.4+ renders the expand/collapse-all toggle through the official sidebar header action
+      // slot; the fallback helper arms the legacy DOM control only if that slot never declares
+      // (0.7.0, P2-7). The shared expansion controller owns the workspace view-store subscription.
+      const sidebarExpansion = createWorkspaceExpansionController(ctx, t)
+      const sidebarFallback = createWorkspaceHeaderFallback(ctx, t, sidebarExpansion)
+      ctx.effect(function () { return sidebarFallback.dispose }, 'dsh-cleanup: workspace header controls')
 
       const mutations = createMutationEmitter()
       const notifyMutation = createMutationNotifier(ctx, mutations)
@@ -13321,10 +14072,18 @@ window.__ModuleLoader__.load({
       // and a review dialog snapshots it when it opens (a context-menu review may never mount
       // the page, in which case the surface stays hidden rather than guessing).
       const capabilities = { usage: false, projectionCache: false, openPath: false }
-      const notifyToast = function (text, success) {
+      const notifyToast = function (text, success, action) {
         const menus = ctx.contextMenus
-        if (!menus || typeof menus.notify !== 'function') return
-        try { menus.notify(text, success === true) } catch (error) { /* feedback is best effort */ }
+        if (!menus || typeof menus.notify !== 'function') return false
+        try {
+          if (action && typeof action === 'object') menus.notify(text, success === true, action)
+          else menus.notify(text, success === true)
+          return true
+        } catch (error) {
+          // Feedback is best effort, but the caller must know it failed so a successful delete can
+          // fall back to its done summary instead of closing with no confirmation (0.7.0, P2-4).
+          return false
+        }
       }
       const capabilityProbe = createCapabilityProbe(ctx, capabilities)
       ctx.effect(function () { return capabilityProbe.dispose }, 'dsh-cleanup: capability probe')
@@ -13355,6 +14114,7 @@ window.__ModuleLoader__.load({
         catalog: { getSnapshot: catalog.getSnapshot, subscribe: catalog.subscribe },
         createPageStore: createPageStoreForMount,
         openDialog: dialog.openDialog,
+        openWorkspaceClear: dialog.openWorkspaceClear,
         closeDialog: dialog.closeDialog,
         dismissDialog: dialog.dismissDialog,
         disposeDialog: dialog.disposeDialog,
@@ -13363,6 +14123,7 @@ window.__ModuleLoader__.load({
         confirmDelete: dialog.confirmDelete,
         setDialogMode: dialog.setDialogMode,
         setDialogForce: dialog.setDialogForce,
+        setDialogPermAck: dialog.setDialogPermAck,
         setIncludeSessions: dialog.setIncludeSessions,
         setDialogSelection: dialog.setDialogSelection,
         setDialogNodeSelection: dialog.setDialogNodeSelection,
@@ -13381,6 +14142,7 @@ window.__ModuleLoader__.load({
         pauseDoneDismiss: dialog.pauseDoneDismiss,
         resumeDoneDismiss: dialog.resumeDoneDismiss,
         requestClearStop: dialog.requestClearStop,
+        refreshAfterTimeout: dialog.refreshAfterTimeout,
       }
 
       ctx.effect(function () {
@@ -13414,7 +14176,7 @@ window.__ModuleLoader__.load({
         })
       }
 
-      registerSlotEntries(ctx, api, t)
+      registerSlotEntries(ctx, api, t, sidebarExpansion, sidebarFallback)
       registerMenuContributions(ctx, {
         t: t,
         openDialog: dialog.openDialog,
@@ -13440,6 +14202,10 @@ window.__ModuleLoader__.load({
         // Explicit force-delete review flag for idle sessions that are open in this app run. It is
         // reset for every new review and whenever the reviewed session set changes (SPEC §9).
         force: false,
+        // 0.7.0 (P1-3): light acknowledgement for a permanent review covering more than one Session
+        // log. UI-only: the controller resets it whenever the mode, selection, force or plan changes,
+        // and the dialog disables its confirm button until it is ticked.
+        permAck: false,
         plan: null,
         refreshing: false,
         typed: '',

@@ -7,11 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.7.0] - 2026-12-25
 
-Feature release on the 0.6.9 line for DSH 0.4.0-alpha.1. A DSH 0.4 Workspace no longer carries a
-directory: its default environment owns the main directory and may list more folders. Session-only
-delete reviews now default to permanent deletion, fully successful deletions and clears close with
-a success toast, and `engines.dsh` is widened to `<0.5.0`. DSH 0.3.0-rc.4 behaviour is unchanged.
-No HTTP route was removed and the trash-metadata schema is unchanged.
+Feature release on the 0.6.9 line for DSH 0.4.0-alpha.1, with `engines.dsh` at
+`>=0.3.0-rc.1 <0.5.0`. A DSH 0.4 Workspace no longer carries a directory: its default environment
+owns the main directory and may list more folders. Session-only delete reviews now default to
+permanent deletion, fully successful deletions and clears close with a success toast, and this
+release carries both 0.7.0 review passes: DSH 0.4 membership-based workspace sweeps (with the DSH
+0.3 cwd-inside sweep preserved), official `reserveDeletion`/`capabilities().delete` Session
+deletion **on the DSH 0.4 line from 0.4.0-alpha.1**, the historical open/close probe with its documented
+cross-process window on DSH 0.3.x, detach/attach of Workspace membership, force semantics that
+never override another Host's write claim, start-up queue hardening, richer audit records, a 1 MiB
+request-body cap, and the confirmation/result/accessibility work. The only runtime-verified Host is
+DSH 0.4.0-alpha.1; 0.3 support is the path model covered by unit tests. No HTTP route was removed
+and the trash-metadata schema is unchanged.
 
 ### Fixed
 
@@ -35,13 +42,111 @@ No HTTP route was removed and the trash-metadata schema is unchanged.
   existing Session attaches to a workspace regardless of its `cwd`, so restored member attachment no
   longer depends on the directory comparison. The deferred permanent-deletion anchor uses the main
   directory.
+- **Session deletion uses the official reservation on DSH 0.4.0-alpha.1 and the write probe on 0.3.**
+  Every Session item with a stored directory takes `sessionPersistence.reserveDeletion(id, { signal })`
+  on 0.4; permanent deletion goes through `reservation.delete()` (letting the backend forget its
+  cached listing, then verifying the directory is really gone before a bounded fallback removal), and
+  trash mode moves the directory while the reservation is held. A 0.4 backend whose
+  `capabilities().delete` is `false` blocks an explicit Session at plan and at admission with
+  `SESSION_NOT_DELETABLE`. `capabilities()` and `reserveDeletion()` first appear in 0.4.0-alpha.1;
+  DSH 0.3.x has neither and keeps the open/close probe, so its cross-process write window remains.
+  A failed reservation leaves the log and registry state untouched. A cancellation while waiting
+  for a reservation reports the remaining items as `CANCELLED` individually, still returns the
+  results that already ran, and still writes the audit record.
+- **DSH 0.4 workspace sweeps use membership; DSH 0.3 keeps the cwd-inside sweep.** On 0.4 deleting
+  a workspace folder sweeps `entity.sessionIds` plus subagent descendants that inherit a member's
+  workspace; a Session of another workspace (or an ungrouped Session) that merely started inside the
+  folder survives and is reported by `SESSIONS_FROM_DIR`. On 0.3 `entity.sessionIds` is only an
+  exact-cwd list, so the historical rule sweeps every stored Session whose recorded `cwd` is inside
+  the folder, subdirectories included. The cwd-inside set still drives display, local liveness and
+  the cross-process write-lease probe.
+- **Nested additional folders of another workspace block in every mode.** A contained additional
+  environment directory of a separately registered workspace reports `WORKSPACE_CONTAINS_WORKSPACE`
+  as a blocker even in trash mode (moving it breaks that workspace and emptying the trash later would
+  delete it unreviewed); a contained main directory keeps warning-in-trash / blocker-in-permanent.
+- **Deleting a Session detaches it from its Workspace; restoring attaches it again.** After the
+  final re-check and before the mutation, the engine drops `pin`/`archive` and calls
+  `detachSession` on the owning Workspace whenever that entity exposes the method (`detachSession`
+  is not 0.4-only: 0.3.0-rc.4 Workspace entities already have it; earlier 0.3 builds may not, and
+  the call is guarded). A failed detach fails the item with the files untouched; if the registry
+  state was already dropped, the engine tries to restore it best-effort, keeps the original error
+  code, and appends any rollback failure to the message. Trash restore already re-registers
+  workspaces and re-attaches recorded members, and now does the same through the restored Session
+  metadata.
+- **Force no longer overrides another Host's write claim.** A cross-process write claim stays a
+  `SESSION_LIVE` blocker at plan time, and force never skips the execution-time check: the official
+  reservation on 0.4, the open/close probe (with its window) on 0.3. Force closes only idle local Agents, the
+  AgentHandle dispose is bounded to 20 seconds, and the pin/archive/membership cleanup runs only
+  after a successful close and final re-check. `SESSION_RUNNING`, unverifiable probes and
+  uncloseable live Sessions still block.
+- **Start-up queue hardening.** A busy run no longer marks the queue processed in this process; the
+  start-up gate retries a busy run for a bounded 30 seconds (250 ms apart). A dead run claim is
+  taken over immediately, an ownerless claim/lock after a 30-second grace, and a delayed deferred
+  lock release removes only its own token. Write paths read the queue strictly (a corrupt/unknown
+  document is never overwritten; read-only views still degrade), an in-flight entry reclaimed from a
+  crashed runner is retried immediately, and a reclaimed entry whose targets are all gone completes
+  as `DEFERRED_ALREADY_APPLIED` instead of failing and being retained. The completion check now
+  requires **both every queued root and every frozen reviewed item** to be gone, so a surviving
+  swept member Session keeps the retry; a recovered completion writes item detail derived from the
+  reviewed set.
+- **Audit records stay traceable.** Deletion and start-up audit records now carry the planned
+  `path`, display-name `title` (the trash display name, not a `SessionHeader` title) and failure
+  `message` per item (text bounded to 1,024 characters), the item cap is raised from 64 to 512 with
+  `itemsTotal`/`itemsFailedTotal` retained when capped, and the `lastRun` summary keeps its frozen
+  item shape. The start-up run reads the Session display name from the internal plan record, and an
+  already-applied recovery carries reviewed-item detail instead of an empty list.
+- **Request bodies are capped at 1 MiB.** `readJsonObject` rejects an oversized declared
+  `content-length` or decoded text with HTTP 400 `BAD_REQUEST` before parsing; the Host bridge's much
+  larger default no longer applies to cleanup routes.
+- **Confirmation safety and results.** The review leads with the deletion-mode section, labels the
+  destructive button by mode (permanent uses a solid danger style), and requires an acknowledgement
+  for a permanent review covering more than one Session log; the same acknowledgement disables
+  **Schedule deletion for the next start** and the controller refuses to defer without it. A
+  workspace-clear acknowledgement counts the whole pre-flight total and uses the plain wording when
+  the reviewed plan contains no subagent log. A fully successful trash result's toast carries
+  **Undo delete** (captured trash entry ids, restore + mutation refresh) and attempts every entry
+  even when an earlier restore fails; a missing/failing toast channel falls back to the `done`
+  summary, mixed counts are explicit, a pending projection cache is called out only when the Host
+  reports the capability, and a timed-out delete offers **Refresh inventory and review again**,
+  clearing the typed confirmation and acknowledgement. A teardown during an in-flight
+  delete/defer/restore no longer aborts the request or drops the result.
+- **Keyboard, contrast and accessibility.** Purge/queue/retained arming uses an 800 ms cooldown, a
+  key-repeat guard and focus hand-off to Cancel; cancelling scheduled deletions is styled as
+  protective; the retained action reads **Remove from queue (do not retry)**. Warning, error and
+  success body copy uses the primary label colour and semantic colours only mark icons/borders; the
+  permanent button deepens the error token with on-colour text, and the warning summary chip keeps
+  its primary text and red border; the dialog is its own size container and control hit areas match
+  the page; `trapFocus` includes `<summary>` and wraps by document order; closing a review falls back
+  to the active settings tab or page title, and an overlay delete with no opener row prefers the
+  plugin's sidebar toggle or legacy header; settings hints use `aria-describedby`; horizontal tabs
+  respond only to left/right/Home/End; Save stays disabled only while the raw form matches the saved
+  values; the audit list drops default list chrome. The cleanup
+  wizard's Escape handler stands down while a review dialog is open (and ignores a held repeat), so
+  cancelling the review no longer closes the wizard and clears its rules.
+- **Sidebar header toggle uses the official slot on DSH 0.4.** The button is registered through
+  `sidebar.workspaces.header.action` and reads the workspace view store's `groupExpansion` without
+  reading host DOM row markers. Older Hosts keep a DOM fallback (1.2 s grace, removed when the slot
+  declares) that reads the rendered rows, now with a native `title` — the plugin no longer appends
+  a tooltip to `document.body`. The README promise is now accurate.
+- **Settings saves are isolated from refreshes.** Load and save use separate request families, a
+  background refresh does not abort an in-flight save or overwrite an unsaved draft, and starting a
+  save invalidates any in-flight settings load so an older response cannot overwrite the saved
+  values. An invalid numeric draft counts as dirty so Save stays available to show the error, and
+  the saving flag is cleared when a stale/aborted request settles. Retrying a failed workspace-clear
+  pre-flight from settings preserves the settings surface instead of dropping the dialog behind the
+  sheet.
+- **Registry rollback is best-effort and visible.** A later local re-check or file mutation that
+  fails while the log remains restores the dropped pin/archive/workspace state best-effort; the
+  item keeps its original error code and appends any rollback failure to its message.
 
 ### Added
 
 - **Inventory and tool rows expose `extraPaths`.** The 0.7.0 Host adds the array to every workspace
   row (empty for one-directory and older-shape workspaces); the read-only `cleanup_inventory` tool
   projects it and adds a note when extra folders make a workspace undeletable. The storage-cleanup page
-  shows `另含 n 个目录` / `n additional folders` under the main path, with all paths in the tooltip.
+  shows `另含 n 个目录` / `n additional folders` under the main path as an expandable `<details>`
+  disclosure with the full paths and the explanation. Workspace rows also gain **Clear sessions…**
+  and rename the folder action to **Delete folder…**.
 - New localization for `WORKSPACE_HAS_EXTRA_DIRECTORIES` and `WORKSPACE_ENVIRONMENT_UNREADABLE`, plus
   the extra-folder row label, the permanent-disabled fallback notice, and the success toast
   (`toast.deleteTrash` / `toast.deletePermanent` / `toast.deleteMixed` / `toast.forceNote`) in zh/en;
@@ -64,17 +169,25 @@ No HTTP route was removed and the trash-metadata schema is unchanged.
   shared DSH Toast and closes the review immediately; the 8s dwell summary is no longer used for a
   clean result. The done summary, Undo strip and Open-trash footer remain only for partial, failed,
   skipped, stopped or empty results, where they still explain what was left behind. Toast text
-  distinguishes trash, permanent and mixed results.
+  distinguishes trash, permanent and mixed results; a trash result now passes the Host's Undo action,
+  and a toast channel that is missing or throws keeps the done summary instead of closing silently.
 - **DSH 0.4.0-alpha.1 verified in a running web profile.** After a plugin-manager profile
   recomposition, inventory returned the real main directories and `extraPaths` for all nine
   registered workspaces (the empty-path `PATH_NOT_ABSOLUTE` rows seen with 0.6.9 are gone; three were
   correctly held by live Sessions), and a read-only plan for one workspace succeeded with no
-  blockers. DSH 0.3.0-rc.4's path-shaped workspace API remains covered by the existing engine tests.
-- **`engines.dsh` widened to `>=0.2.2-alpha.3 <0.5.0`.** DSH 0.4.x releases are now admitted (and,
-  through DSH's `includePrerelease` matching, 0.5.0 prereleases too); the tested build remains
-  0.4.0-alpha.1. The declared range is still checked before install/enable.
+  blockers. This is the only Host verified at runtime for 0.7.0; the DSH 0.3 path model is covered
+  by compatibility unit tests, not a live 0.3 run.
+- **`engines.dsh` is now `>=0.3.0-rc.1 <0.5.0`.** DSH matches with `includePrerelease`, so the range
+  admits 0.3.0-rc.1 and later 0.3.x, 0.4.x (including 0.4.0 final) and 0.5.0 prereleases; the
+  declared range is still checked before install/enable. The official deletion reservation
+  (`capabilities()`/`reserveDeletion()`) exists only on 0.4.0-alpha.1; DSH 0.3.x uses the
+  historical open/close write probe and keeps its cross-process write window.
 - SPEC, README, long-form detail and FAQ documentation updated for the environment model, the
-  main-directory deletion target, the default Session mode, and the result toast.
+  main-directory deletion target, the 0.4 membership sweep vs the 0.3 cwd-inside sweep, the
+  0.4-only official deletion reservation with the honest 0.3 write window, `detachSession` on both
+  lines where present, force's cross-process limit, start-up queue recovery, the audit detail and
+  display-name semantics, the 1 MiB body cap, the default Session mode, confirmation/result safety,
+  accessibility, and the compatibility/tested range.
 
 ## [0.6.9] - 2026-12-21
 

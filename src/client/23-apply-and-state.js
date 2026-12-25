@@ -4,7 +4,7 @@
      * @param {object} api - injected api object.
      * @param {Function} t - bound translator.
      */
-    function registerSlotEntries(ctx, api, t) {
+    function registerSlotEntries(ctx, api, t, expansion, headerFallback) {
       const slots = ctx.slots
       if (slots && typeof slots.inject === 'function' && typeof slots.register === 'function') {
         slots.inject('contextMenu.icon', function () {
@@ -33,6 +33,27 @@
             inject: function () { return { api: api } },
           }, CleanupPage)
         })
+
+        // 0.7.0 (P2-7): the official DSH 0.4 sidebar workspace header action. `slots.inject` calls
+        // this callback only when ui-workspace declares the slot; doing so clears the legacy DOM
+        // fallback timer (older Hosts never call it and keep the fallback).
+        try {
+          slots.inject('sidebar.workspaces.header.action', function () {
+            if (headerFallback && typeof headerFallback.markSlotRegistered === 'function') {
+              headerFallback.markSlotRegistered()
+            }
+            return slots.register({
+              name: 'sidebar.workspaces.header.action',
+              id: 'dsh-cleanup-expand-all',
+              order: 100,
+              locale: NS,
+              inject: function () { return { api: api, expansion: expansion } },
+            }, WorkspaceHeaderAction)
+          })
+        } catch (error) {
+          // An older Host may reject an unknown slot key outright instead of waiting for its
+          // declaration. The DOM fallback (armed in apply) still provides the control there.
+        }
       }
     }
 
@@ -140,11 +161,12 @@
       const t = registerLocale(ctx, locale)
       if (t === null) return
 
-      // The expand/collapse-all toggle lives in the DSH Workspaces header (ui-workspace has no
-      // header slot); the installer owns its DOM node, observer and store subscription.
-      ctx.effect(function () {
-        return installWorkspaceHeaderControls(ctx, t)
-      }, 'dsh-cleanup: workspace header controls')
+      // 0.4+ renders the expand/collapse-all toggle through the official sidebar header action
+      // slot; the fallback helper arms the legacy DOM control only if that slot never declares
+      // (0.7.0, P2-7). The shared expansion controller owns the workspace view-store subscription.
+      const sidebarExpansion = createWorkspaceExpansionController(ctx, t)
+      const sidebarFallback = createWorkspaceHeaderFallback(ctx, t, sidebarExpansion)
+      ctx.effect(function () { return sidebarFallback.dispose }, 'dsh-cleanup: workspace header controls')
 
       const mutations = createMutationEmitter()
       const notifyMutation = createMutationNotifier(ctx, mutations)
@@ -153,10 +175,18 @@
       // and a review dialog snapshots it when it opens (a context-menu review may never mount
       // the page, in which case the surface stays hidden rather than guessing).
       const capabilities = { usage: false, projectionCache: false, openPath: false }
-      const notifyToast = function (text, success) {
+      const notifyToast = function (text, success, action) {
         const menus = ctx.contextMenus
-        if (!menus || typeof menus.notify !== 'function') return
-        try { menus.notify(text, success === true) } catch (error) { /* feedback is best effort */ }
+        if (!menus || typeof menus.notify !== 'function') return false
+        try {
+          if (action && typeof action === 'object') menus.notify(text, success === true, action)
+          else menus.notify(text, success === true)
+          return true
+        } catch (error) {
+          // Feedback is best effort, but the caller must know it failed so a successful delete can
+          // fall back to its done summary instead of closing with no confirmation (0.7.0, P2-4).
+          return false
+        }
       }
       const capabilityProbe = createCapabilityProbe(ctx, capabilities)
       ctx.effect(function () { return capabilityProbe.dispose }, 'dsh-cleanup: capability probe')
@@ -187,6 +217,7 @@
         catalog: { getSnapshot: catalog.getSnapshot, subscribe: catalog.subscribe },
         createPageStore: createPageStoreForMount,
         openDialog: dialog.openDialog,
+        openWorkspaceClear: dialog.openWorkspaceClear,
         closeDialog: dialog.closeDialog,
         dismissDialog: dialog.dismissDialog,
         disposeDialog: dialog.disposeDialog,
@@ -195,6 +226,7 @@
         confirmDelete: dialog.confirmDelete,
         setDialogMode: dialog.setDialogMode,
         setDialogForce: dialog.setDialogForce,
+        setDialogPermAck: dialog.setDialogPermAck,
         setIncludeSessions: dialog.setIncludeSessions,
         setDialogSelection: dialog.setDialogSelection,
         setDialogNodeSelection: dialog.setDialogNodeSelection,
@@ -213,6 +245,7 @@
         pauseDoneDismiss: dialog.pauseDoneDismiss,
         resumeDoneDismiss: dialog.resumeDoneDismiss,
         requestClearStop: dialog.requestClearStop,
+        refreshAfterTimeout: dialog.refreshAfterTimeout,
       }
 
       ctx.effect(function () {
@@ -246,7 +279,7 @@
         })
       }
 
-      registerSlotEntries(ctx, api, t)
+      registerSlotEntries(ctx, api, t, sidebarExpansion, sidebarFallback)
       registerMenuContributions(ctx, {
         t: t,
         openDialog: dialog.openDialog,
@@ -272,6 +305,10 @@
         // Explicit force-delete review flag for idle sessions that are open in this app run. It is
         // reset for every new review and whenever the reviewed session set changes (SPEC §9).
         force: false,
+        // 0.7.0 (P1-3): light acknowledgement for a permanent review covering more than one Session
+        // log. UI-only: the controller resets it whenever the mode, selection, force or plan changes,
+        // and the dialog disables its confirm button until it is ticked.
+        permAck: false,
         plan: null,
         refreshing: false,
         typed: '',

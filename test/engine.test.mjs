@@ -17,13 +17,15 @@ import { execFile as execFileCallback } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createEngine } from '../lib/engine.js'
 import { createAuditLog } from '../lib/audit.js'
-import { DEFERRED_CLAIM_STALE_MS } from '../lib/deferred.js'
+import { DEFERRED_CLAIM_STALE_MS, DEFERRED_EMPTY_LOCK_GRACE_MS } from '../lib/deferred.js'
 
 const execFile = promisify(execFileCallback)
 
 /** Shared per-file temp root. */
 let TMP
 let caseId = 0
+/** Extra temp roots created outside `TMP` by individual tests. */
+const EXTRA_TEMP_DIRS = []
 
 before(async () => {
   TMP = await fsp.realpath(await fsp.mkdtemp(os.tmpdir() + '/dsh-cleanup-test-engine-'))
@@ -31,6 +33,7 @@ before(async () => {
 
 after(async () => {
   await fsp.rm(TMP, { recursive: true, force: true })
+  await Promise.all(EXTRA_TEMP_DIRS.map((dir) => fsp.rm(dir, { recursive: true, force: true })))
 })
 
 // #region fixtures and helpers ----------------------------------------------------------------
@@ -1298,7 +1301,7 @@ describe('plan: session targets', () => {
     for (let index = 0; index < 1001; index += 1) {
       sessions.push({ id: `sqlite-${index}`, unborn: true, formatStatus: 'current', eventCount: 1 })
     }
-    const world = await makeWorld({ workspaces: [{ id: 'ws1' }], sessions })
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', sessionIds: ['jsonl'] }], sessions })
     const ws = world.dirOf('ws1')
     world.snapshot('jsonl').header.cwd = ws
     for (let index = 0; index < 1001; index += 1) {
@@ -1592,6 +1595,9 @@ describe('plan: force-delete idle live sessions', () => {
     assert.deepEqual(closer.calls, ['s1'])
     await assertExists(world.dirOfSession('s1'))
     assert.deepEqual(await trashEntries(world), [])
+    // P2-8.4: the pin/archive/membership cleanup now runs only AFTER the force close and final
+    // re-check; a failed close must not leave the user's registry state silently cleared.
+    assert.deepEqual(world.registryCalls, [], 'a failed force close must not drop registry state first')
   })
 
   test('force never overrides an unverifiable liveness probe', async () => {
@@ -1617,21 +1623,277 @@ describe('plan: force-delete idle live sessions', () => {
     assertFail(await engine.defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }), 'BAD_REQUEST')
   })
 
-  test('force warns about another process writer at plan time and skips its probe at execution', async () => {
+  test('force never bypasses another process writer: blocker at plan, item failure at execution', async () => {
     const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
     const counters = { opens: 0 }
-    const engine = world.engine({ sessionPersistence: heldPersistence(world, counters) })
+    let held = true
+    const ownershipError = new Error('session is already owned by another process')
+    ownershipError.name = 'SessionAlreadyOwnedError'
+    const persistence = {
+      list: async () => [...world.snapshots.values()],
+      stat: async (id) => world.snapshots.get(id),
+      open: async () => {
+        counters.opens += 1
+        if (held) throw ownershipError
+        return { close: async () => {} }
+      },
+    }
+    const engine = world.engine({ sessionPersistence: persistence })
+    // `force` closes only Agents in THIS process; another Host's write lease is never downgraded to a
+    // warning. The plan blocks like an ordinary cross-process writer.
+    const blocked = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
+    assert.deepEqual(blocked.blockers.map((entry) => entry.code), ['SESSION_LIVE'])
+    assert.deepEqual(blocked.warnings, [])
+    assert.equal(counters.opens, 1, 'the explicit plan target is probed once')
+    assertFail(await engine.execute({ planId: blocked.planId }), 'STATE_CHANGED')
+    await assertExists(world.dirOfSession('s1'), 'a blocked force plan deletes nothing')
+
+    // The lease was free at plan time but another process takes it before execution: force no longer
+    // skips the execution-time probe, so the item fails with its log untouched.
+    held = false
     const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash', force: true }))
     assert.deepEqual(plan.blockers, [])
-    assert.deepEqual(plan.warnings.map((entry) => entry.code), ['FORCED_LIVE_SESSION'])
-    assert.match(plan.warnings[0].message, /Another Host process/)
-    assert.equal(counters.opens, 1, 'the explicit plan target is probed once to surface the warning')
-
+    assert.deepEqual(plan.warnings, [])
+    held = true
     const executed = await engine.execute({ planId: plan.planId })
     assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.equal(executed.result.items[0].status, 'failed')
+    assert.equal(executed.result.items[0].error.code, 'SESSION_LIVE')
+    assert.equal(counters.opens, 3, 'one probe at each plan plus one at execution')
+    await assertExists(world.dirOfSession('s1'), 'the other writer keeps its log')
+  })
+})
+
+// #endregion
+
+// #region 0.4 membership sweep and official session deletion reservation (P1-1/P1-2/P1-4) ----
+
+describe('workspace membership sweep (DSH 0.4)', () => {
+  test('deletes member sessions only and leaves a cwd-inside non-member untouched', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', sessionIds: ['member'] }],
+      sessions: [
+        { id: 'member', cwd: undefined, content: 'm\n' },
+        { id: 'stranger', cwd: undefined, content: 's\n' },
+      ],
+    })
+    const ws = world.dirOf('ws1')
+    // The member started elsewhere (0.4 membership is not derived from cwd); the stranger started
+    // inside the folder but belongs to no workspace.
+    world.snapshot('member').header.cwd = path.join(world.root, 'elsewhere-member')
+    world.snapshot('stranger').header.cwd = ws
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(plan.items.filter((item) => item.kind === 'session').map((item) => item.id), ['member'])
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    await assertGone(world.dirOfSession('member'), 'the workspace member was deleted with the folder')
+    await assertExists(world.dirOfSession('stranger'), 'a cwd match alone never authorizes deleting a non-member session')
+    assert.equal(world.snapshots.has('stranger'), true)
+  })
+})
+
+describe('session deletion reservation (official reserveDeletion API)', () => {
+  test('trash mode moves the log while the reservation is held, then releases it', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    const calls = []
+    let dirExistedAtRelease = null
+    world.persistence.open = async (id, mode) => {
+      calls.push(['open', id, mode])
+      return { close: async () => {} }
+    }
+    world.persistence.capabilities = () => ({ delete: true })
+    world.persistence.reserveDeletion = async (id, options) => {
+      calls.push(['reserve', id, options])
+      return {
+        async delete() {
+          calls.push(['delete'])
+          throw new Error('trash mode must move the directory, not call reservation.delete()')
+        },
+        async release() {
+          calls.push(['release'])
+          dirExistedAtRelease = await exists(world.dirOfSession('s1'))
+        },
+      }
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [])
+    const executed = await engine.execute({ planId: plan.planId })
     assert.equal(executed.result.items[0].status, 'trashed')
-    assert.equal(counters.opens, 1, 'execution follows the reviewed force flag instead of probing again')
+    assert.deepEqual(calls.map((call) => call[0]), ['open', 'reserve', 'release'])
+    assert.equal('signal' in calls[1][2], true, 'the reservation receives the caller signal')
+    assert.equal(dirExistedAtRelease, false, 'the log is moved before the reservation is released')
+    assert.equal((await trashEntries(world)).length, 1)
+  })
+
+  test('permanent mode delegates to reservation.delete() and never runs the plugin removeTree', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    let opens = 0
+    let deleted = 0
+    let released = 0
+    world.persistence.open = async () => {
+      opens += 1
+      return { close: async () => {} }
+    }
+    world.persistence.capabilities = () => ({ delete: true })
+    world.persistence.reserveDeletion = async () => ({
+      async delete() {
+        deleted += 1
+        await fsp.rm(world.dirOfSession('s1'), { recursive: true, force: true })
+      },
+      async release() {
+        released += 1
+      },
+    })
+    // The plugin's own removeTree would fail loudly: its deletion must go through the reservation.
+    const fsOps = {
+      unlink: async () => {
+        throw new Error('removeTree ran after reservation.delete()')
+      },
+    }
+    const engine = world.engine({ fsOps })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'permanent' }))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.result.items[0].status, 'deleted', JSON.stringify(executed))
+    assert.equal(deleted, 1)
+    assert.equal(released, 1)
+    assert.equal(opens, 1, 'execution holds the reservation instead of probing again')
     await assertGone(world.dirOfSession('s1'))
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('capabilities().delete === false blocks an explicit session at plan and at admission', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    let deleteSupported = false
+    world.persistence.capabilities = () => ({ delete: deleteSupported })
+    const engine = world.engine()
+    const blocked = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.deepEqual(blocked.blockers.map((entry) => entry.code), ['SESSION_NOT_DELETABLE'])
+    assert.equal(blocked.blockers[0].sessionId, 's1')
+    assertFail(await engine.execute({ planId: blocked.planId }), 'STATE_CHANGED')
+    await assertExists(world.dirOfSession('s1'))
+
+    // The capability can flip after review; admission must stop the plan before any mutation.
+    deleteSupported = true
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [])
+    deleteSupported = false
+    const response = await engine.execute({ planId: plan.planId })
+    assertFail(response, 'STATE_CHANGED')
+    assert.ok(response.error.details.reasons.some((reason) => reason.code === 'SESSION_NOT_DELETABLE' && reason.sessionId === 's1'))
+    await assertExists(world.dirOfSession('s1'))
+  })
+
+  test('a capability-less shared backend swept by a workspace never becomes a blocker', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', sessionIds: ['shared'] }],
+      sessions: [{ id: 'shared', unborn: true, formatStatus: 'current', eventCount: 2, cwd: undefined }],
+    })
+    world.snapshot('shared').header.cwd = world.dirOf('ws1')
+    world.persistence.capabilities = () => ({ delete: false })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [])
+    assert.deepEqual(plan.items.map((item) => item.kind), ['workspace-dir'])
+    const warning = plan.warnings.find((entry) => entry.code === 'SESSIONS_FROM_DIR')
+    assert.ok(warning, 'the shared-backend session survives with the existing SESSIONS_FROM_DIR explanation')
+  })
+
+  test('an older Host without reserveDeletion keeps the open/close probe at execution', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+    const opens = []
+    world.persistence.open = async (id, mode) => {
+      opens.push([id, mode])
+      return { close: async () => {} }
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.result.items[0].status, 'trashed')
+    assert.deepEqual(opens, [['s1', 'write'], ['s1', 'write']], 'plan plus execution-time fallback probe')
+  })
+
+  test('reservation errors map to SESSION_LIVE, SESSION_NOT_DELETABLE or IO_ERROR without touching files', async () => {
+    const cases = [
+      { kind: 'owned', code: 'SESSION_LIVE' },
+      { kind: 'unsupported', code: 'SESSION_NOT_DELETABLE' },
+      { kind: 'boom', code: 'IO_ERROR' },
+    ]
+    for (const entry of cases) {
+      const world = await makeWorld({ sessions: [{ id: 's1', content: 'log\n' }] })
+      world.persistence.open = async () => ({ close: async () => {} })
+      world.persistence.capabilities = () => ({ delete: true })
+      world.persistence.reserveDeletion = async () => {
+        if (entry.kind === 'owned') {
+          const error = new Error('session is already owned by an active write handle')
+          error.name = 'SessionAlreadyOwnedError'
+          throw error
+        }
+        if (entry.kind === 'unsupported') {
+          const error = new Error('Session persistence does not support deletion')
+          error.code = 'SESSION_DELETE_UNSUPPORTED'
+          throw error
+        }
+        throw new Error('the reservation store is wedged')
+      }
+      const engine = world.engine()
+      const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'permanent' }))
+      assert.deepEqual(plan.blockers, [], 'the plan itself can still be reviewed')
+      const response = await engine.execute({ planId: plan.planId })
+      assert.equal(response.ok, true, JSON.stringify(response))
+      const [item] = response.result.items
+      assert.equal(item.status, 'failed', entry.kind)
+      assert.equal(item.error.code, entry.code, entry.kind)
+      await assertExists(world.dirOfSession('s1'), `${entry.kind} leaves the log in place`)
+      assert.deepEqual(
+        world.registryCalls.filter((call) => call[0] === 'unpin' || call[0] === 'unarchive'),
+        [],
+        'a failed reservation must precede any registry state change',
+      )
+    }
+  })
+})
+
+describe('workspace account detach (P1-4)', () => {
+  test('a deleted session is detached from its owning workspace', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', sessionIds: ['s1'] }],
+      sessions: [{ id: 's1', content: 'log\n' }],
+    })
+    const detached = []
+    const entity = world.entity('ws1')
+    entity.detachSession = async (sessionId) => {
+      detached.push(sessionId)
+      entity.sessionIds = entity.sessionIds.filter((id) => id !== sessionId)
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.result.items[0].status, 'trashed')
+    assert.deepEqual(detached, ['s1'])
+    assert.deepEqual(entity.sessionIds, [])
+    await assertGone(world.dirOfSession('s1'))
+  })
+
+  test('a failing detachSession fails the item and keeps the log untouched', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', sessionIds: ['s1'] }],
+      sessions: [{ id: 's1', content: 'log\n' }],
+    })
+    world.entity('ws1').detachSession = async () => {
+      throw new Error('detach failed')
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true)
+    assert.equal(response.result.items[0].status, 'failed')
+    assert.equal(response.result.items[0].error.code, 'IO_ERROR')
+    assert.match(response.result.items[0].error.message, /detach failed/)
+    await assertExists(world.dirOfSession('s1'), 'a failed detach must prevent the file move')
+    assert.deepEqual(await trashEntries(world), [])
   })
 })
 
@@ -1640,8 +1902,9 @@ describe('plan: force-delete idle live sessions', () => {
 // #region plan: workspace targets (SPEC §5.1/§5.3/§5.4) ---------------------------------------
 
 describe('plan: workspace targets', () => {
-  test('includeSessions adds cwd-inside sessions plus their subagent descendants', async () => {
+  test('includeSessions sweeps registry member sessions plus their subagent descendants, not cwd-inside strangers', async () => {
     const world = await makeWorld({
+      workspaceFormat: 'env',
       workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['sEqual'], files: { 'a.txt': 'abc', 'sub/b.txt': 'de' } }],
       sessions: [
         { id: 'sEqual', cwd: undefined, createdAt: 10 },
@@ -1675,18 +1938,24 @@ describe('plan: workspace targets', () => {
       truncated: false,
     })
     const sessions = plan.items.filter((item) => item.kind === 'session')
+    // DSH 0.4 membership is the durable registry's `sessionIds` (plus the subagent inheritance
+    // projection), never the Session header's cwd. sDeep merely started inside the directory but is
+    // not a member, so it must survive and be explained by SESSIONS_FROM_DIR instead of being deleted.
     assert.deepEqual(sessions.map((item) => [item.id, item.isDescendant]), [
       ['sEqual', false],
-      ['sDeep', false],
-      ['sChild', true],
-      ['sGrandchild', true],
+      // The inherited membership projection makes them workspace members, so they are swept
+      // directly (not only through the explicit subagent closure).
+      ['sChild', false],
+      ['sGrandchild', false],
     ])
     assert.equal(sessions[0].workspaceId, 'ws1')
-    assert.equal(sessions[1].workspaceId, null)
-    assert.equal(sessions[2].workspaceId, 'ws1', 'the subagent descendant inherits its parent workspace')
-    assert.equal(sessions[3].workspaceId, 'ws1', 'the grandchild inherits through the known ancestor chain')
-    assert.deepEqual(plan.totals, { workspaces: 1, sessions: 4, files: 6, dirs: 1, bytes: 13 })
-    assert.deepEqual(plan.warnings, [])
+    assert.equal(sessions[1].workspaceId, 'ws1', 'the subagent descendant inherits its parent workspace')
+    assert.equal(sessions[2].workspaceId, 'ws1', 'the grandchild inherits through the known ancestor chain')
+    assert.deepEqual(plan.totals, { workspaces: 1, sessions: 3, files: 5, dirs: 1, bytes: 11 })
+    const surviving = plan.warnings.find((entry) => entry.code === 'SESSIONS_FROM_DIR')
+    assert.ok(surviving, 'a cwd-inside session that is not a member survives and is explained')
+    assert.match(surviving.message, /\b1 stored session/)
+    assert.match(surviving.message, /left ungrouped|leaves them ungrouped/)
   })
 
   test('includeSessions: false leaves the sessions alone and warns SESSIONS_FROM_DIR', async () => {
@@ -2263,7 +2532,7 @@ describe('execute: trash mode', () => {
 
   test('drops registry sets before touching files and deletes sessions before directories', async () => {
     const world = await makeWorld({
-      workspaces: [{ id: 'ws1' }],
+      workspaces: [{ id: 'ws1', sessionIds: ['sA', 'sB'] }],
       sessions: [
         { id: 'sA', cwd: undefined, createdAt: 1 },
         { id: 'sB', cwd: undefined, createdAt: 2 },
@@ -4688,14 +4957,24 @@ describe('deferred deletions (SPEC §4.7/§5.8)', () => {
     assert.equal(await exists(lockPath), false, 'the claim is released after the run')
   })
 
-  test('a corrupt queue document degrades to an empty deferred view instead of failing', async () => {
-    const world = await makeWorld({})
+  test('a corrupt queue document degrades on reads but write paths refuse to overwrite it', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
     await fsp.mkdir(path.dirname(world.deferredFile), { recursive: true })
     await fsp.writeFile(world.deferredFile, '{not json')
     const engine = world.engine()
     assert.deepEqual((await engine.inventory()).deferred, { count: 0, retained: 0, lastRun: null })
     assert.deepEqual(await engine.deferredList(), { ok: true, deferred: { entries: [], retained: [], lastRun: null } })
-    assert.deepEqual(await engine.deferredCancel({ all: true }), { ok: true, cancelled: 0 })
+    // A write path must not interpret the damaged document as an empty queue and replace it: that
+    // would silently erase every queued deletion it still holds.
+    const cancel = await engine.deferredCancel({ all: true })
+    assert.equal(cancel.ok, false)
+    assert.equal(cancel.error.code, 'IO_ERROR')
+    const queued = await engine.defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })
+    assert.equal(queued.ok, false)
+    assert.equal(queued.error.code, 'IO_ERROR')
+    const requeued = await engine.deferredRequeue({ all: true })
+    assert.equal(requeued.ok, false)
+    assert.equal(requeued.error.code, 'IO_ERROR')
     assert.deepEqual(await engine.runDeferred(), { ran: false, results: [] })
     // Loss of the queue may cancel work but must never delete anything.
     assert.equal(await fsp.readFile(world.deferredFile, 'utf8'), '{not json')
@@ -4924,7 +5203,7 @@ describe('deferred deletions (SPEC §4.7/§5.8)', () => {
   test('a queued workspace deletion is skipped if an unreviewed session appeared inside it', async () => {
     // The reviewed item set is frozen at queue time: a session created afterwards is not covered.
     const world = await makeWorld({
-      workspaces: [{ id: 'ws1', title: 'proj' }],
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['sOld'] }],
       sessions: [{ id: 'sOld', cwd: undefined, createdAt: 1 }],
     })
     world.snapshot('sOld').header.cwd = world.dirOf('ws1')
@@ -4943,6 +5222,9 @@ describe('deferred deletions (SPEC §4.7/§5.8)', () => {
       header: { id: 'sNew', cwd: world.dirOf('ws1'), createdAt: 2 },
       location: { path: path.join(newDir, 'log.jsonl') },
     })
+    // Membership is what sweeps a session with a workspace (0.4): attach the new session so the
+    // re-derived plan would delete it although the user never reviewed it.
+    world.entity('ws1').sessionIds.push('sNew')
     resetDeferredMarker()
     const outcome = await world.engine().runDeferred()
     assert.equal(outcome.ran, true)
@@ -5238,6 +5520,22 @@ describe('deferred in-flight ownership (0.6.3)', () => {
     assert.equal(response.deferred.replaced, true)
     assert.equal(response.deferred.count, 1)
   })
+
+  test('an ownerless run claim older than the short grace releases an old in-flight entry', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1' }] })
+    const stale = queueEntry({
+      targets: [{ kind: 'session', id: 's1' }],
+      inFlightAt: world.clock.now() - DEFERRED_CLAIM_STALE_MS - 1000,
+    })
+    await writeQueueDocument(world, { entries: [stale] })
+    const runLockPath = `${world.deferredFile}.run.lock`
+    await fsp.writeFile(runLockPath, '')
+    const old = new Date(world.clock.now() - DEFERRED_EMPTY_LOCK_GRACE_MS - 1000)
+    await fsp.utimes(runLockPath, old, old)
+    const response = await world.engine().defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })
+    assert.equal(response.ok, true, JSON.stringify(response))
+    assert.equal(response.deferred.replaced, true)
+  })
 })
 
 describe('deferred partial execution (0.6.3)', () => {
@@ -5269,7 +5567,11 @@ describe('deferred partial execution (0.6.3)', () => {
     assert.deepEqual(document.lastRun.results[0].retainedTargets, [{ kind: 'session', id: 's1' }])
     const startupAudit = (await readAudit(world)).filter((record) => record.source === 'startup' && record.action === 'delete')
     assert.equal(startupAudit.length, 1)
-    assert.deepEqual(startupAudit[0].items, [{ kind: 'session', id: 's2', status: 'trashed', code: null }])
+    // P2-9: the start-up audit names the planned path for each executed item so an irreversible
+    // deletion stays traceable. The `lastRun` result itself keeps its frozen 3-field item shape.
+    assert.deepEqual(startupAudit[0].items, [
+      { kind: 'session', id: 's2', status: 'trashed', code: null, path: world.dirOfSession('s2'), title: 's2' },
+    ])
     // The audit must describe what was actually executed, not every root the entry named.
     assert.deepEqual(startupAudit[0].targets, [{ kind: 'session', id: 's2' }])
     assert.ok(startupAudit[0].bytes > 0)
@@ -5647,6 +5949,71 @@ describe('audit log (SPEC §5.9)', () => {
   })
 })
 
+describe('audit detail for executed plans (P2-9)', () => {
+  test('records the planned path and title of every item and the failure message', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'Proj', sessionIds: ['s1', 's2'] }],
+      sessions: [
+        { id: 's1', content: 'a\n', createdAt: 1 },
+        { id: 's2', content: 'b\n', createdAt: 2 },
+      ],
+    })
+    world.snapshot('s1').header.cwd = path.join(world.root, 'projects', 'alpha')
+    world.snapshot('s2').header.cwd = path.join(world.root, 'projects', 'beta')
+    const unpin = world.registry.unpinSession
+    world.registry.unpinSession = async (id) => {
+      if (id === 's1') throw new Error('registry storage is read-only')
+      return unpin(id)
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(plan.blockers, [])
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true)
+    const record = (await readAudit(world)).filter((entry) => entry.action === 'delete').at(-1)
+    assert.ok(record)
+    assert.equal(record.items.length, 3)
+    assert.equal('itemsTotal' in record, false, 'all three items fit under the raised cap')
+    const workspaceItem = record.items.find((item) => item.kind === 'workspace-dir')
+    assert.equal(workspaceItem.path, world.dirOf('ws1'))
+    assert.equal(workspaceItem.title, 'Proj')
+    const failed = record.items.find((item) => item.id === 's1')
+    assert.equal(failed.status, 'failed')
+    assert.equal(failed.path, world.dirOfSession('s1'))
+    assert.equal(failed.title, 'alpha', 'the session title is the trash title')
+    assert.match(failed.message, /registry sets could not be updated/)
+    const succeeded = record.items.find((item) => item.id === 's2')
+    assert.equal(succeeded.status, 'trashed')
+    assert.equal(succeeded.path, world.dirOfSession('s2'))
+    assert.equal(succeeded.title, 'beta')
+    assert.equal('message' in succeeded, false, 'only failed items carry a message')
+  })
+
+  test('keeps every item detail when a plan executes more than 64 items', async () => {
+    const sessionIds = []
+    const sessions = []
+    for (let index = 0; index < 70; index += 1) {
+      sessionIds.push(`s${index}`)
+      sessions.push({ id: `s${index}`, content: 'x\n', sizeBytes: 2, createdAt: index })
+    }
+    const world = await makeWorld({ workspaceFormat: 'env', workspaces: [{ id: 'ws1', title: 'Big', sessionIds }], sessions })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true, JSON.stringify(executed))
+    assert.equal(executed.result.items.length, 71)
+    const record = (await readAudit(world)).filter((entry) => entry.action === 'delete').at(-1)
+    assert.equal(record.items.length, 71, 'the audit keeps more than the old 64-item cap')
+    assert.equal('itemsTotal' in record, false)
+    for (const sessionId of ['s0', 's69']) {
+      const item = record.items.find((entry) => entry.id === sessionId)
+      assert.ok(item, `${sessionId} is recorded`)
+      assert.equal(item.path, world.dirOfSession(sessionId))
+    }
+  })
+})
+
 describe('audit module serialization and health (0.6.3)', () => {
   test('concurrent appends are serialized and health reports the last write', async () => {
     const root = path.join(TMP, `audit-module-${++caseId}`)
@@ -5726,11 +6093,12 @@ describe('audit module serialization and health (0.6.3)', () => {
     await fsp.mkdir(root, { recursive: true })
     const filePath = path.join(root, 'audit.jsonl')
     const log = await createAuditLog({ filePath, maxBytes: 0, enabled: true, now: () => 7 })
-    const items = Array.from({ length: 100 }, (_, index) => ({ kind: 'session', id: `s${index}`, status: 'trashed', code: null }))
+    const items = Array.from({ length: 600 }, (_, index) => ({ kind: 'session', id: `s${index}`, status: 'trashed', code: null }))
     const entries = Array.from({ length: 80 }, (_, index) => ({ id: `e${index}`, kind: 'session', title: `t${index}`, originalPath: `/p/${index}` }))
     assert.equal(await log.append({ action: 'delete', status: 'trashed', targets: [], items, entries }), true)
     const record = JSON.parse((await fsp.readFile(filePath, 'utf8')).trim())
-    assert.equal(record.items.length, 64)
+    assert.equal(record.items.length, 512)
+    assert.equal(record.itemsTotal, 600)
     assert.equal(record.entries.length, 50)
   })
 })
@@ -6070,6 +6438,74 @@ describe('retained queue (SPEC §4.7)', () => {
     document = await readQueueFile(world.deferredFile)
     assert.equal(document.entries.length, 1)
     assert.deepEqual(document.retained.map((record) => record.entry.id), [secondRetainedId])
+  })
+})
+
+describe('deferred crash recovery and busy startup (P2-8.1/P2-8.3)', () => {
+  beforeEach(resetDeferredMarker)
+  afterEach(resetDeferredMarker)
+
+  test('a busy run does not mark this process as processed; clearing the claim lets a retry run', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
+    await writeQueueFile(world.deferredFile, [queueEntry({ targets: [{ kind: 'session', id: 's1' }] })])
+    const runLockPath = `${world.deferredFile}.run.lock`
+    await fsp.writeFile(runLockPath, JSON.stringify({ pid: process.pid, at: Date.now() }))
+    const engine = world.engine()
+    const busy = await engine.runDeferred()
+    assert.deepEqual(busy, { ran: false, busy: true, results: [] })
+    const processed = globalThis[DEFERRED_PROCESSED_MARKER]
+    assert.equal(processed instanceof Set && processed.has(world.deferredFile), false, 'a busy run must not mark the queue processed')
+    await assertExists(world.dirOfSession('s1'), 'the busy queue is not applied')
+    await fsp.unlink(runLockPath)
+    const retried = await engine.runDeferred()
+    assert.equal(retried.ran, true, 'the same process retries once the other runner releases the claim')
+    assert.equal(retried.results[0].status, 'trashed')
+    await assertGone(world.dirOfSession('s1'))
+  })
+
+  test('a reclaimed in-flight entry whose targets vanished completes instead of failing', async () => {
+    for (const mode of ['trash', 'permanent']) {
+      const world = await makeWorld({ sessions: [{ id: 's1', content: 'x' }] })
+      await writeQueueFile(world.deferredFile, [
+        queueEntry({ mode, inFlightAt: world.clock.now(), targets: [{ kind: 'session', id: 's1' }] }),
+      ])
+      // The crashed runner deleted the log (and the backend already forgot it) before finalizing.
+      world.snapshots.delete('s1')
+      await fsp.rm(world.dirOfSession('s1'), { recursive: true, force: true })
+      await fsp.writeFile(`${world.deferredFile}.run.lock`, JSON.stringify({ pid: 999999999, at: world.clock.now() }))
+      const outcome = await world.engine().runDeferred()
+      assert.equal(outcome.ran, true, mode)
+      const [result] = outcome.results
+      assert.equal(result.status, mode === 'permanent' ? 'deleted' : 'trashed', mode)
+      assert.equal(result.code, 'DEFERRED_ALREADY_APPLIED', mode)
+      const document = await readQueueFile(world.deferredFile)
+      assert.deepEqual(document.entries, [], 'the applied entry leaves the queue')
+      assert.deepEqual(document.retained, [], 'an already-applied entry is not reported as a failed remainder')
+      const audit = await readAudit(world)
+      const applied = audit.find((record) => record.source === 'startup' && record.action === 'delete')
+      assert.ok(applied, 'the recovered completion is still audited')
+      assert.equal(applied.code, 'DEFERRED_ALREADY_APPLIED')
+    }
+  })
+
+  test('a reclaimed in-flight entry with a surviving target keeps the ordinary failure/retained path', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's2', content: 'y' }] })
+    await writeQueueFile(world.deferredFile, [
+      queueEntry({
+        inFlightAt: world.clock.now(),
+        targets: [{ kind: 'session', id: 'gone' }, { kind: 'session', id: 's2' }],
+      }),
+    ])
+    await fsp.writeFile(`${world.deferredFile}.run.lock`, JSON.stringify({ pid: 999999999, at: world.clock.now() }))
+    const outcome = await world.engine().runDeferred()
+    assert.equal(outcome.ran, true)
+    assert.equal(outcome.results[0].status, 'failed')
+    assert.equal(outcome.results[0].code, 'UNKNOWN_SESSION')
+    const document = await readQueueFile(world.deferredFile)
+    assert.deepEqual(document.entries, [])
+    assert.equal(document.retained.length, 1, 'the entry stays retained for review/requeue')
+    assert.equal(document.retained[0].entry.id, outcome.results[0].entryId)
+    await assertExists(world.dirOfSession('s2'), 'a surviving target is never deleted by the recovery path')
   })
 })
 
@@ -7350,7 +7786,7 @@ describe('release hardening: queue and execution bounds (SPEC §5.5/§5.6/§5.8)
   test('one plan may sweep at most 1000 session logs', async () => {
     const sessions = []
     for (let index = 0; index < 1001; index += 1) sessions.push({ id: `s${index}`, unborn: true })
-    const world = await makeWorld({ workspaces: [{ id: 'ws1' }], sessions })
+    const world = await makeWorld({ workspaces: [{ id: 'ws1', sessionIds: sessions.map((session) => session.id) }], sessions })
     const workspaceDir = world.dirOf('ws1')
     for (const snapshot of world.snapshots.values()) snapshot.header.cwd = workspaceDir
     const engine = world.engine()
@@ -8518,7 +8954,7 @@ describe('execute: projection-cache drop and api-session/removed (SPEC §4.4/§5
 
   test('a workspace deletion sweeps Sessions that each report cacheDropped and emit', async () => {
     const world = await makeWorld({
-      workspaces: [{ id: 'ws1' }],
+      workspaces: [{ id: 'ws1', sessionIds: ['inside'] }],
       sessions: [
         { id: 'inside', cwd: undefined },
         { id: 'child', cwd: '/x', origin: 'subagent', parentSession: 'inside' },
@@ -8664,6 +9100,7 @@ describe('state root validation (0.6.5, backlog 2.5)', () => {
   test('validateStateRoot compares both spellings through a symlink', async () => {
     const { validateStateRoot } = await import('../lib/paths.js')
     const base = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-sr-'))
+    EXTRA_TEMP_DIRS.push(base)
     const real = path.join(base, 'real-ws')
     await fsp.mkdir(real)
     const link = path.join(base, 'link-ws')
@@ -8793,12 +9230,12 @@ describe('0.6.3 batch-2 leftovers (0.6.5)', () => {
   test('audit records keep real totals when items/entries exceed the cap', async () => {
     const { normalizeAuditRecord } = await import('../lib/audit.js').then((m) => ({ normalizeAuditRecord: m.normalizeAuditRecord ?? m.normalizeRecord }))
     assert.equal(typeof normalizeAuditRecord, 'function', 'audit module exposes its record normalizer')
-    const items = Array.from({ length: 120 }, (_, i) => ({ kind: 'session', id: `s${i}`, status: i % 3 === 0 ? 'failed' : 'trashed' }))
+    const items = Array.from({ length: 600 }, (_, i) => ({ kind: 'session', id: `s${i}`, status: i % 3 === 0 ? 'failed' : 'trashed' }))
     const entries = Array.from({ length: 70 }, (_, i) => ({ id: `e${i}` }))
     const record = normalizeAuditRecord({ source: 'immediate', action: 'delete', items, entries }, 1)
-    assert.equal(record.items.length, 64)
-    assert.equal(record.itemsTotal, 120)
-    assert.equal(record.itemsFailedTotal, 40)
+    assert.equal(record.items.length, 512)
+    assert.equal(record.itemsTotal, 600)
+    assert.equal(record.itemsFailedTotal, 200)
     assert.equal(record.entries.length, 50)
     assert.equal(record.entriesTotal, 70)
     const small = normalizeAuditRecord({ source: 'immediate', action: 'delete', items: items.slice(0, 3) }, 1)
@@ -9103,6 +9540,12 @@ describe('DSH 0.4 workspace environments (0.7.0)', () => {
     assert.equal(nested.length, 1, 'the second workspace is found through its extra directory')
     assert.match(nested[0].message, /inner/)
     assert.ok(nested[0].message.includes(nestedExtra), 'the warning names the directory it found')
+    // P2-1: an additional directory of another workspace is collateral even in trash mode (moving it
+    // away breaks that workspace, and emptying the trash later would delete it unreviewed).
+    const extraBlocker = trashPlan.blockers.find((entry) => entry.code === 'WORKSPACE_CONTAINS_WORKSPACE')
+    assert.ok(extraBlocker, 'trash mode must block a contained additional directory too')
+    assert.match(extraBlocker.message, /additional director/i)
+    assert.ok(extraBlocker.message.includes(nestedExtra))
 
     const permanentPlan = planOf(await engine.plan({
       targets: [{ kind: 'workspace', id: 'outer' }],
@@ -9263,6 +9706,374 @@ describe('DSH 0.4 workspace environments (0.7.0)', () => {
     await assertGone(world.dirOf('ws1'))
     assert.equal(world.entities.has('ws1'), false)
     assert.deepEqual(await trashEntries(world), [])
+  })
+})
+
+// #region second-round backend fixes (0.7.0) -------------------------------------------------
+
+describe('workspace sweep compatibility: 0.3 path model vs 0.4 environments', () => {
+  test('0.3 path model sweeps a session whose cwd is a subdirectory of the workspace', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'path',
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['sExact'], files: { 'a.txt': 'x' } }],
+      sessions: [
+        { id: 'sExact', createdAt: 1 },
+        { id: 'sDeep', createdAt: 2 },
+        { id: 'sOutside', createdAt: 3 },
+      ],
+    })
+    const ws = world.dirOf('ws1')
+    world.snapshot('sExact').header.cwd = ws
+    world.snapshot('sDeep').header.cwd = path.join(ws, 'sub', 'deep')
+    world.snapshot('sOutside').header.cwd = `${ws}-other`
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(
+      plan.items.filter((item) => item.kind === 'session').map((item) => item.id),
+      ['sExact', 'sDeep'],
+      'the pre-environment Host keeps the historical cwd-containment sweep',
+    )
+  })
+
+  test('0.4 environment model sweeps explicit members and inherited subagents, not cwd-inside strangers', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['sMember'], files: { 'a.txt': 'x' } }],
+      sessions: [
+        { id: 'sMember', createdAt: 1 },
+        { id: 'sChild', createdAt: 2, origin: 'subagent', parentSession: 'sMember' },
+        { id: 'sStranger', createdAt: 3 },
+      ],
+    })
+    const ws = world.dirOf('ws1')
+    world.snapshot('sMember').header.cwd = path.join(world.root, 'elsewhere-member')
+    world.snapshot('sChild').header.cwd = '/x'
+    world.snapshot('sStranger').header.cwd = path.join(ws, 'sub', 'stranger')
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'workspace', id: 'ws1' }], mode: 'trash' }))
+    assert.deepEqual(
+      plan.items.filter((item) => item.kind === 'session').map((item) => item.id),
+      ['sMember', 'sChild'],
+      'registry membership (with subagent inheritance) is the only 0.4 sweep criterion',
+    )
+  })
+})
+
+describe('registry state rollback after a failed session mutation (P2-8)', () => {
+  /**
+   * A world whose pin/archive arrays and workspace membership are real mutable state, with a
+   * `detachSession` that removes the member and a permissive 0.3-style `attachSession`.
+   * @returns {Promise<object>} test world.
+   */
+  async function makeRollbackWorld() {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', sessionIds: ['s1'] }],
+      sessions: [{ id: 's1', content: 'log\n' }],
+      pinned: ['s1'],
+      archived: ['s1'],
+    })
+    // The 0.3-shaped fake validates the session's stored cwd against the workspace path.
+    world.snapshot('s1').header.cwd = world.dirOf('ws1')
+    const entity = world.entity('ws1')
+    entity.detachSession = async (sessionId) => {
+      world.registryCalls.push(['detachSession', 'ws1', sessionId])
+      entity.sessionIds = entity.sessionIds.filter((id) => id !== sessionId)
+    }
+    const unpin = world.registry.unpinSession
+    world.registry.unpinSession = async (id) => {
+      await unpin(id)
+      world.registry.pinnedSessionIds = world.registry.pinnedSessionIds.filter((candidate) => candidate !== id)
+    }
+    const unarchive = world.registry.unarchiveSession
+    world.registry.unarchiveSession = async (id) => {
+      await unarchive(id)
+      world.registry.archivedSessionIds = world.registry.archivedSessionIds.filter((candidate) => candidate !== id)
+    }
+    const pin = world.registry.pinSession
+    world.registry.pinSession = async (id) => {
+      await pin(id)
+      if (!world.registry.pinnedSessionIds.includes(id)) world.registry.pinnedSessionIds.push(id)
+    }
+    const archive = world.registry.archiveSession
+    world.registry.archiveSession = async (id) => {
+      await archive(id)
+      if (!world.registry.archivedSessionIds.includes(id)) world.registry.archivedSessionIds.push(id)
+    }
+    return world
+  }
+
+  test('restores pin, archive and workspace membership when the log move fails after detach', async () => {
+    const world = await makeRollbackWorld()
+    const entity = world.entity('ws1')
+    const engine = world.engine({
+      fsOps: {
+        rename: async () => {
+          throw new Error('rename exploded')
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const item = response.result.items[0]
+    assert.equal(item.status, 'failed')
+    assert.equal(item.error.code, 'IO_ERROR')
+    assert.match(item.error.message, /rename exploded/)
+    assert.equal(item.movedTo, null)
+    await assertExists(world.dirOfSession('s1'), 'the log was never moved')
+    assert.deepEqual(await trashEntries(world), [], 'no empty trash entry is left behind')
+    assert.deepEqual(world.registry.pinnedSessionIds, ['s1'], 'the pin is restored')
+    assert.deepEqual(world.registry.archivedSessionIds, ['s1'], 'the archive state is restored')
+    assert.deepEqual(entity.sessionIds, ['s1'], 'the workspace membership is restored')
+    assert.deepEqual(
+      world.registryCalls.map(([name]) => name),
+      ['unpin', 'unarchive', 'detachSession', 'pin', 'archive', 'attachSession'],
+    )
+  })
+
+  test('rolls back pin and archive when the registry drop fails after unpin/unarchive', async () => {
+    const world = await makeRollbackWorld()
+    const entity = world.entity('ws1')
+    entity.detachSession = async (sessionId) => {
+      world.registryCalls.push(['detachSession', 'ws1', sessionId])
+      throw new Error('detach failed')
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    const item = response.result.items[0]
+    assert.equal(item.status, 'failed')
+    assert.equal(item.error.code, 'IO_ERROR')
+    assert.match(item.error.message, /detach failed/)
+    assert.equal(item.error.message.includes('Restoring the session registry state also failed'), false)
+    await assertExists(world.dirOfSession('s1'), 'a failed drop keeps the log untouched')
+    assert.deepEqual(world.registry.pinnedSessionIds, ['s1'])
+    assert.deepEqual(world.registry.archivedSessionIds, ['s1'])
+    assert.deepEqual(entity.sessionIds, ['s1'], 'the failed detach left the membership, so no attach is needed')
+    assert.deepEqual(
+      world.registryCalls.map(([name]) => name),
+      ['unpin', 'unarchive', 'detachSession', 'pin', 'archive'],
+    )
+  })
+
+  test('keeps the original error and appends what the rollback could not restore', async () => {
+    const world = await makeRollbackWorld()
+    const entity = world.entity('ws1')
+    entity.detachSession = async (sessionId) => {
+      world.registryCalls.push(['detachSession', 'ws1', sessionId])
+      throw new Error('detach failed')
+    }
+    world.registry.pinSession = async () => {
+      throw new Error('pin storage is read-only')
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    const item = response.result.items[0]
+    assert.equal(item.status, 'failed')
+    assert.equal(item.error.code, 'IO_ERROR', 'the rollback failure never replaces the original code')
+    assert.match(item.error.message, /detach failed/, 'the original failure stays in the message')
+    assert.match(item.error.message, /Restoring the session registry state also failed: pin: pin storage is read-only/)
+    await assertExists(world.dirOfSession('s1'))
+    assert.deepEqual(world.registry.pinnedSessionIds, [], 'the pin could not be restored')
+    assert.deepEqual(world.registry.archivedSessionIds, ['s1'], 'the archive state was still restored')
+  })
+
+  test('restores the registry state when the re-check after the drop refuses the item', async () => {
+    const world = await makeRollbackWorld()
+    const entity = world.entity('ws1')
+    const detach = entity.detachSession
+    entity.detachSession = async (sessionId) => {
+      await detach(sessionId)
+      // The Host resumes the Session through its registry hook: step 5 must refuse it.
+      world.liveStore.set('s1', { id: 's1' })
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' }))
+    const response = await engine.execute({ planId: plan.planId })
+    const item = response.result.items[0]
+    assert.equal(item.status, 'failed')
+    assert.equal(item.error.code, 'SESSION_LIVE')
+    await assertExists(world.dirOfSession('s1'), 'a post-drop refusal leaves the log untouched')
+    assert.deepEqual(world.registry.pinnedSessionIds, ['s1'])
+    assert.deepEqual(world.registry.archivedSessionIds, ['s1'])
+    assert.deepEqual(entity.sessionIds, ['s1'])
+    assert.deepEqual(
+      world.registryCalls.map(([name]) => name),
+      ['unpin', 'unarchive', 'detachSession', 'pin', 'archive', 'attachSession'],
+    )
+  })
+})
+
+describe('per-item cancellation while waiting for a reservation (P2-9)', () => {
+  test('a cancellation during the second reservation keeps prior results and writes the audit', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'a\n' }, { id: 's2', content: 'b\n' }] })
+    const controller = new AbortController()
+    world.persistence.reserveDeletion = async (id) => {
+      if (id === 's2') {
+        controller.abort()
+        throw new Error('the reservation wait was interrupted')
+      }
+      return {
+        async delete() {
+          await fsp.rm(world.dirOfSession(id), { recursive: true, force: true })
+        },
+        async release() {},
+      }
+    }
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'session', id: 's1' }, { kind: 'session', id: 's2' }],
+      mode: 'permanent',
+    }))
+    const response = await engine.execute({ planId: plan.planId }, { signal: controller.signal })
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const byId = new Map(response.result.items.map((item) => [item.id, item]))
+    assert.equal(byId.get('s1').status, 'deleted', 'the item that already ran keeps its result')
+    assert.equal(byId.get('s2').status, 'failed')
+    assert.equal(byId.get('s2').error.code, 'CANCELLED')
+    assert.match(byId.get('s2').error.message, /waiting for the session deletion reservation/)
+    await assertGone(world.dirOfSession('s1'))
+    await assertExists(world.dirOfSession('s2'), 'the cancelled item is untouched')
+    const audit = (await readAudit(world)).filter((record) => record.action === 'delete')
+    assert.equal(audit.length, 1, 'the partial execution is still audited')
+    assert.equal(audit[0].source, 'immediate')
+    assert.equal(audit[0].status, 'deleted')
+    assert.equal(audit[0].code, 'CANCELLED')
+    assert.deepEqual(
+      audit[0].items.map((item) => [item.id, item.status, item.code]),
+      [['s1', 'deleted', null], ['s2', 'failed', 'CANCELLED']],
+    )
+  })
+})
+
+describe('deferred recovery reviewed set and audit detail (P2-10/P2-11)', () => {
+  beforeEach(resetDeferredMarker)
+
+  test('a vanished workspace root with a surviving reviewed member is not already applied', async () => {
+    const world = await makeWorld({
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['sMember'] }],
+      sessions: [{ id: 'sMember', content: 'x\n' }],
+    })
+    await writeQueueFile(world.deferredFile, [
+      queueEntry({
+        mode: 'trash',
+        inFlightAt: world.clock.now(),
+        targets: [{ kind: 'workspace', id: 'ws1' }],
+        reviewedItems: [{ kind: 'workspace-dir', id: 'ws1' }, { kind: 'session', id: 'sMember' }],
+      }),
+    ])
+    // The crashed run removed the workspace directory and registration but not the member log.
+    world.entities.delete('ws1')
+    await fsp.rm(world.dirOf('ws1'), { recursive: true, force: true })
+    await fsp.writeFile(`${world.deferredFile}.run.lock`, JSON.stringify({ pid: 999999999, at: world.clock.now() }))
+    const outcome = await world.engine().runDeferred()
+    assert.equal(outcome.ran, true)
+    const [result] = outcome.results
+    assert.equal(result.status, 'failed', 'a reviewed member still present is not a completed entry')
+    assert.equal(result.code, 'UNKNOWN_WORKSPACE')
+    const document = await readQueueFile(world.deferredFile)
+    assert.deepEqual(document.entries, [])
+    assert.equal(document.retained.length, 1, 'the surviving reviewed member stays retained for review')
+    assert.equal(document.retained[0].entry.id, result.entryId)
+    await assertExists(world.dirOfSession('sMember'), 'the recovery path never deletes the member log')
+    const audit = (await readAudit(world)).filter((record) => record.source === 'startup' && record.action === 'delete')
+    assert.equal(audit.at(-1).code, 'UNKNOWN_WORKSPACE')
+  })
+
+  test('already-applied recovery audits its reviewed targets instead of an empty item list', async () => {
+    for (const mode of ['trash', 'permanent']) {
+      const world = await makeWorld({
+        workspaces: [{ id: 'ws1', title: 'proj' }],
+        sessions: [{ id: 's1', content: 'x\n' }],
+      })
+      await writeQueueFile(world.deferredFile, [
+        queueEntry({
+          mode,
+          inFlightAt: world.clock.now(),
+          targets: [{ kind: 'workspace', id: 'ws1' }],
+          reviewedItems: [{ kind: 'workspace-dir', id: 'ws1' }, { kind: 'session', id: 's1' }],
+        }),
+      ])
+      world.entities.delete('ws1')
+      await fsp.rm(world.dirOf('ws1'), { recursive: true, force: true })
+      world.snapshots.delete('s1')
+      await fsp.rm(world.dirOfSession('s1'), { recursive: true, force: true })
+      await fsp.writeFile(`${world.deferredFile}.run.lock`, JSON.stringify({ pid: 999999999, at: world.clock.now() }))
+      const outcome = await world.engine().runDeferred()
+      assert.equal(outcome.ran, true, mode)
+      assert.equal(outcome.results[0].code, 'DEFERRED_ALREADY_APPLIED', mode)
+      const applied = (await readAudit(world)).find((record) => record.source === 'startup' && record.action === 'delete')
+      assert.ok(applied, `already-applied recovery is audited (${mode})`)
+      assert.equal(applied.code, 'DEFERRED_ALREADY_APPLIED')
+      const expectedStatus = mode === 'permanent' ? 'deleted' : 'trashed'
+      assert.deepEqual(applied.items, [
+        { kind: 'workspace-dir', id: 'ws1', status: expectedStatus, code: null },
+        { kind: 'session', id: 's1', status: expectedStatus, code: null },
+      ])
+    }
+  })
+
+  test('a start-up audit carries the session display name from the internal plan record', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x\n', cwd: '/projects/alpha' }] })
+    const queued = await world.engine().defer({ targets: [{ kind: 'session', id: 's1' }], mode: 'trash' })
+    assert.equal(queued.ok, true)
+    resetDeferredMarker()
+    const outcome = await world.engine().runDeferred()
+    assert.equal(outcome.ran, true)
+    assert.equal(outcome.results[0].status, 'trashed')
+    const audit = (await readAudit(world)).filter((record) => record.source === 'startup' && record.action === 'delete')
+    assert.equal(audit.length, 1)
+    // `title` is the trash display name (the cwd's last segment), the same value immediate audits
+    // use; the wire plan's session item deliberately keeps `title: null`.
+    assert.deepEqual(audit[0].items, [
+      { kind: 'session', id: 's1', status: 'trashed', code: null, path: world.dirOfSession('s1'), title: 'alpha' },
+    ])
+  })
+})
+
+describe('permanent deletion re-checks the directory after reservation.delete (P3)', () => {
+  test('removes a directory that reservation.delete left behind and reports deleted', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x\n' }] })
+    let deleted = 0
+    world.persistence.reserveDeletion = async () => ({
+      async delete() {
+        deleted += 1
+      },
+      async release() {},
+    })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'permanent' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const item = response.result.items[0]
+    assert.equal(item.status, 'deleted')
+    assert.equal(deleted, 1)
+    await assertGone(world.dirOfSession('s1'), 'the fallback removeTree removes the leftover tree')
+  })
+
+  test('reports a failed item when a leftover directory cannot be removed', async () => {
+    const world = await makeWorld({ sessions: [{ id: 's1', content: 'x\n' }] })
+    world.persistence.reserveDeletion = async () => ({
+      async delete() {},
+      async release() {},
+    })
+    const engine = world.engine({
+      fsOps: {
+        rmdir: async (target) => {
+          if (String(target) === world.dirOfSession('s1')) throw new Error('rmdir is blocked')
+          return nodeFs.rmdir(target)
+        },
+      },
+    })
+    const plan = planOf(await engine.plan({ targets: [{ kind: 'session', id: 's1' }], mode: 'permanent' }))
+    const response = await engine.execute({ planId: plan.planId })
+    assert.equal(response.ok, true, JSON.stringify(response))
+    const item = response.result.items[0]
+    assert.equal(item.status, 'failed', 'a directory still present is never reported as deleted')
+    assert.equal(item.error.code, 'IO_ERROR')
+    assert.match(item.error.message, /rmdir is blocked/)
+    await assertExists(world.dirOfSession('s1'))
   })
 })
 

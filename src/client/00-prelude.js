@@ -54,8 +54,18 @@ window.__ModuleLoader__.load({
      * successful deletes and clears close immediately with a toast (0.7.0).
      */
     const DONE_VISIBLE_MS = 8000
-    /** Ignore a confirming second activation for this long so a double click cannot purge. */
-    const CONFIRM_COOLDOWN_MS = 400
+    /**
+     * Ignore a confirming second activation for this long so a double click (or a held Enter key)
+     * cannot purge. The armed control moves keyboard focus to its Cancel button, so this is the
+     * second line of defence (0.7.0, P1-6).
+     */
+    const CONFIRM_COOLDOWN_MS = 800
+    /**
+     * Grace period before the sidebar expand/collapse-all toggle falls back to injecting a DOM
+     * control: DSH 0.4 declares the official `sidebar.workspaces.header.action` slot, older Hosts
+     * never do. 1.2s is long enough for the workspace plugin to declare its slot during boot.
+     */
+    const WORKSPACE_HEADER_FALLBACK_MS = 1200
     /**
      * Review selection edits update the UI immediately and are coalesced into one plan request
      * after this idle window (SPEC §9, 0.6.3 D). Rapid clicks must not queue one round trip each.

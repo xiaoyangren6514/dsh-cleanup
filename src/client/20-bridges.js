@@ -260,22 +260,365 @@
     // ------------------------------------------- sidebar workspace header controls
 
     /**
-     * The DSH workspace browser (ui-workspace) has no header-action slot, so the one
-     * expand/collapse-all toggle is mounted at the DOM edge of its header. The browser's
-     * own persisted view store supplies the expansion writes: it is reached through the
-     * public slot ledger (`ctx.slots.entries('sidebar.workspaces')`) and driven with its
-     * declared `setGroupExpanded` action, never by simulated clicks. The button's displayed
-     * state follows the rendered group rows. The controls are removed again by the returned
-     * disposer (plugin unload or hot reload).
+     * Shared expand/collapse-all state for the sidebar workspace header (0.7.0, P2-7).
+     *
+     * DSH 0.4 renders the official `sidebar.workspaces.header.action` slot; older Hosts do not.
+     * Both the slot component and the DOM fallback read this one controller, which resolves the
+     * workspace browser's persisted view store through the public slot ledger
+     * (`ctx.slots.entries('sidebar.workspaces')`) and keeps a single subscription. Expansion is
+     * still driven with the store's declared `setGroupExpanded` action, never by simulated clicks.
+     * The snapshot exposes only what a header toggle needs: is the store available, is the view
+     * grouped, and is any group currently expanded.
      *
      * @param {object} ctx - client plugin context.
      * @param {Function} t - bound translator for the cleanup namespace.
+     * @returns {object} controller (`getSnapshot`, `subscribe`, `ensure`, `view`, `setAllGroups`, `dispose`).
+     */
+    function createWorkspaceExpansionController(ctx, t) {
+      const slots = ctx && ctx.slots
+      const listeners = new Set()
+      let view = null
+      let viewHandle = null
+      let viewUnsubscribe = null
+      let slotsUnsubscribe = null
+      let disposed = false
+      let snapshot = { available: false, grouped: false, expanded: false }
+
+      function readSnapshot() {
+        if (view === null) return { available: false, grouped: false, expanded: false }
+        try {
+          const current = view.getSnapshot()
+          const grouped = !(current && current.groupBy === 'flat')
+          let expanded = false
+          const expansion = current && current.groupExpansion && typeof current.groupExpansion === 'object'
+            ? current.groupExpansion
+            : null
+          if (expansion !== null) {
+            const keys = Object.keys(expansion)
+            for (let i = 0; i < keys.length; i += 1) {
+              if (expansion[keys[i]] === true) { expanded = true; break }
+            }
+          }
+          return { available: true, grouped: grouped, expanded: expanded }
+        } catch (error) {
+          return { available: false, grouped: false, expanded: false }
+        }
+      }
+
+      function publish() {
+        if (disposed) return
+        const next = readSnapshot()
+        if (
+          next.available === snapshot.available
+          && next.grouped === snapshot.grouped
+          && next.expanded === snapshot.expanded
+        ) return
+        snapshot = next
+        for (const listener of Array.from(listeners)) {
+          try { listener() } catch (error) { /* a broken subscriber must not break the header */ }
+        }
+      }
+
+      function resolveView() {
+        if (disposed) return null
+        let entries = []
+        try {
+          entries = slots && typeof slots.entries === 'function' ? slots.entries('sidebar.workspaces') || [] : []
+        } catch (error) {
+          entries = []
+        }
+        let foundHandle = null
+        let found = null
+        for (let index = 0; index < entries.length; index += 1) {
+          const handle = entries[index] && entries[index].store
+          if (!handle || typeof handle.create !== 'function') continue
+          let instance
+          try {
+            instance = handle.create()
+          } catch (error) {
+            continue
+          }
+          if (
+            instance
+            && typeof instance.getSnapshot === 'function'
+            && typeof instance.subscribe === 'function'
+            && instance.actions
+            && typeof instance.actions.setGroupExpanded === 'function'
+          ) {
+            foundHandle = handle
+            found = instance
+            break
+          }
+        }
+        if (found !== view || foundHandle !== viewHandle) {
+          if (viewUnsubscribe !== null) {
+            try { viewUnsubscribe() } catch (error) { /* ignore */ }
+            viewUnsubscribe = null
+          }
+          view = found
+          viewHandle = foundHandle
+          if (view !== null) {
+            try {
+              viewUnsubscribe = view.subscribe(publish)
+            } catch (error) {
+              viewUnsubscribe = null
+            }
+          }
+        }
+        publish()
+        return view
+      }
+
+      /**
+       * Expand or collapse every group key the browser can hold: the ungrouped bucket, every
+       * registered workspace, previously recorded expansion keys and workspace rows already drawn.
+       * One call covers nested Workspace-tree groups too. The official slot path passes no options
+       * and never reads the host DOM: its keys come from the workspace service and the browser's
+       * own expansion record. The legacy DOM fallback opts into `includeDomKeys` to also collect
+       * workspace rows it drew itself (0.7.0, P3).
+       * @param {boolean} expanded - target state.
+       * @param {{ includeDomKeys?: boolean }} [options] - DOM-key escape hatch for the fallback.
+       */
+      function setAllGroups(expanded, options) {
+        const store = resolveView()
+        if (store === null) return
+        const includeDomKeys = !!(options && options.includeDomKeys === true)
+        const keys = []
+        const seen = new Set()
+        const add = function (key) {
+          if (typeof key === 'string' && !seen.has(key)) {
+            seen.add(key)
+            keys.push(key)
+          }
+        }
+        add('')
+        try {
+          const service = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
+          const list = service && service.list
+          const current = list && typeof list.getSnapshot === 'function' ? list.getSnapshot() : null
+          if (current && Array.isArray(current.items)) {
+            for (const item of current.items) {
+              if (item !== null && typeof item === 'object') add(item.workspaceId)
+            }
+          }
+        } catch (error) { /* the workspace service is optional for this additive control */ }
+        try {
+          const current = store.getSnapshot()
+          if (current && current.groupExpansion && typeof current.groupExpansion === 'object') {
+            for (const key of Object.keys(current.groupExpansion)) add(key)
+          }
+        } catch (error) { /* ignore */ }
+        try {
+          if (includeDomKeys && typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            const rows = document.querySelectorAll('[data-row-key^="workspace:"]')
+            for (let index = 0; index < rows.length; index += 1) {
+              const raw = rows[index].getAttribute('data-row-key')
+              if (typeof raw === 'string' && raw.indexOf('workspace:') === 0) add(raw.slice('workspace:'.length))
+            }
+          }
+        } catch (error) { /* ignore */ }
+        for (const key of keys) {
+          try {
+            store.actions.setGroupExpanded(key, expanded)
+          } catch (error) { /* one bad action must not leave the rest unset */ }
+        }
+      }
+
+      function subscribe(listener) {
+        if (disposed || typeof listener !== 'function') return function () { }
+        listeners.add(listener)
+        return function () { listeners.delete(listener) }
+      }
+
+      function ensure() {
+        resolveView()
+      }
+
+      function dispose() {
+        if (disposed) return
+        disposed = true
+        listeners.clear()
+        if (viewUnsubscribe !== null) {
+          try { viewUnsubscribe() } catch (error) { /* ignore */ }
+          viewUnsubscribe = null
+        }
+        if (slotsUnsubscribe !== null) {
+          try { slotsUnsubscribe() } catch (error) { /* ignore */ }
+          slotsUnsubscribe = null
+        }
+        view = null
+        viewHandle = null
+      }
+
+      if (slots && typeof slots.subscribe === 'function') {
+        try {
+          slotsUnsubscribe = slots.subscribe('sidebar.workspaces', function () {
+            if (!disposed) resolveView()
+          })
+        } catch (error) {
+          slotsUnsubscribe = null
+        }
+      }
+      resolveView()
+
+      return {
+        getSnapshot: function () { return snapshot },
+        subscribe: subscribe,
+        ensure: ensure,
+        view: resolveView,
+        setAllGroups: setAllGroups,
+        dispose: dispose,
+      }
+    }
+
+    /** 16px list + outward/inward chevrons for the official header slot button (0.7.0, P2-7). */
+    function WorkspaceHeaderActionIcon(props) {
+      const kind = props && props.kind === 'collapse' ? 'collapse' : 'expand'
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 16,
+        height: 16,
+        fill: 'none',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      },
+        h('path', { d: 'M2.5 4h5.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M2.5 8h4', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M2.5 12h5.5', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        kind === 'expand'
+          ? h('path', { d: 'M10.75 5.25L12.5 3.5l1.75 1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' })
+          : h('path', { d: 'M10.75 3.5L12.5 5.25l1.75-1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        kind === 'expand'
+          ? h('path', { d: 'M10.75 10.75L12.5 12.5l1.75-1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' })
+          : h('path', { d: 'M10.75 12.5L12.5 10.75l1.75 1.75', stroke: 'currentColor', strokeWidth: 1.25, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    /**
+     * The official `sidebar.workspaces.header.action` entry (0.7.0, P2-7): one state-aware
+     * expand/collapse-all button. The Host's own header supplies size, hover and focus treatment;
+     * the plugin class only carries the icon geometry. The button is labelled both for assistive
+     * technology and with a native title (no shared tooltip, no document.body portal).
+     *
+     * @param {object} props - slot props plus the injected `api` and `expansion` controller.
+     */
+    function WorkspaceHeaderAction(props) {
+      const expansion = props && props.expansion
+      const translate = typeof props.t === 'function'
+        ? props.t
+        : (props.api && typeof props.api.t === 'function' ? props.api.t : null)
+      const snapshot = useSyncExternalStore(
+        expansion ? expansion.subscribe : function () { return function () { } },
+        expansion ? expansion.getSnapshot : function () { return { available: false, grouped: false, expanded: false } },
+      )
+      useEffect(function () {
+        if (expansion && typeof expansion.ensure === 'function') expansion.ensure()
+      }, [expansion])
+      if (!expansion || snapshot.available !== true || snapshot.grouped !== true) return null
+      const kind = snapshot.expanded === true ? 'collapse' : 'expand'
+      const fallbackLabel = kind === 'expand' ? 'Expand all projects' : 'Collapse all projects'
+      const label = translate
+        ? translate(kind === 'expand' ? 'sidebar.expandAllProjects' : 'sidebar.collapseAllProjects')
+        : fallbackLabel
+      return h('button', {
+        type: 'button',
+        className: 'dsh-cleanup-sidebar-action dsh-cleanup-sidebar-action-' + kind,
+        title: label,
+        'aria-label': label,
+        'data-dsh-cleanup-sidebar-action': kind === 'expand' ? 'expand-all' : 'collapse-all',
+        onClick: function () { expansion.setAllGroups(kind === 'expand') },
+      }, h(WorkspaceHeaderActionIcon, { kind: kind }))
+    }
+
+    /**
+     * Late fallback for Hosts without the official header slot (0.7.0, P2-7). `slots.inject` only
+     * calls its callback when the owning package declares the slot, so a Host that has it clears
+     * this timer at boot; a Host that never declares it installs the legacy DOM control after
+     * WORKSPACE_HEADER_FALLBACK_MS. A slot declaration arriving after that removes the fallback
+     * again. One disposer owns the timer, the fallback and the shared expansion controller.
+     *
+     * @param {object} ctx - client plugin context.
+     * @param {Function} t - bound translator.
+     * @param {object} expansion - controller from createWorkspaceExpansionController.
+     * @returns {{ markSlotRegistered: Function, installFallback: Function, dispose: Function }}
+     */
+    function createWorkspaceHeaderFallback(ctx, t, expansion) {
+      const slots = ctx && ctx.slots
+      let timer = null
+      let fallbackDispose = null
+      let slotRegistered = false
+      let disposed = false
+
+      function clearTimer() {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+      }
+
+      function disposeFallback() {
+        if (fallbackDispose === null) return
+        const dispose = fallbackDispose
+        fallbackDispose = null
+        try { dispose() } catch (error) { /* best effort */ }
+      }
+
+      function officialSlotDeclared() {
+        try {
+          return !!(slots && typeof slots.spec === 'function'
+            && slots.spec('sidebar.workspaces.header.action') !== undefined)
+        } catch (error) {
+          return false
+        }
+      }
+
+      function installFallback() {
+        if (disposed || slotRegistered || fallbackDispose !== null) return
+        if (typeof document === 'undefined' || !document.body) return
+        if (officialSlotDeclared()) return
+        fallbackDispose = installWorkspaceHeaderControls(ctx, t, expansion)
+      }
+
+      function markSlotRegistered() {
+        slotRegistered = true
+        clearTimer()
+        disposeFallback()
+      }
+
+      function dispose() {
+        if (disposed) return
+        disposed = true
+        clearTimer()
+        disposeFallback()
+        if (expansion && typeof expansion.dispose === 'function') expansion.dispose()
+      }
+
+      if (typeof document !== 'undefined' && !officialSlotDeclared()) {
+        timer = setTimeout(function () {
+          timer = null
+          if (!disposed && !slotRegistered) installFallback()
+        }, WORKSPACE_HEADER_FALLBACK_MS)
+      }
+
+      return { markSlotRegistered: markSlotRegistered, installFallback: installFallback, dispose: dispose }
+    }
+
+    /**
+     * Legacy DOM fallback (Hosts without the official header slot). The browser's own persisted view
+     * store comes from the shared expansion controller. The button's displayed state follows the
+     * rendered group rows; it carries a native `title` (never a tooltip appended to document.body)
+     * and the controls are removed by the returned disposer (plugin unload or hot reload).
+     *
+     * @param {object} ctx - client plugin context.
+     * @param {Function} t - bound translator for the cleanup namespace.
+     * @param {object} expansion - shared expansion controller.
      * @returns {Function} disposer.
      */
-    function installWorkspaceHeaderControls(ctx, t) {
+    function installWorkspaceHeaderControls(ctx, t, expansion) {
       if (typeof document === 'undefined' || !document.body) return function () { }
-      const slots = ctx && ctx.slots
-      if (!slots || typeof slots.entries !== 'function') return function () { }
+      if (!expansion || typeof expansion.view !== 'function' || typeof expansion.setAllGroups !== 'function') {
+        return function () { }
+      }
       const Observer = typeof MutationObserver === 'function'
         ? MutationObserver
         : (typeof window !== 'undefined' && typeof window.MutationObserver === 'function'
@@ -284,26 +627,17 @@
       if (typeof Observer !== 'function') return function () { }
 
       const doc = document
-      const win = typeof window !== 'undefined' ? window : null
       const HEADER_SELECTOR = '[data-sidebar-workspace-header]'
       const ACTION_ATTR = 'data-dsh-cleanup-sidebar-action'
       const ACTIONS_ATTR = 'data-dsh-cleanup-workspace-actions'
-      const TIP_DELAY_MS = 500
 
       /** @type {Map<Element, { button: HTMLButtonElement, kind: 'expand' | 'collapse' }>} */
       const records = new Map()
       let disposed = false
       let refreshQueued = false
       let observer = null
-      let view = null
-      let viewHandle = null
-      let viewUnsubscribe = null
       let localeUnsubscribe = null
-      let tip = null
-      let tipTimer = null
-      let tipTimerButton = null
-      let tipButton = null
-      let viewportListenersAttached = false
+      let expansionUnsubscribe = null
 
       function labelFor(kind) {
         try {
@@ -346,55 +680,6 @@
         return svg
       }
 
-      /** Resolve the live workspace-browser store instance, keeping one subscription. */
-      function workspaceView() {
-        let foundHandle = null
-        let found = null
-        let entries = []
-        try {
-          entries = slots.entries('sidebar.workspaces') || []
-        } catch (error) {
-          entries = []
-        }
-        for (let index = 0; index < entries.length; index += 1) {
-          const handle = entries[index] && entries[index].store
-          if (!handle || typeof handle.create !== 'function') continue
-          let instance
-          try {
-            instance = handle.create()
-          } catch (error) {
-            continue
-          }
-          if (
-            instance
-            && typeof instance.getSnapshot === 'function'
-            && typeof instance.subscribe === 'function'
-            && instance.actions
-            && typeof instance.actions.setGroupExpanded === 'function'
-          ) {
-            foundHandle = handle
-            found = instance
-            break
-          }
-        }
-        if (found !== view || foundHandle !== viewHandle) {
-          if (viewUnsubscribe !== null) {
-            try { viewUnsubscribe() } catch (error) { /* ignore */ }
-            viewUnsubscribe = null
-          }
-          view = found
-          viewHandle = foundHandle
-          if (view !== null) {
-            try {
-              viewUnsubscribe = view.subscribe(scheduleRefresh)
-            } catch (error) {
-              viewUnsubscribe = null
-            }
-          }
-        }
-        return view
-      }
-
       function isFlatView(store) {
         try {
           const snapshot = store.getSnapshot()
@@ -404,161 +689,24 @@
         }
       }
 
-      /**
-       * Every group key the browser can hold: the ungrouped bucket, every registered
-       * workspace, previously recorded expansion keys and workspace rows already drawn.
-       * One call expands or collapses all of them, including nested Workspace-tree groups.
-       */
-      function setAllGroups(expanded) {
-        const store = workspaceView()
-        if (store === null) return
-        const keys = []
-        const seen = new Set()
-        const add = function (key) {
-          if (typeof key === 'string' && !seen.has(key)) {
-            seen.add(key)
-            keys.push(key)
-          }
-        }
-        add('')
-        try {
-          const service = typeof ctx.get === 'function' ? ctx.get('workspaces') : undefined
-          const list = service && service.list
-          const snapshot = list && typeof list.getSnapshot === 'function' ? list.getSnapshot() : null
-          if (snapshot && Array.isArray(snapshot.items)) {
-            for (const item of snapshot.items) {
-              if (item !== null && typeof item === 'object') add(item.workspaceId)
-            }
-          }
-        } catch (error) { /* the workspace service is optional for this additive control */ }
-        try {
-          const snapshot = store.getSnapshot()
-          if (snapshot && snapshot.groupExpansion && typeof snapshot.groupExpansion === 'object') {
-            for (const key of Object.keys(snapshot.groupExpansion)) add(key)
-          }
-        } catch (error) { /* ignore */ }
-        try {
-          const rows = doc.querySelectorAll('[data-row-key^="workspace:"]')
-          for (let index = 0; index < rows.length; index += 1) {
-            const raw = rows[index].getAttribute('data-row-key')
-            if (typeof raw === 'string' && raw.indexOf('workspace:') === 0) add(raw.slice('workspace:'.length))
-          }
-        } catch (error) { /* ignore */ }
-        for (const key of keys) {
-          try {
-            store.actions.setGroupExpanded(key, expanded)
-          } catch (error) { /* one bad action must not leave the rest unset */ }
-        }
-      }
-
-      function ensureTip() {
-        if (tip !== null) return tip
-        tip = doc.createElement('div')
-        tip.id = 'dsh-cleanup-sidebar-tooltip'
-        tip.className = 'dsh-cleanup-sidebar-tooltip'
-        tip.setAttribute('role', 'tooltip')
-        tip.hidden = true
-        doc.body.appendChild(tip)
-        return tip
-      }
-
-      function clearTipTimer() {
-        if (tipTimer !== null) {
-          clearTimeout(tipTimer)
-          tipTimer = null
-        }
-        tipTimerButton = null
-      }
-
-      function hideTip() {
-        clearTipTimer()
-        if (tipButton !== null) {
-          tipButton.removeAttribute('aria-describedby')
-          tipButton = null
-        }
-        if (tip !== null) {
-          tip.hidden = true
-          tip.style.visibility = ''
-        }
-      }
-
-      function showTip(button) {
-        if (disposed || !button || button.isConnected !== true) return
-        clearTipTimer()
-        if (typeof button.closest === 'function' && button.closest('[class*="headerActionsHidden"]') !== null) return
-        const label = button.getAttribute('aria-label') || ''
-        if (label === '') return
-        const bubble = ensureTip()
-        bubble.textContent = label
-        bubble.hidden = false
-        bubble.style.visibility = 'hidden'
-        const rect = button.getBoundingClientRect()
-        const bubbleRect = bubble.getBoundingClientRect()
-        const margin = 8
-        const viewportWidth = win && typeof win.innerWidth === 'number' ? win.innerWidth : 0
-        const viewportHeight = win && typeof win.innerHeight === 'number' ? win.innerHeight : 0
-        let left = rect.left + rect.width / 2 - bubbleRect.width / 2
-        if (viewportWidth > 0) left = Math.max(margin, Math.min(left, viewportWidth - bubbleRect.width - margin))
-        let top = rect.bottom + 8
-        if (viewportHeight > 0 && top + bubbleRect.height > viewportHeight - margin) {
-          top = rect.top - bubbleRect.height - 8
-        }
-        bubble.style.left = Math.round(left) + 'px'
-        bubble.style.top = Math.round(top) + 'px'
-        bubble.style.visibility = 'visible'
-        if (tipButton !== null && tipButton !== button) tipButton.removeAttribute('aria-describedby')
-        tipButton = button
-        button.setAttribute('aria-describedby', bubble.id)
-      }
-
-      function scheduleTip(button) {
-        if (disposed || !button || button.isConnected !== true) return
-        if (tipButton !== null && tipButton !== button) hideTip()
-        clearTipTimer()
-        tipTimerButton = button
-        tipTimer = setTimeout(function () {
-          tipTimer = null
-          tipTimerButton = null
-          if (!disposed) showTip(button)
-        }, TIP_DELAY_MS)
-      }
-
-      function cancelTip(button) {
-        if (tipTimerButton === button) clearTipTimer()
-        if (tipButton === button) hideTip()
-      }
-
       /** Paint the single toggle as its current state: expand all when none is open, else collapse all. */
       function applyButtonKind(button, kind) {
         button.className = 'dsh-cleanup-sidebar-action dsh-cleanup-sidebar-action-' + kind
         button.setAttribute(ACTION_ATTR, kind === 'expand' ? 'expand-all' : 'collapse-all')
-        button.setAttribute('aria-label', labelFor(kind))
+        // Native tooltip: the plugin must not append nodes to document.body (README promise), and a
+        // title is not announced twice the way aria-label + a same-text describedby would be.
+        const label = labelFor(kind)
+        button.setAttribute('aria-label', label)
+        button.title = label
         while (button.firstChild) button.removeChild(button.firstChild)
         button.appendChild(createIcon(kind))
-        if (tipButton === button && tip !== null) tip.textContent = labelFor(kind)
       }
 
       function createButton(kind) {
         const button = doc.createElement('button')
         button.type = 'button'
         button.addEventListener('click', function () {
-          hideTip()
-          setAllGroups(button.getAttribute(ACTION_ATTR) === 'expand-all')
-        })
-        button.addEventListener('mouseenter', function () { scheduleTip(button) })
-        button.addEventListener('mouseleave', function () { cancelTip(button) })
-        button.addEventListener('focus', function () {
-          let keyboardFocus = true
-          try {
-            if (typeof button.matches === 'function') keyboardFocus = button.matches(':focus-visible')
-          } catch (error) {
-            keyboardFocus = true
-          }
-          if (keyboardFocus) showTip(button)
-        })
-        button.addEventListener('blur', function () { cancelTip(button) })
-        button.addEventListener('keydown', function (event) {
-          if (event.key === 'Escape') hideTip()
+          expansion.setAllGroups(button.getAttribute(ACTION_ATTR) === 'expand-all', { includeDomKeys: true })
         })
         applyButtonKind(button, kind)
         return button
@@ -603,10 +751,7 @@
         if (record !== undefined) {
           if (record.button.parentNode === container) container.removeChild(record.button)
           records.delete(container)
-          cancelTip(record.button)
         }
-        if (tipButton !== null && container.contains(tipButton)) cancelTip(tipButton)
-        if (tipTimerButton !== null && container.contains(tipTimerButton)) clearTipTimer()
         const strays = container.querySelectorAll('[' + ACTION_ATTR + ']')
         for (let index = 0; index < strays.length; index += 1) {
           if (strays[index].parentNode === container) container.removeChild(strays[index])
@@ -622,7 +767,7 @@
        */
       function refresh() {
         if (disposed) return
-        const store = workspaceView()
+        const store = expansion.view()
         const grouped = store !== null && !isFlatView(store)
         const kind = doc.querySelector('[data-row-key^="workspace:"][aria-expanded="true"]') !== null
           ? 'collapse'
@@ -634,16 +779,6 @@
           const container = findActionContainer(header)
           if (container === null) continue
           liveContainers.add(container)
-          // Expanding the inline search hides the native action cluster with a class; a visible
-          // tooltip anchored there must not outlive its button's visibility.
-          if (
-            typeof container.className === 'string'
-            && container.className.indexOf('headerActionsHidden') !== -1
-            && tipButton !== null
-            && container.contains(tipButton)
-          ) {
-            hideTip()
-          }
           const wide = header.querySelector('[class*="sectionLabel"]') !== null
           if (wide && grouped) ensureControls(container, kind)
           else removeControls(container)
@@ -716,17 +851,19 @@
         attributes: true,
         attributeFilter: ['aria-expanded'],
       })
+      // The shared controller owns the view-store subscription; its snapshot changes when a group
+      // opens/closes, which re-evaluates the DOM-based toggle state.
+      try {
+        expansionUnsubscribe = expansion.subscribe(scheduleRefresh)
+      } catch (error) {
+        expansionUnsubscribe = null
+      }
       if (ctx.locale && typeof ctx.locale.subscribe === 'function') {
         try {
           localeUnsubscribe = ctx.locale.subscribe(refreshLabels)
         } catch (error) {
           localeUnsubscribe = null
         }
-      }
-      if (win) {
-        win.addEventListener('scroll', hideTip, true)
-        win.addEventListener('resize', hideTip)
-        viewportListenersAttached = true
       }
       refresh()
 
@@ -737,25 +874,15 @@
           try { observer.disconnect() } catch (error) { /* ignore */ }
           observer = null
         }
-        if (viewUnsubscribe !== null) {
-          try { viewUnsubscribe() } catch (error) { /* ignore */ }
-          viewUnsubscribe = null
+        if (expansionUnsubscribe !== null) {
+          try { expansionUnsubscribe() } catch (error) { /* ignore */ }
+          expansionUnsubscribe = null
         }
         if (localeUnsubscribe !== null) {
           try { localeUnsubscribe() } catch (error) { /* ignore */ }
           localeUnsubscribe = null
         }
-        hideTip()
         for (const container of Array.from(records.keys())) removeControls(container)
         records.clear()
-        if (tip !== null && tip.parentNode) tip.parentNode.removeChild(tip)
-        tip = null
-        if (win && viewportListenersAttached) {
-          win.removeEventListener('scroll', hideTip, true)
-          win.removeEventListener('resize', hideTip)
-          viewportListenersAttached = false
-        }
-        view = null
-        viewHandle = null
       }
     }

@@ -116,8 +116,8 @@ function createContext() {
         menus.push(contribution)
         return () => { }
       },
-      notify(text, success) {
-        notices.push({ text, success })
+      notify(text, success, action) {
+        notices.push({ text, success, action })
       },
     },
     effect(factory) {
@@ -384,14 +384,14 @@ const slotApi = (world, slot) => world.registrations.find((entry) => entry.optio
 // Module contract, registrations, locale, menus
 // ---------------------------------------------------------------------------------------------
 
-test('module contract: id, inject list, and the three slot registrations', async () => {
+test('module contract: id, inject list, and the four slot registrations', async () => {
   const world = createContext()
   const { mod, loaded } = await loadClient()
   assert.equal(loaded.id, 'dsh-cleanup')
   assert.deepEqual(mod.inject, ['slots', 'locale', 'contextMenus'])
   mod.apply(world.ctx)
 
-  assert.deepEqual(world.injections, ['contextMenu.icon', 'shell.overlay', 'settings.section'])
+  assert.deepEqual(world.injections, ['contextMenu.icon', 'shell.overlay', 'settings.section', 'sidebar.workspaces.header.action'])
   const icon = world.registrations.find((entry) => entry.options.name === 'contextMenu.icon')
   assert.equal(icon.options.key, 'cleanup.trash')
   const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
@@ -402,6 +402,11 @@ test('module contract: id, inject list, and the three slot registrations', async
   assert.equal(section.options.order, 85)
   assert.equal(section.options.locale, 'cleanup')
   assert.equal(typeof section.options.label, 'function', 'the settings nav label resolves per locale')
+  const headerAction = world.registrations.find((entry) => entry.options.name === 'sidebar.workspaces.header.action')
+  assert.equal(headerAction.options.id, 'dsh-cleanup-expand-all')
+  assert.equal(headerAction.options.order, 100)
+  assert.equal(headerAction.options.locale, 'cleanup')
+  assert.equal(typeof headerAction.options.inject, 'function', 'the official sidebar action receives the shared expansion controller')
 })
 
 test('context menus: three danger actions, correct targets, malformed targets declined', async () => {
@@ -1706,7 +1711,7 @@ test('page store: emptying the trash executes only the scope returned by the pre
   await store.requestPurgeAll()
   assert.equal(purgeCalls().length, 1, 'a double-click inside the cooldown must not purge')
 
-  await sleep(460)
+  await sleep(860)
   await store.requestPurgeAll()
   assert.deepEqual(purgeCalls(), [{ preview: true }, { purgePlanId: 'reviewed-trash' }])
   store.dispose()
@@ -1765,7 +1770,7 @@ test('page store: a partial purge exposes failures and retries its frozen plan',
       })
     })
   })
-  await sleep(460)
+  await sleep(860)
   await store.requestPurgeAll()
   assert.deepEqual(store.getSnapshot().actionNotice.failures, [failure])
   assert.equal(store.getSnapshot().actionNotice.missing, 1)
@@ -1773,7 +1778,7 @@ test('page store: a partial purge exposes failures and retries its frozen plan',
   assert.equal(store.getSnapshot().confirmPurge, 'retry')
   await store.retryPurgeFailures()
   assert.equal(world.calls.filter((call) => call.body?.purgePlanId === 'reviewed-trash').length, 1, 'fast repeat cannot confirm a permanent retry')
-  await sleep(460)
+  await sleep(860)
   await store.retryPurgeFailures()
   const attempts = world.calls.filter((call) => call.url.endsWith('cleanup.trash.purge.review') && call.body.preview !== true)
   assert.deepEqual(attempts.map((call) => call.body), [
@@ -1792,7 +1797,7 @@ test('page store: purge errors cannot replay a destructive request or follow a c
   await store.loadTrash()
   const purges = () => world.calls.filter((call) => call.url.includes('cleanup.trash.purge'))
   await store.requestPurge('entry-1')
-  await sleep(460)
+  await sleep(860)
   world.deferred.push({ promise: Promise.resolve({ json: async () => ({ ok: false, error: { code: 'IO_ERROR' } }) }) })
   await store.requestPurge('entry-1')
   assert.equal(store.getSnapshot().actionError.code, 'IO_ERROR')
@@ -1958,7 +1963,7 @@ test('teardown: disposed effects do not throw and a new instance can apply again
   // prevents remounting the plugin).
   const second = createContext()
   mod.apply(second.ctx)
-  assert.equal(second.registrations.length, 3)
+  assert.equal(second.registrations.length, 4)
   assert.equal(second.menus.length, 3)
 })
 
@@ -3152,7 +3157,7 @@ test('dialog: session reviews default to permanent; workspace reviews still defa
   assert.equal(api.dialogStore.getSnapshot().mode, 'permanent', 'session deletion defaults to permanent')
   const sessionTree = renderDeep(overlay.component({ api, t: api.t }))
   assert.equal(elementsByClass(sessionTree, 'dsh-cleanup-perm-warning').length, 1, 'the irreversible note is visible with the default')
-  assert.match(collectText(sessionTree), /彻底删除会立即销毁数据，无法撤销，也不会进入回收站。/)
+  assert.match(collectText(sessionTree), /永久删除会立即销毁数据，无法撤销，也不会进入回收站。/)
   api.closeDialog()
 
   api.openDialog([{ kind: 'workspace', id: 'ws-a', title: 'A', path: '/tmp/a' }])
@@ -3168,7 +3173,7 @@ test('dialog: session reviews default to permanent; workspace reviews still defa
   }, 'permanent re-plan')
   const tree = renderDeep(overlay.component({ api, t: api.t }))
   assert.equal(elementsByClass(tree, 'dsh-cleanup-perm-warning').length, 1, 'an explicit irreversible note is rendered')
-  assert.match(collectText(tree), /彻底删除会立即销毁数据，无法撤销，也不会进入回收站。/)
+  assert.match(collectText(tree), /永久删除会立即销毁数据，无法撤销，也不会进入回收站。/)
   api.disposeDialog()
 })
 
@@ -3221,8 +3226,8 @@ test('dialog: a mixed trash/permanent success toast reports both results', async
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
   const successes = world.notices.filter((notice) => notice.success === true)
   assert.equal(successes.length, 1)
-  assert.match(successes[0].text, /已处理 2 项/)
-  assert.match(successes[0].text, /1 项移入回收站/)
+  assert.match(successes[0].text, /已移入回收站 1 项、永久删除 1 项/)
+  assert.match(successes[0].text, /共 2 项/)
   api.disposeDialog()
 })
 
@@ -3243,7 +3248,7 @@ test('dialog: a forced success toast keeps the in-process closure caveat', async
   const successes = world.notices.filter((notice) => notice.success === true)
   assert.equal(successes.length, 1)
   assert.match(successes[0].text, /已移入回收站 1 项/)
-  assert.match(successes[0].text, /强制删除只关闭当前进程中的会话/)
+  assert.match(successes[0].text, /强制删除会关闭本进程中的会话并移除日志/)
   api.disposeDialog()
 })
 
@@ -3818,7 +3823,7 @@ test('state: a tab switch clears the inline open error; the dialog Open label na
 })
 
 // =============================================================================================
-// 0.6.3 (docs/internal/0.6.3-plan.md §B): deadline, selection cap, result actions, search/sort.
+// 0.6.3 review (§B): deadline, selection cap, result actions, search/sort.
 // =============================================================================================
 
 /** First button whose rendered text contains the needle. */
@@ -4024,7 +4029,7 @@ test('0.7.0 success: a trashed result closes the review with a toast, not a done
 })
 
 // =============================================================================================
-// 0.6.5 (docs/internal/2026-12-08-cleanup-reliability.md §2/§5): result restore journal, batch
+// 0.6.5 reliability review (§2/§5): result restore journal, batch
 // merging, per-restore failure reasons and the failed-item re-review.
 // =============================================================================================
 
@@ -4636,7 +4641,7 @@ test('0.6.3 delete deadline: the failed view says the Host may still be executin
 })
 
 // =============================================================================================
-// 0.6.3 (docs/internal/0.6.3-plan.md §D–H): debounce, stop/measure progress, page prefs, audit.
+// 0.6.3 review (§D–H): debounce, stop/measure progress, page prefs, audit.
 // =============================================================================================
 
 test('0.6.3 debounce: three edits send one plan and the selection stays interactive while it runs', async () => {
@@ -4676,7 +4681,7 @@ test('0.6.3 debounce: three edits send one plan and the selection stays interact
   const rowBoxes = elementsByClass(tree, 'dsh-cleanup-target').map((row) => findAll(row, (element) => element && element.type === 'input' && element.props && element.props.type === 'checkbox')[0])
   assert.ok(rowBoxes.length >= 2)
   assert.equal(rowBoxes[0].props.disabled, false, 'row checkboxes stay interactive while the plan is recomputed')
-  assert.equal(findButtonByText(tree, '删除').props.disabled, true, 'the destructive button waits for the fresh plan')
+  assert.equal(findButtonByText(tree, '永久删除（不可恢复）').props.disabled, true, 'the destructive button waits for the fresh plan')
   const modeRadios = findAll(tree, (element) => element && element.type === 'input' && element.props && element.props.type === 'radio')
   assert.ok(modeRadios.length >= 1)
   assert.equal(modeRadios[0].props.disabled, true, 'mode switches that change deletion semantics stay locked')
@@ -5537,6 +5542,991 @@ test('workspace clear: candidates are ordered deletable-first with an oldest fal
   assert.equal(candidateCalls[0].body.sort, 'deletable', 'the first page asks the Host to hide blockers')
   assert.equal(candidateCalls[1].body.sort, 'oldest', 'an older Host still clears with its only supported sort')
   assert.equal(api.dialogStore.getSnapshot().clear.deletable, 2)
+  api.disposeDialog()
+})
+
+
+// =============================================================================================
+// 0.7.0 review fixes: confirmation safety, teardown, toast actions, settings saves, a11y/style.
+// =============================================================================================
+
+// ---------------------------------------------------------------------------------------------
+// 0.7.0 stylesheet/contrast helpers (P2-5, P2-7)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Parse the plugin stylesheet string literals in client.js into ordered `{ selector, declarations }`.
+ * At-rule lines are skipped; every rule (including several on one line) is returned in source
+ * order, so cascade tests can reason about specificity instead of grepping the source.
+ */
+function stylesheetRules() {
+  const start = source.indexOf('const STYLE_TEXT = [')
+  const end = source.indexOf("].join('')", start)
+  assert.ok(start >= 0 && end > start, 'STYLE_TEXT is present in client.js')
+  const rules = []
+  for (const line of source.slice(start, end).split('\n')) {
+    const quoted = line.match(/^\s*'(.+)',?\s*$/)
+    if (!quoted) continue
+    const text = quoted[1]
+    if (text.startsWith('@')) continue
+    const pattern = /([^{}]+)\{([^{}]*)\}/g
+    let match
+    while ((match = pattern.exec(text)) !== null) {
+      const declarations = {}
+      for (const chunk of match[2].split(';')) {
+        const colon = chunk.indexOf(':')
+        if (colon <= 0) continue
+        declarations[chunk.slice(0, colon).trim()] = chunk.slice(colon + 1).trim()
+      }
+      rules.push({ selector: match[1].trim(), declarations })
+    }
+  }
+  return rules
+}
+
+/** Declarations of the rule(s) naming `selector` exactly; later rules win. Null when absent. */
+function declarationsFor(rules, selector) {
+  let found = null
+  for (const rule of rules) {
+    if (rule.selector !== selector) continue
+    found = found || {}
+    Object.assign(found, rule.declarations)
+  }
+  return found
+}
+
+/**
+ * Computed declarations for an element whose classes are `classNames`, using specificity (class
+ * count) and source order among simple class compounds. That is the subset of the cascade the
+ * summary-chip and error-text rules rely on.
+ */
+function cascadeForClasses(rules, classNames) {
+  const winners = {}
+  for (const rule of rules) {
+    if (!/^\.[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(rule.selector)) continue
+    const required = rule.selector.slice(1).split('.')
+    if (!required.every((name) => classNames.indexOf(name) !== -1)) continue
+    const specificity = required.length
+    for (const property of Object.keys(rule.declarations)) {
+      const previous = winners[property]
+      if (!previous || specificity >= previous.specificity) {
+        winners[property] = { value: rule.declarations[property], specificity: specificity }
+      }
+    }
+  }
+  const computed = {}
+  for (const property of Object.keys(winners)) computed[property] = winners[property].value
+  return computed
+}
+
+/**
+ * Host 0.4.0-alpha.1 theme tokens used by the contrast tests (`dsh-client-ui-theme`
+ * design-platform.css: light `red-600`, dark `red-400`; label-on-color is white in both).
+ */
+const HOST_THEME_TOKENS = {
+  light: {
+    '--dsw-alias-state-error-primary': 'rgb(236, 19, 19)',
+    '--dsw-alias-label-on-color': 'rgb(255, 255, 255)',
+    '--dsw-alias-label-primary': 'rgb(15, 17, 21)',
+    '--dsw-alias-bg-base': 'rgb(255, 255, 255)',
+    '--dsw-alias-bg-layer-1': 'rgb(255, 255, 255)',
+    '--dsw-alias-bg-layer-2': 'rgb(255, 255, 255)',
+  },
+  dark: {
+    '--dsw-alias-state-error-primary': 'rgb(242, 90, 90)',
+    '--dsw-alias-label-on-color': 'rgb(255, 255, 255)',
+    '--dsw-alias-label-primary': 'rgb(249, 250, 251)',
+    '--dsw-alias-bg-base': 'rgb(21, 21, 23)',
+    '--dsw-alias-bg-layer-1': 'rgb(35, 35, 36)',
+    '--dsw-alias-bg-layer-2': 'rgb(44, 44, 46)',
+  },
+}
+
+/** Resolve a stylesheet colour expression (`var()`, hex, rgb, color-mix in srgb) to an RGB triple. */
+function resolveCssColor(expression, tokens) {
+  const text = String(expression).trim()
+  const variable = /^var\((--[a-zA-Z0-9-]+)\)$/.exec(text)
+  if (variable) {
+    const value = tokens[variable[1]]
+    assert.ok(value, 'unknown theme token ' + variable[1])
+    return resolveCssColor(value, tokens)
+  }
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(text)
+  if (hex) {
+    const digits = hex[1].length === 3
+      ? hex[1].split('').map((part) => part + part).join('')
+      : hex[1]
+    return [0, 2, 4].map((index) => parseInt(digits.slice(index, index + 2), 16))
+  }
+  const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(text)
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])]
+  const mix = /^color-mix\(\s*in srgb\s*,\s*(.+?)\s+(\d+(?:\.\d+)?)%\s*,\s*(.+?)\s*\)$/.exec(text)
+  if (mix) {
+    const weight = Number(mix[2]) / 100
+    const first = resolveCssColor(mix[1], tokens)
+    const second = resolveCssColor(mix[3], tokens)
+    return first.map((channel, index) => Math.round(channel * weight + second[index] * (1 - weight)))
+  }
+  assert.fail('unsupported stylesheet colour: ' + expression)
+}
+
+function relativeLuminance(rgb) {
+  const linear = rgb.map((channel) => {
+    const value = channel / 255
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+}
+
+/** WCAG contrast ratio between two RGB triples, unrounded (the bar is strictly >= 4.5). */
+function contrastRatio(first, second) {
+  const a = relativeLuminance(first)
+  const b = relativeLuminance(second)
+  const lighter = Math.max(a, b)
+  const darker = Math.min(a, b)
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+test('0.7.0 P1-3: permanent footer copy, solid style and the multi-log acknowledgement', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: Object.assign(planEchoingTargets(body), body.force === true ? { force: true } : {}) }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  const render = () => renderDeep(overlay.component({ api: api, t: api.t }))
+  api.openDialog([
+    { kind: 'session', id: 'session-a', title: 'A' },
+    { kind: 'session', id: 'session-b', title: 'B' },
+    { kind: 'session', id: 'session-c', title: 'C' },
+  ])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'review phase')
+  let tree = render()
+  const permanentConfirm = () => findButtonByText(tree, '永久删除（不可恢复）')
+  assert.ok(permanentConfirm(), 'the permanent mode button names its consequence')
+  assert.equal(permanentConfirm().props.className.indexOf('dsh-cleanup-btn-danger-solid') !== -1, true, 'permanent mode uses the solid danger button')
+  assert.equal(permanentConfirm().props.disabled, true, 'three planned Session logs wait for the acknowledgement')
+  // These plan items carry no descendant logs, so the plain copy is the honest one (P3).
+  assert.match(collectText(tree), /我了解将永久删除 3 个会话日志，无法恢复/)
+  api.setDialogPermAck(true)
+  assert.equal(api.dialogStore.getSnapshot().permAck, true)
+  tree = render()
+  assert.equal(permanentConfirm().props.disabled, false, 'ticking the acknowledgement enables the confirmation')
+  assert.ok(findButtonByText(tree, '取消'), 'cancel stays available')
+  // Un-checking one row re-plans (two logs left) and resets the acknowledgement.
+  api.setDialogSelection('session:session-c', false)
+  assert.equal(api.dialogStore.getSnapshot().permAck, false, 'a selection edit resets the acknowledgement')
+  await waitFor(() => api.dialogStore.getSnapshot().refreshing !== true && api.dialogStore.getSnapshot().plan !== null, 're-planned selection')
+  tree = render()
+  assert.match(collectText(tree), /我了解将永久删除 2 个会话日志，无法恢复/)
+  assert.equal(permanentConfirm().props.disabled, true, 'the fresh plan requires a fresh acknowledgement')
+  // Force deletion keeps the solid style and names the force property as well.
+  api.setDialogForce(true)
+  await waitFor(() => api.dialogStore.getSnapshot().plan && api.dialogStore.getSnapshot().plan.force === true && api.dialogStore.getSnapshot().refreshing !== true, 'force plan')
+  tree = render()
+  const forceConfirm = findButtonByText(tree, '强制永久删除')
+  assert.ok(forceConfirm, 'force permanent mode names both the force and the irreversibility')
+  assert.equal(forceConfirm.props.className.indexOf('dsh-cleanup-btn-danger-solid') !== -1, true)
+  api.setDialogForce(false)
+  await waitFor(() => api.dialogStore.getSnapshot().plan && api.dialogStore.getSnapshot().plan.force !== true && api.dialogStore.getSnapshot().refreshing !== true, 'non-force plan')
+  // A mode change changes both the copy and the style.
+  api.setDialogMode('trash')
+  await waitFor(() => api.dialogStore.getSnapshot().refreshing !== true && api.dialogStore.getSnapshot().plan.mode === 'trash', 'trash re-plan')
+  tree = render()
+  const trashConfirm = findButtonByText(tree, '移入回收站')
+  assert.ok(trashConfirm, 'trash mode says what it does')
+  assert.equal(trashConfirm.props.className.indexOf('dsh-cleanup-btn-danger-solid'), -1)
+  assert.equal(trashConfirm.props.className.indexOf('dsh-cleanup-btn-danger') !== -1, true)
+  assert.equal(findButtonByText(tree, '永久删除（不可恢复）'), null)
+  api.disposeDialog()
+})
+
+test('0.7.0 P1-3: a permanent workspace clear says so and uses the solid danger button', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse(() => ({ ok: true, candidates: candidateRows(1), total: 1, truncated: false, totals: { count: 1, bytes: 10 } }))
+  world.setPlanResponse((body) => ({ ok: true, plan: planEchoingTargets(body) }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  clearMenuAction(world).run()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'clear review')
+  let tree = renderDeep(overlay.component({ api: api, t: api.t }))
+  assert.ok(findButtonByText(tree, '清空会话（移入回收站）'), 'a trash clear says where the logs go')
+  assert.equal(findButtonByText(tree, '清空会话（移入回收站）').props.className.indexOf('dsh-cleanup-btn-danger-solid'), -1)
+  api.setDialogMode('permanent')
+  await waitFor(() => api.dialogStore.getSnapshot().plan && api.dialogStore.getSnapshot().plan.mode === 'permanent' && api.dialogStore.getSnapshot().refreshing !== true, 'permanent clear plan')
+  tree = renderDeep(overlay.component({ api: api, t: api.t }))
+  const permanentClear = findButtonByText(tree, '永久清空会话')
+  assert.ok(permanentClear, 'a permanent clear uses the irreversible copy')
+  assert.equal(permanentClear.props.className.indexOf('dsh-cleanup-btn-danger-solid') !== -1, true)
+  assert.equal(findButtonByText(tree, '清空会话（移入回收站）'), null)
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-7: a Host that rejects the unknown sidebar slot still loads its other surfaces', async () => {
+  const world = createContext()
+  const originalInject = world.ctx.slots.inject
+  world.ctx.slots.inject = function (slot, factory) {
+    if (slot === 'sidebar.workspaces.header.action') throw new Error('unknown slot')
+    return originalInject.call(this, slot, factory)
+  }
+  const { mod } = await loadClient()
+  assert.doesNotThrow(() => mod.apply(world.ctx))
+  assert.ok(world.registrations.find((entry) => entry.options.name === 'shell.overlay'), 'the overlay still registers')
+  assert.ok(world.registrations.find((entry) => entry.options.name === 'settings.section'), 'the settings page still registers')
+  assert.equal(world.registrations.some((entry) => entry.options.name === 'sidebar.workspaces.header.action'), false)
+  assert.equal(world.menus.length, 3)
+})
+
+test('0.7.0 P1-5: teardown never aborts an in-flight delete, queue write or restore wait', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const api = slotApi(world, 'shell.overlay')
+  for (const phase of ['deleting', 'deferring']) {
+    api.dialogStore.setState({ phase: phase, keepSummary: false })
+    api.disposeDialog()
+    assert.equal(api.dialogStore.getSnapshot().phase, phase, phase + ' survives teardown')
+    assert.equal(api.dialogStore.getSnapshot().keepSummary, true, 'the eventual summary is preserved')
+  }
+  api.dialogStore.setState({ phase: 'done', undoBusy: true, keepSummary: false })
+  api.disposeDialog()
+  assert.equal(api.dialogStore.getSnapshot().phase, 'done', 'a restore walk keeps its done view')
+  assert.equal(api.dialogStore.getSnapshot().undoBusy, true, 'a teardown does not cancel the walk')
+  assert.equal(api.dialogStore.getSnapshot().keepSummary, true)
+  // A normal teardown (nothing on the wire) still drops the review.
+  api.dialogStore.setState({ phase: 'review', keepSummary: false, undoBusy: false })
+  api.disposeDialog()
+  assert.equal(api.dialogStore.getSnapshot().phase, 'idle')
+})
+
+test('0.7.0 P1-6/P2-6/P2-10: keyboard, wizard and focus-trap source contracts', () => {
+  assert.match(source, /const CONFIRM_COOLDOWN_MS = 800/, 'the armour cooldown is 800 ms')
+  assert.match(source, /function ignoreRepeatedActivation\(event\)/)
+  assert.match(source, /event\.repeat !== true\) return/)
+  assert.match(source, /event\.key !== 'Enter' && event\.key !== ' ' && event\.key !== 'Spacebar'/)
+  const trash = source.slice(source.indexOf('function TrashPanel'), source.indexOf('function DeferredBanner'))
+  assert.ok((trash.match(/onKeyDown: ignoreRepeatedActivation/g) || []).length >= 4, 'every trash arm button ignores key repeat')
+  assert.ok((trash.match(/autoFocus: true/g) || []).length >= 4, 'every armed trash control moves focus to its cancel button')
+  const deferred = source.slice(source.indexOf('function DeferredBanner'), source.indexOf('function SettingsNumberRow'))
+  assert.ok((deferred.match(/onKeyDown: ignoreRepeatedActivation/g) || []).length >= 3, 'queue cancel/forget arm buttons ignore key repeat')
+  assert.ok((deferred.match(/autoFocus: true/g) || []).length >= 3, 'queue and retained disarm buttons receive focus')
+  // P2-6: Escape from the wizard stands down while a review overlay is open, and a held Escape
+  // cannot cascade from the dialog into the wizard.
+  const wizard = source.slice(source.indexOf('function SessionWizardPanel'), source.indexOf('function SessionsPanel'))
+  assert.match(wizard, /function reviewDialogOpen\(\)/)
+  assert.match(wizard, /document\.querySelector\('\.dsh-cleanup-overlay'\) !== null/)
+  assert.ok(wizard.indexOf('if (reviewDialogOpen()) return') < wizard.indexOf('store.closeWizard()'))
+  assert.match(wizard, /if \(event\.repeat === true\) return/)
+  // P2-10: the trap includes summaries/contenteditable and wraps by document order; the stable
+  // focus fallback prefers the plugin's own active tab/page title over host selectors.
+  assert.match(source, /summary, \[contenteditable\]:not\(\[contenteditable="false"\]\)/)
+  assert.match(source, /function precedesInDocument/)
+  assert.match(source, /const atOrBeforeFirst = active === first \|\| !inside/)
+  const fallbackStart = source.indexOf('function stableFocusFallback()')
+  const fallback = source.slice(fallbackStart, source.indexOf('function focusWithoutScroll', fallbackStart))
+  const tabIndex = fallback.indexOf("'.dsh-cleanup-tab[aria-selected=\"true\"]'")
+  const titleIndex = fallback.indexOf("'.dsh-cleanup-page-title'")
+  const hostIndex = fallback.indexOf("'[data-dsh-settings-trigger]'")
+  assert.ok(tabIndex >= 0 && titleIndex >= 0 && hostIndex >= 0)
+  assert.ok(tabIndex < hostIndex && titleIndex < hostIndex, 'plugin-owned focus targets come before host selectors')
+  assert.match(source, /function closeDialogAfterSuccess\(\)/)
+})
+
+test('0.7.0 P2-7/P2-4: the API exposes the slot-era controls and the shared sidebar expansion state', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const api = slotApi(world, 'settings.section')
+  assert.equal(typeof api.openWorkspaceClear, 'function', 'the settings page can open a workspace clear')
+  assert.equal(typeof api.setDialogPermAck, 'function', 'the UI can tick the permanent acknowledgement')
+  assert.equal(typeof api.refreshAfterTimeout, 'function', 'a timed-out delete can refresh and re-review')
+  const headerAction = world.registrations.find((entry) => entry.options.name === 'sidebar.workspaces.header.action')
+  assert.ok(headerAction, 'the official sidebar header action is registered')
+  const injected = headerAction.options.inject()
+  assert.equal(typeof injected.api, 'object')
+  assert.equal(typeof injected.expansion.getSnapshot, 'function')
+  assert.equal(typeof injected.expansion.setAllGroups, 'function')
+  assert.match(source, /ctx\.slots\.subscribe|slots\.subscribe\('sidebar\.workspaces'/)
+  assert.match(source, /createWorkspaceHeaderFallback\(ctx, t, sidebarExpansion\)/)
+  assert.match(source, /markSlotRegistered\(\)/)
+})
+
+test('0.7.0 P2-10: the mode selector leads the review and its fallback notice is a live region', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => {
+    if (body.mode === 'permanent') return { ok: false, error: { code: 'PERMANENT_DISABLED', message: 'disabled' } }
+    return { ok: true, plan: planEchoingTargets(body) }
+  })
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().modeNotice === true, 'trash fallback')
+  const tree = renderDeep(overlay.component({ api: api, t: api.t }))
+  const modeIndex = source.indexOf("className: 'dsh-cleanup-section', key: 'mode'")
+  const targetsIndex = source.indexOf("className: 'dsh-cleanup-section', key: 'targets'")
+  assert.ok(modeIndex >= 0 && targetsIndex >= 0 && modeIndex < targetsIndex, 'the deletion-mode section is rendered before the target list')
+  const notice = findElement(tree, (element) => element && element.props && element.props.key === 'mode-notice')
+  assert.ok(notice, 'the automatic mode fallback is rendered')
+  assert.equal(notice.props.role, 'status')
+  assert.equal(notice.props['aria-live'], 'polite')
+  assert.equal(notice.props['aria-atomic'], 'true')
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-11: semantic colours are markers, not body text, and dialog controls share the size scope', () => {
+  // P2-5/P2-7 move the danger-colour and chip-cascade assertions to real rule/contrast tests below.
+  for (const rule of ['summary-chip-warn', 'banner-warn', 'notice-warn', 'select-required', 'done-title', 'status-success', 'status-warn', 'wizard-warn', 'badge-warn', 'badge-error', 'badge-success']) {
+    const match = source.match(new RegExp('\\.dsh-cleanup-' + rule + '\\{([^}]*)\\}'))
+    assert.ok(match, rule + ' rule exists')
+    assert.match(match[1], /color:var\(--dsw-alias-label-primary\)/, rule + ' uses the readable label colour for text')
+  }
+  assert.match(source, /\.dsh-cleanup-list\{[^}]*list-style:none;margin:0;padding:0/)
+  assert.match(source, /\.dsh-cleanup-dialog\{[^}]*container:cleanup \/ inline-size/)
+  assert.match(source, /\.dsh-cleanup-dialog :is\(\.dsh-cleanup-btn,\.dsh-cleanup-select,\.dsh-cleanup-input\)\{min-height:32px/)
+  assert.match(source, /\.dsh-cleanup-dialog :is\(\.dsh-cleanup-btn,\.dsh-cleanup-select,\.dsh-cleanup-input\)\{min-height:40px\}/)
+  assert.match(source, /\.dsh-cleanup-dialog-sub\{display:flex/)
+  assert.match(source, /\.dsh-cleanup-dialog-sub-text\{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap/)
+  assert.match(source, /\.dsh-cleanup-inline-action\{[^}]*min-height:24px/)
+  assert.match(source, /\.dsh-cleanup-modes\{flex-direction:column\}/)
+  assert.equal(/@media \(max-width:560px\)\{\.dsh-cleanup-modes/.test(source), false, 'the narrow mode-card rule lives in the container query')
+  assert.equal(/dsh-cleanup-sidebar-tooltip/.test(source), false, 'the body-appended sidebar tooltip is gone')
+})
+
+test('0.7.0 P2-4: a trashed success toast carries an inline undo action that outlives the dialog store', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
+        { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: 'entry-b', bytes: 10 },
+      ],
+      totals: { trashed: 2, deleted: 0, failed: 0, bytes: 20 },
+    },
+  }))
+  const api = slotApi(world, 'shell.overlay')
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
+  const success = world.notices.filter((notice) => notice.success === true).at(-1)
+  assert.ok(success.action, 'the toast carries an inline action')
+  assert.equal(success.action.label, '撤销删除')
+  assert.equal(success.action.failureLabel, '撤销删除失败，请到回收站重试')
+  assert.equal(api.dialogStore.getSnapshot().phase, 'idle', 'the dialog store is already reset')
+  const restoresBefore = world.calls.filter((call) => call.url.endsWith('cleanup.trash.restore')).length
+  const refreshesBefore = world.calls.filter((call) => call.url === 'session.refresh').length
+  await success.action.run()
+  assert.deepEqual(
+    world.calls.filter((call) => call.url.endsWith('cleanup.trash.restore')).slice(restoresBefore).map((call) => call.body),
+    [{ entryId: 'entry-a' }, { entryId: 'entry-b' }],
+    'the action restores the captured entry ids one at a time',
+  )
+  assert.equal(world.calls.filter((call) => call.url === 'session.refresh').length, refreshesBefore + 1, 'the action refreshes the catalog afterwards')
+  // A failed restore rejects (so the Host shows failureLabel) but still refreshes.
+  world.setRestoreResponse(() => ({ ok: false, error: { code: 'IO_ERROR', message: 'nope' } }))
+  await assert.rejects(() => success.action.run())
+  assert.equal(world.calls.filter((call) => call.url === 'session.refresh').length, refreshesBefore + 2)
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-4: a success without a usable toast channel keeps the done summary instead of closing silently', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [{ kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 }],
+      totals: { trashed: 1, deleted: 0, failed: 0, bytes: 10 },
+    },
+  }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  const timer = spyDoneTimer()
+  try {
+    // No notify channel at all.
+    world.ctx.contextMenus.notify = undefined
+    api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'first review')
+    api.confirmDelete()
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done fallback', 5000)
+    assert.equal(world.notices.length, 0)
+    assert.ok(api.dialogStore.getSnapshot().result, 'the result is kept')
+    assert.ok(findButtonByText(overlay.component({ api: api, t: api.t }), '撤销删除'), 'the fallback done view keeps Undo')
+    assert.equal(timer.armed().length, 0, 'the fallback summary is not auto-dismissed')
+    // A throwing notify channel behaves the same.
+    api.closeDialog()
+    world.ctx.contextMenus.notify = () => { throw new Error('no toast channel') }
+    api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'second review')
+    api.confirmDelete()
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done fallback after a throw', 5000)
+    assert.ok(api.dialogStore.getSnapshot().result)
+    assert.equal(timer.armed().length, 0)
+  } finally {
+    timer.restore()
+  }
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-4: a drained workspace clear without toast feedback keeps its summary and undo', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse(() => ({ ok: true, candidates: candidateRows(1), total: 1, truncated: false, totals: { count: 1, bytes: 10 } }))
+  let lastPlan = null
+  world.setPlanResponse((body) => { lastPlan = planEchoingTargets(body); return { ok: true, plan: lastPlan } })
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: lastPlan.items.map((item) => ({ kind: item.kind, id: item.id, status: 'trashed', error: null, movedTo: '/tmp/trash/' + item.id, entryId: 'entry-' + item.id, bytes: item.bytes })),
+      totals: { trashed: lastPlan.items.length, deleted: 0, failed: 0, bytes: lastPlan.items.length },
+    },
+  }))
+  world.ctx.contextMenus.notify = () => { throw new Error('no toast channel') }
+  const timer = spyDoneTimer()
+  try {
+    clearMenuAction(world).run()
+    const api = slotApi(world, 'shell.overlay')
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'clear review')
+    api.confirmDelete()
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'clear done fallback', 5000)
+    const state = api.dialogStore.getSnapshot()
+    assert.equal(state.phase, 'done', 'the clear summary is kept')
+    assert.equal(state.clear.done.count, 1)
+    assert.equal(timer.armed().length, 0, 'the fallback clear summary is not auto-dismissed')
+    assert.ok(findButtonByText(world.registrations.find((entry) => entry.options.name === 'shell.overlay').component({ api: api, t: api.t }), '撤销删除'), 'the fallback clear summary keeps Undo')
+  } finally {
+    timer.restore()
+  }
+  slotApi(world, 'shell.overlay').disposeDialog()
+})
+
+test('0.7.0 P2-4: a failed projection-cache drop is reported in the toast and in the done summary', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  // This scenario is about a capable Host; a Host without the storage domain must stay silent (P3).
+  world.setCapabilities({ usage: false, projectionCache: true, openPath: false })
+  const seed = slotApi(world, 'settings.section').createPageStore()
+  await seed.loadInventory()
+  seed.dispose()
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [{ kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10, cacheDropped: false }],
+      totals: { trashed: 1, deleted: 0, failed: 0, bytes: 10 },
+    },
+  }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'success close')
+  const toast = world.notices.filter((notice) => notice.success === true).at(-1).text
+  assert.match(toast, /；1 项投影缓存未清理/, 'the success toast appends the cache-pending note')
+  // A partial result keeps the done summary, which reports the same fact as a muted line.
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10, cacheDropped: false },
+        { kind: 'session', id: 'session-b', status: 'failed', error: { code: 'IO_ERROR', message: 'nope' }, movedTo: null, entryId: null, bytes: 0 },
+      ],
+      totals: { trashed: 1, deleted: 0, failed: 1, bytes: 10 },
+    },
+  }))
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'second review')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'partial done')
+  const text = collectText(renderDeep(overlay.component({ api: api, t: api.t })))
+  assert.match(text, /1 项投影缓存未清理/, 'the done summary says the cache was not cleared')
+  assert.doesNotMatch(text, /；1 项投影缓存未清理/, 'the muted line drops the toast separator')
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-3: a background refresh/loadSettings cannot abort or clear an in-flight settings save', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  const realFetch = globalThis.fetch
+  let releaseSave = null
+  let saveBody = null
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('cleanup.settings.set')) {
+      saveBody = JSON.parse(init.body)
+      return new Promise((resolve) => {
+        releaseSave = () => resolve({
+          ok: true,
+          status: 200,
+          json: async () => {
+            const next = Object.assign({}, world.settingsValues(), saveBody.patch)
+            return { ok: true, settings: next, defaults: next, persisted: true, warnings: [] }
+          },
+        })
+      })
+    }
+    return realFetch(url, init)
+  }
+  try {
+    await store.loadSettings()
+    assert.equal(store.getSnapshot().settingsLoaded, true)
+    store.setSettingsField('trashRetentionDays', '31')
+    const saving = store.saveSettings()
+    await waitFor(() => store.getSnapshot().settingsSaving === true, 'save in flight')
+    assert.equal(saveBody.patch.trashRetentionDays, 31)
+    // A mutation-triggered refresh runs loadSettings while the save is pending. It must skip, not
+    // abort the save (the old shared request family stuck settingsSaving at true forever).
+    await store.refresh()
+    assert.equal(store.getSnapshot().settingsSaving, true, 'the save is still in flight')
+    assert.equal(store.getSnapshot().settingsForm.trashRetentionDays, '31', 'the draft survives the background refresh')
+    releaseSave()
+    await saving
+    assert.equal(store.getSnapshot().settingsSaving, false)
+    assert.equal(store.getSnapshot().settingsStatus.kind, 'saved')
+    assert.equal(store.getSnapshot().settings.trashRetentionDays, 31)
+    // A dirty form is not overwritten by a later background load either.
+    store.setSettingsField('trashRetentionDays', '32')
+    await store.loadSettings()
+    assert.equal(store.getSnapshot().settingsForm.trashRetentionDays, '32', 'the dirty draft survives a clean-form reload')
+    store.dispose()
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('0.7.0 P3: a timed-out delete offers refresh-and-review and clears the typed confirmation before re-planning', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => {
+    const plan = planEchoingTargets(body)
+    plan.confirmation = { kind: 'typed-name', expected: 'proj-a', label: 'proj-a' }
+    return { ok: true, plan: plan }
+  })
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'permanent' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'review phase')
+  api.setTypedText('proj-a')
+  await withImmediateRequestDeadline(async function () {
+    await api.confirmDelete()
+  })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'failed' && api.dialogStore.getSnapshot().error?.transport === 'timeout', 'timeout failure')
+  assert.equal(api.dialogStore.getSnapshot().typed, 'proj-a')
+  const tree = renderDeep(overlay.component({ api: api, t: api.t }))
+  assert.match(collectText(tree), /刷新库存并重新复核/, 'the failed view offers the refresh-and-review action')
+  const planCallsBefore = world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length
+  const refreshesBefore = world.calls.filter((call) => call.url === 'session.refresh').length
+  api.refreshAfterTimeout()
+  assert.equal(api.dialogStore.getSnapshot().typed, '', 'the typed confirmation is cleared immediately')
+  await waitFor(() => world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length > planCallsBefore && api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'fresh review plan')
+  assert.equal(world.calls.filter((call) => call.url === 'session.refresh').length, refreshesBefore + 1, 'the inventory/catalog is refreshed first')
+  // Retry re-plans too, and still clears a typed confirmation left behind by a timeout.
+  api.dialogStore.setState({ phase: 'failed', failureStage: 'delete', error: { transport: 'timeout' }, typed: 'proj-a' })
+  const planCallsBeforeRetry = world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length
+  api.retryDialog()
+  assert.equal(api.dialogStore.getSnapshot().typed, '', 'retry also clears the typed confirmation')
+  await waitFor(() => world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length > planCallsBeforeRetry && api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'retry plan')
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-5: error text keeps label-primary contrast and both danger buttons reach WCAG AA', () => {
+  const rules = stylesheetRules()
+  const errorBodySelectors = [
+    '.dsh-cleanup-banner-error',
+    '.dsh-cleanup-notice-error',
+    '.dsh-cleanup-section-title-error',
+    '.dsh-cleanup-failed-title',
+    '.dsh-cleanup-field-error',
+    '.dsh-cleanup-usage-error',
+    '.dsh-cleanup-wizard-blockers',
+    '.dsh-cleanup-purge-warning',
+  ]
+  for (const selector of errorBodySelectors) {
+    const declarations = declarationsFor(rules, selector)
+    assert.ok(declarations, selector + ' rule exists')
+    assert.equal(declarations.color, 'var(--dsw-alias-label-primary)', selector + ' keeps the readable label colour')
+    const marker = [declarations['border-inline-start'], declarations['border-color'], declarations.border]
+      .filter(Boolean).join(' ')
+    assert.match(marker, /--dsw-alias-state-error-primary/, selector + ' keeps a red marker or border')
+    for (const [scheme, tokens] of Object.entries(HOST_THEME_TOKENS)) {
+      const foreground = resolveCssColor(declarations.color, tokens)
+      for (const layer of ['--dsw-alias-bg-layer-2', '--dsw-alias-bg-layer-1', '--dsw-alias-bg-base']) {
+        const ratio = contrastRatio(foreground, resolveCssColor('var(' + layer + ')', tokens))
+        assert.ok(ratio >= 4.5, selector + ' text contrast ' + ratio.toFixed(2) + ' on ' + layer + ' (' + scheme + ')')
+      }
+    }
+  }
+
+  const outline = declarationsFor(rules, '.dsh-cleanup-btn-danger')
+  assert.ok(outline, 'the outline danger rule exists')
+  assert.equal(outline.color, 'var(--dsw-alias-label-primary)', 'the outline danger label is not the error colour')
+  assert.match(outline['border-color'] || '', /--dsw-alias-state-error-primary/, 'the outline danger button keeps a red border')
+  assert.equal(outline.background, undefined, 'the outline danger button has no tinted fill at rest')
+
+  const solid = declarationsFor(rules, '.dsh-cleanup-btn-danger-solid')
+  assert.ok(solid, 'the solid danger rule exists')
+  assert.equal(solid.color, 'var(--dsw-alias-label-on-color)')
+  const hover = declarationsFor(rules, '.dsh-cleanup-btn-danger-solid:hover:not(:disabled)')
+  assert.ok(hover && hover.background, 'the solid danger hover rule exists')
+  for (const [scheme, tokens] of Object.entries(HOST_THEME_TOKENS)) {
+    const foreground = resolveCssColor(solid.color, tokens)
+    const base = contrastRatio(foreground, resolveCssColor(solid.background, tokens))
+    assert.ok(base >= 4.5, 'solid danger contrast ' + base.toFixed(2) + ' (' + scheme + ')')
+    const hovered = contrastRatio(foreground, resolveCssColor(hover.background, tokens))
+    assert.ok(hovered >= 4.5, 'solid danger hover contrast ' + hovered.toFixed(2) + ' (' + scheme + ')')
+  }
+})
+
+test('0.7.0 P2-7: the warning summary chip keeps its semantic marker over the inline-action reset', () => {
+  const rules = stylesheetRules()
+  const inlineActionIndex = rules.findIndex((rule) => rule.selector === '.dsh-cleanup-inline-action')
+  const compoundIndex = rules.findIndex((rule) => rule.selector === '.dsh-cleanup-summary-chip-warn.dsh-cleanup-inline-action')
+  assert.ok(inlineActionIndex >= 0, 'the generic inline-action rule exists')
+  assert.ok(compoundIndex > inlineActionIndex, 'the chip rule follows and outranks the generic reset')
+  const composite = declarationsFor(rules, '.dsh-cleanup-summary-chip-warn.dsh-cleanup-inline-action')
+  assert.equal(composite.color, 'var(--dsw-alias-label-primary)')
+  assert.equal(composite['border-inline-start'], '2px solid var(--dsw-alias-state-warn-primary)')
+  assert.equal(composite['padding-inline-start'], '6px')
+  assert.equal(composite['font-weight'], '500')
+  const computed = cascadeForClasses(rules, ['dsh-cleanup-inline-action', 'dsh-cleanup-summary-chip', 'dsh-cleanup-summary-chip-warn'])
+  assert.equal(computed.color, 'var(--dsw-alias-label-primary)', 'the chip text colour wins the cascade')
+  assert.equal(computed['border-inline-start'], '2px solid var(--dsw-alias-state-warn-primary)', 'the warning edge survives the cascade')
+  assert.equal(computed['font-weight'], '500', 'the chip keeps its weight instead of the button font reset')
+})
+
+test('0.7.0 P2-1: deferring a permanent multi-log plan waits for the acknowledgement', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => {
+    const plan = planEchoingTargets(body)
+    plan.blockers = [{ code: 'SESSION_LIVE', message: 'live', sessionId: 'session-a', workspaceId: null }]
+    return { ok: true, plan: plan }
+  })
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([
+    { kind: 'session', id: 'session-a', title: 'A' },
+    { kind: 'session', id: 'session-b', title: 'B' },
+    { kind: 'session', id: 'session-c', title: 'C' },
+  ])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'deferrable review')
+  const tree = () => renderDeep(overlay.component({ api: api, t: api.t }))
+  const deferButton = () => findButtonByText(tree(), '安排下次启动删除')
+  assert.ok(deferButton(), 'a restart-only blocker offers the next-start route')
+  assert.equal(deferButton().props.disabled, true, 'defer is disabled until the permanent acknowledgement is ticked')
+  assert.match(collectText(tree()), /我了解将永久删除 3 个会话日志，无法恢复/)
+  api.deferPlan()
+  await sleep(20)
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.defer')).length, 0, 'the controller refuses to queue without the acknowledgement')
+  assert.equal(api.dialogStore.getSnapshot().phase, 'review', 'the review stays open')
+  api.setDialogPermAck(true)
+  assert.equal(deferButton().props.disabled, false, 'the acknowledgement unlocks defer as well as delete')
+  api.deferPlan()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'deferred', 'queued plan')
+  const deferCall = world.calls.find((call) => call.url.endsWith('cleanup.defer'))
+  assert.ok(deferCall, 'the queued plan reaches the Host once acknowledged')
+  assert.equal(deferCall.body.mode, 'permanent')
+  assert.equal(deferCall.body.targets.length, 3)
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-2: retrying a failed clear pre-flight preserves the settings surface', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse(() => ({
+    ok: false,
+    error: { code: 'IO_ERROR', message: 'candidates unavailable' },
+  }))
+  const sectionApi = slotApi(world, 'settings.section')
+  const store = sectionApi.createPageStore()
+  await store.loadInventory()
+  const page = mountSettingsPage(world, store)
+  const inlineOverlays = (tree) => findAll(tree, (element) => {
+    const className = element && element.props && element.props.className
+    return typeof className === 'string' && className.split(' ').indexOf('dsh-cleanup-overlay-inline') !== -1
+  })
+  const overlayEntry = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+
+  sectionApi.openWorkspaceClear({ id: 'ws-a', title: 'proj-a' }, { surface: 'settings' })
+  await waitFor(() => sectionApi.dialogStore.getSnapshot().phase === 'failed' && sectionApi.dialogStore.getSnapshot().failureStage === 'plan', 'failed settings pre-flight')
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'settings')
+  assert.equal(inlineOverlays(page.render()).length, 1, 'the failure renders inside the settings sheet')
+  assert.equal(overlayEntry.component({ api: sectionApi, t: sectionApi.t }), null, 'the overlay copy stands down')
+
+  sectionApi.retryDialog()
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'settings', 'the retry keeps the surface immediately')
+  await waitFor(() => sectionApi.dialogStore.getSnapshot().phase === 'failed' && sectionApi.dialogStore.getSnapshot().failureStage === 'plan', 'still failing')
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'settings', 'the retried clear remains in settings')
+  assert.equal(inlineOverlays(page.render()).length, 1, 'the retried dialog is still hosted by the sheet')
+
+  // The same retry from the shell overlay must stay on the overlay surface too.
+  sectionApi.disposeDialog()
+  sectionApi.openWorkspaceClear({ id: 'ws-a', title: 'proj-a' })
+  await waitFor(() => sectionApi.dialogStore.getSnapshot().phase === 'failed' && sectionApi.dialogStore.getSnapshot().failureStage === 'plan', 'failed overlay pre-flight')
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'overlay')
+  sectionApi.retryDialog()
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'overlay')
+  await waitFor(() => sectionApi.dialogStore.getSnapshot().phase === 'failed' && sectionApi.dialogStore.getSnapshot().failureStage === 'plan', 'overlay still failing')
+  assert.equal(sectionApi.dialogStore.getSnapshot().surface, 'overlay')
+  assert.equal(inlineOverlays(page.render()).length, 0, 'an overlay clear is never hosted by the settings sheet')
+  sectionApi.disposeDialog()
+  store.dispose()
+})
+
+test('0.7.0 P2-3: a save invalidates an in-flight settings load so the older payload is dropped', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const store = slotApi(world, 'settings.section').createPageStore()
+  await store.loadSettings()
+  assert.equal(store.getSnapshot().settings.trashRetentionDays, 30)
+  const realFetch = globalThis.fetch
+  const staleSettings = Object.assign({}, world.settingsValues(), { trashRetentionDays: 30 })
+  let pendingLoad = null
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('cleanup.settings.get')) {
+      return new Promise((resolve) => {
+        pendingLoad = () => resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, settings: staleSettings, defaults: staleSettings, persisted: true, warnings: [] }),
+        })
+      })
+    }
+    return realFetch(url, init)
+  }
+  try {
+    store.setSettingsField('trashRetentionDays', '31')
+    const loading = store.loadSettings()
+    await waitFor(() => pendingLoad !== null, 'background load in flight')
+    assert.equal(store.getSnapshot().settingsLoading, true)
+    const saving = store.saveSettings()
+    await saving
+    assert.equal(store.getSnapshot().settingsStatus.kind, 'saved')
+    assert.equal(store.getSnapshot().settingsForm.trashRetentionDays, '31')
+    assert.equal(store.getSnapshot().settingsLoading, false, 'the save releases the load spinner')
+    // The stale load resolves only after the save; its payload still carries the old 30.
+    pendingLoad()
+    await loading
+    assert.equal(store.getSnapshot().settingsForm.trashRetentionDays, '31', 'the stale load did not overwrite the saved form')
+    assert.equal(store.getSnapshot().settings.trashRetentionDays, 31, 'the saved settings value survives')
+    assert.equal(store.getSnapshot().settingsStatus.kind, 'saved', 'the saved status survives the stale load')
+    store.dispose()
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test('0.7.0 P2-4: a failed first restore still attempts the remaining toast entries', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
+        { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: 'entry-b', bytes: 10 },
+      ],
+      totals: { trashed: 2, deleted: 0, failed: 0, bytes: 20 },
+    },
+  }))
+  const api = slotApi(world, 'shell.overlay')
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'success close')
+  const success = world.notices.filter((notice) => notice.success === true).at(-1)
+  assert.ok(success.action, 'the toast carries the undo action')
+  let restoreCalls = 0
+  world.setRestoreResponse(() => {
+    restoreCalls += 1
+    return restoreCalls === 1
+      ? { ok: false, error: { code: 'IO_ERROR', message: 'first restore fails' } }
+      : { ok: true, restoredTo: '/tmp/trash/b' }
+  })
+  const restoresBefore = world.calls.filter((call) => call.url.endsWith('cleanup.trash.restore')).length
+  const refreshesBefore = world.calls.filter((call) => call.url === 'session.refresh').length
+  await assert.rejects(() => success.action.run(), 'the accumulated failure still rejects for the Host failure label')
+  const attempts = world.calls.filter((call) => call.url.endsWith('cleanup.trash.restore')).slice(restoresBefore)
+  assert.deepEqual(attempts.map((call) => call.body), [{ entryId: 'entry-a' }, { entryId: 'entry-b' }], 'the second entry is attempted after the first fails')
+  assert.equal(world.calls.filter((call) => call.url === 'session.refresh').length, refreshesBefore + 1, 'the refresh still runs after the partial attempt')
+  api.disposeDialog()
+})
+
+test('0.7.0 P2-6: an invalid settings draft is dirty, keeps Save enabled and survives a background load', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const api = slotApi(world, 'settings.section')
+  const store = api.createPageStore()
+  await store.loadInventory()
+  await store.loadSettings()
+  store.setTab('settings')
+  const page = mountSettingsPage(world, store)
+  const saveButton = (tree) => findAll(tree, (element) => element && element.type === 'button' && collectText(element) === '保存')[0] || null
+  const retentionInput = (tree) => findAll(tree, (element) => element && element.type === 'input' && typeof element.props.id === 'string' && element.props.id.endsWith('-field-trashRetentionDays'))[0] || null
+
+  let tree = page.render()
+  assert.equal(saveButton(tree).props.disabled, true, 'a clean form disables Save')
+  store.setSettingsField('trashRetentionDays', 'abc')
+  tree = page.render()
+  assert.equal(saveButton(tree).props.disabled, false, 'a non-numeric draft enables Save so the user can ask for validation')
+  store.setSettingsField('trashRetentionDays', '')
+  tree = page.render()
+  assert.equal(saveButton(tree).props.disabled, false, 'a cleared numeric draft is dirty too')
+  assert.equal(retentionInput(tree).props.value, '')
+
+  const savesBefore = world.calls.filter((call) => call.url.endsWith('cleanup.settings.set')).length
+  await store.saveSettings()
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.settings.set')).length, savesBefore, 'an invalid draft never reaches the Host')
+  tree = page.render()
+  assert.equal(retentionInput(tree).props['aria-invalid'], 'true')
+  assert.match(collectText(tree), /回收站保留天数必须是数字/, 'the field error is shown')
+
+  // A background load must not replace the invalid draft (or clear its error).
+  await store.loadSettings()
+  tree = page.render()
+  assert.equal(retentionInput(tree).props.value, '', 'the background load did not overwrite the draft')
+  assert.equal(retentionInput(tree).props['aria-invalid'], 'true', 'the field error survives the load')
+  assert.ok(store.getSnapshot().settingsFieldErrors.trashRetentionDays, 'the error remains in state')
+  // Restoring a valid value that matches the saved setting makes the form clean again.
+  store.setSettingsField('trashRetentionDays', '30')
+  tree = page.render()
+  assert.equal(saveButton(tree).props.disabled, true, 'a fixed draft matching the saved value disables Save')
+  store.dispose()
+})
+
+test('0.7.0 P3: a Host without projection-cache support never reports cacheDropped:false', async () => {
+  const world = createContext()
+  world.setCapabilities({ usage: false, projectionCache: false, openPath: false })
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  const seed = slotApi(world, 'settings.section').createPageStore()
+  await seed.loadInventory()
+  seed.dispose()
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [{ kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10, cacheDropped: false }],
+      totals: { trashed: 1, deleted: 0, failed: 0, bytes: 10 },
+    },
+  }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'success close')
+  const toast = world.notices.filter((notice) => notice.success === true).at(-1).text
+  assert.doesNotMatch(toast, /投影缓存未清理/, 'no cache-pending note on a Host without the storage domain')
+  // A partial result keeps the done summary; it must be just as silent.
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10, cacheDropped: false },
+        { kind: 'session', id: 'session-b', status: 'failed', error: { code: 'IO_ERROR', message: 'nope' }, movedTo: null, entryId: null, bytes: 0 },
+      ],
+      totals: { trashed: 1, deleted: 0, failed: 1, bytes: 10 },
+    },
+  }))
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'second review')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'partial done')
+  const text = collectText(renderDeep(overlay.component({ api: api, t: api.t })))
+  assert.doesNotMatch(text, /投影缓存未清理/, 'the done summary is silent without the capability')
+  api.disposeDialog()
+})
+
+test('0.7.0 P3 ack: a clear counts its pre-flight total and defer also waits for the acknowledgement', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setCandidatesResponse(() => ({
+    ok: true,
+    candidates: [{ id: 'session-0', cwd: '/tmp/s0', deletable: false, blockerCodes: ['SESSION_LIVE'] }],
+    total: 5,
+    truncated: false,
+    totals: { count: 5, bytes: 0 },
+  }))
+  world.setPlanResponse((body) => {
+    const plan = planEchoingTargets(body)
+    plan.blockers = [{ code: 'SESSION_LIVE', message: 'live', sessionId: 'session-0', workspaceId: null }]
+    return { ok: true, plan: plan }
+  })
+  clearMenuAction(world).run()
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'deferred-route review')
+  assert.equal(api.dialogStore.getSnapshot().clear.total, 5)
+  assert.equal(api.dialogStore.getSnapshot().clear.deletable, 0)
+  api.setDialogMode('permanent')
+  await waitFor(() => api.dialogStore.getSnapshot().mode === 'permanent' && api.dialogStore.getSnapshot().plan !== null && api.dialogStore.getSnapshot().refreshing !== true, 'permanent clear plan')
+  assert.equal(api.dialogStore.getSnapshot().plan.items.filter((item) => item.kind === 'session').length, 1, 'the current batch holds one log')
+  const tree = () => renderDeep(overlay.component({ api: api, t: api.t }))
+  assert.match(collectText(tree()), /我了解将永久删除 5 个会话日志，无法恢复/, 'the acknowledgement counts the whole pre-flight total')
+  assert.doesNotMatch(collectText(tree()), /含子代理/, 'a plan without descendants must not claim subagents')
+  const deferButton = () => findButtonByText(tree(), '安排下次启动删除')
+  assert.equal(deferButton().props.disabled, true, 'defer is blocked until the clear acknowledgement is ticked')
+  const deferCallsBefore = world.calls.filter((call) => call.url.endsWith('cleanup.defer')).length
+  api.deferPlan()
+  await sleep(20)
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.defer')).length, deferCallsBefore, 'the controller enforces the clear total too')
+  api.setDialogPermAck(true)
+  assert.equal(deferButton().props.disabled, false)
+  api.deferPlan()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'deferred', 'queued clear')
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.defer')).length, deferCallsBefore + 1)
+  api.disposeDialog()
+})
+
+test('0.7.0 P3 ack: the including-subagents copy appears only when the plan carries a descendant log', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse(() => ({
+    ok: true,
+    plan: {
+      ...cleanPlan('permanent'),
+      targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+      items: [
+        { kind: 'session', id: 'session-a', workspaceId: null, title: 'A', path: '/tmp/a', bytes: 10, files: 1, dirs: 0, parentSessionId: null, isDescendant: false },
+        { kind: 'session', id: 'child-1', workspaceId: null, title: 'Child', path: '/tmp/c', bytes: 5, files: 1, dirs: 0, parentSessionId: 'session-a', isDescendant: true },
+      ],
+      totals: { workspaces: 0, sessions: 2, files: 2, dirs: 0, bytes: 15 },
+    },
+  }))
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'descendant review')
+  const tree = () => renderDeep(overlay.component({ api: api, t: api.t }))
+  const confirm = () => findButtonByText(tree(), '永久删除（不可恢复）')
+  assert.match(collectText(tree()), /我了解将永久删除 2 个会话日志（含子代理），无法恢复/, 'a real descendant log uses the including-subagents copy')
+  assert.equal(confirm().props.disabled, true, 'the acknowledgement is still required')
+  api.setDialogPermAck(true)
+  assert.equal(confirm().props.disabled, false, 'ticking the acknowledgement enables the delete')
   api.disposeDialog()
 })
 

@@ -5,6 +5,7 @@
       const state = props.state
       const store = props.store
       const onDelete = props.onDelete
+      const onClear = props.onClear
       const inventory = state.inventory
       const search = state.workspaceSearch
       const sort = state.workspaceSort
@@ -77,7 +78,7 @@
               const targets = selected.map(function (id) { return { kind: 'workspace', id: id } })
               onDelete(targets)
             },
-          }, plural(t, 'action.deleteSelected', selected.length)),
+          }, plural(t, 'action.deleteSelectedWorkspaces', selected.length)),
           state.selectionNotice && selected.length >= MAX_PLAN_TARGETS ? renderSelectionCapNotice(t) : null,
         )
         : null
@@ -113,10 +114,16 @@
             h('div', { className: 'dsh-cleanup-path', title: typeof row.path === 'string' ? row.path : '' },
               middleEllipsis(typeof row.path === 'string' ? row.path : '', 64)),
             Array.isArray(row.extraPaths) && row.extraPaths.length > 0
-              ? h('div', {
-                className: 'dsh-cleanup-path dsh-cleanup-muted',
-                title: row.extraPaths.join('\n'),
-              }, plural(t, 'workspace.extraDirectories', row.extraPaths.length))
+              ? h('details', {
+                className: 'dsh-cleanup-blocker-targets dsh-cleanup-extra-dirs',
+                key: 'extra-dirs',
+              },
+                h('summary', null, plural(t, 'workspace.extraDirectories', row.extraPaths.length)),
+                h('div', { className: 'dsh-cleanup-muted' }, t('workspace.extraDirectoriesHint')),
+                h('ul', null, row.extraPaths.map(function (extraPath) {
+                  return h('li', { key: extraPath, className: 'dsh-cleanup-path' }, extraPath)
+                })),
+              )
               : null,
             h('div', { className: 'dsh-cleanup-item-meta' },
               count > 0
@@ -141,12 +148,20 @@
           ),
           h('div', { className: 'dsh-cleanup-item-actions' },
             openPath && !missing ? h(OpenFolderButton, { t, title, onClick: function () { store.openPath('workspace', row.id) } }) : null,
+            onClear && (count > 0 || truncated)
+              ? h('button', {
+                type: 'button',
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
+                'aria-label': t('a11y.rowAction', { action: t('action.clearSessions'), title: title }),
+                onClick: function () { onClear({ id: row.id, title: title }) },
+              }, t('action.clearSessions'))
+              : null,
             h('button', {
               type: 'button',
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'aria-label': t('a11y.rowAction', { action: t(blocked ? 'action.viewBlockers' : 'action.delete'), title: title }),
+              'aria-label': t('a11y.rowAction', { action: t(blocked ? 'action.viewBlockers' : 'action.deleteDirectory'), title: title }),
               onClick: function () { onDelete([{ kind: 'workspace', id: row.id, title: title, path: row.path }]) },
-            }, t(blocked ? 'action.viewBlockers' : 'action.delete')),
+            }, t(blocked ? 'action.viewBlockers' : 'action.deleteDirectory')),
           ),
         )
       })

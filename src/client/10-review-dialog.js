@@ -60,21 +60,25 @@
       useEffect(function () {
         if (!api) return undefined
         return function () {
-          // A sheet-hosted dialog unmounts with its sheet: closing the settings panel must
-          // drop the review and hand focus back, but it must not tear down a dialog the
-          // overlay copy is still presenting.
+          const snapshot = api.dialogStore.getSnapshot()
+          // Only the copy that owns the current surface may tear the review down: an overlay review
+          // opened while the sheet closed (and vice versa) belongs to the other copy and survives.
+          if (snapshot.surface !== surface) return
+          // P1-5 (0.7.0): a delete/queue/undo already on the wire is not cancelled by an overlay or
+          // sheet unmount. The Host keeps executing; aborting would stop the batch halfway and lose
+          // the results. Keep the state so any re-mount shows the settled result; a clean result
+          // still closes itself with a toast (0.7.0).
+          if (
+            snapshot.phase === 'deleting'
+            || snapshot.phase === 'deferring'
+            || snapshot.undoBusy === true
+          ) {
+            api.dialogStore.setState({ keepSummary: true })
+            return
+          }
+          // A sheet-hosted review dies with the sheet, but an overlay review must not tear down a
+          // dialog the settings copy is still presenting (and vice versa).
           if (surface === 'settings') {
-            // Only a sheet-hosted review dies with the sheet; an overlay review opened while the sheet
-            // happened to be open belongs to the other copy and must survive it.
-            const snapshot = api.dialogStore.getSnapshot()
-            if (snapshot.surface !== 'settings') return
-            // A delete already on the wire is not cancelled by closing the sheet: its result would be
-            // lost while the Host keeps executing. Keep the state so reopening the page shows a
-            // partial/failed result; a clean result closes itself with a toast (0.7.0).
-            if (snapshot.phase === 'deleting' || snapshot.phase === 'deferring') {
-              api.dialogStore.setState({ keepSummary: true })
-              return
-            }
             api.closeDialog()
             return
           }
@@ -161,14 +165,23 @@
       const deletingItemCount = plan && Array.isArray(plan.items) ? plan.items.length : 0
       const confirmation = plan && isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
       const typedMatches = confirmation === null || state.typed.trim() === String(confirmation.expected)
-      const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false
       const forceDelete = plan !== null && plan.force === true
+      // P1-3/P3: the acknowledgement is required for the same set the body describes (clear total
+      // or planned Session logs); deferring the irreversible action must not bypass it.
+      const permAckRequired = permanentAckInfo(state, plan).required
+      const deleteDisabled = phase !== 'review' || state.refreshing === true || plan === null || blockers.length > 0 || typedMatches === false || (permAckRequired && state.permAck !== true)
+      // The irreversible action says what it does (P1-3): permanent/trash, clear/delete, force.
+      const confirmLabel = state.clear !== null
+        ? t(state.mode === 'permanent' ? 'dialog.footer.clearPermanent' : 'dialog.footer.clearTrash')
+        : (forceDelete
+          ? t(state.mode === 'permanent' ? 'dialog.footer.forceDeletePermanent' : 'dialog.footer.forceDelete')
+          : t(state.mode === 'permanent' ? 'dialog.footer.deletePermanent' : 'dialog.footer.deleteTrash'))
       const deferrability = planDeferrability(plan)
       // A workspace clear normally plans one batch that is immediately deletable, so queueing is
       // withheld; when nothing can run now (every row waits for a restart) the queue is the only
       // useful action and is offered instead.
       const canDefer = deferrability.canDefer && (state.clear === null || state.clear.deletable === 0)
-      const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false
+      const deferDisabled = phase !== 'review' || state.refreshing === true || typedMatches === false || (permAckRequired && state.permAck !== true)
       const canDismiss = busy === false && restoring === false
       // 0.6.3 result controls (SPEC §9 "done"): the dialog can open the Trash tab only when its
       // host page passed a tab switcher (the settings surface does; the shell.overlay copy has no
@@ -227,10 +240,10 @@
           h('button', {
             key: 'delete',
             type: 'button',
-            className: 'dsh-cleanup-btn dsh-cleanup-btn-danger',
+            className: 'dsh-cleanup-btn ' + (state.mode === 'permanent' ? 'dsh-cleanup-btn-danger-solid' : 'dsh-cleanup-btn-danger'),
             disabled: deleteDisabled,
             onClick: api.confirmDelete,
-          }, t(state.clear !== null ? 'dialog.footer.clear' : (forceDelete ? 'dialog.footer.forceDelete' : 'dialog.footer.delete'))),
+          }, confirmLabel),
         ]
       } else if (phase === 'deleting') {
         footer = [
@@ -363,6 +376,10 @@
           }, t('action.close')),
         ]
       } else {
+        // 0.7.0 (P3): a delete that timed out may still have finished on the Host. Offer a fresh
+        // inventory + re-plan next to Retry; retrying keeps the plan and clears the typed name.
+        const timeoutRefresh = phase === 'failed' && state.failureStage === 'delete'
+          && state.error !== null && state.error.transport === 'timeout'
         footer = [
           // An oversized review can be narrowed from the failure itself: keep the first 64 planned
           // targets and re-plan, instead of forcing a close and a manual re-selection (SPEC §9).
@@ -381,6 +398,14 @@
             className: 'dsh-cleanup-btn',
             onClick: api.closeDialog,
           }, t('action.close')),
+          timeoutRefresh
+            ? h('button', {
+              key: 'timeout-refresh',
+              type: 'button',
+              className: 'dsh-cleanup-btn',
+              onClick: api.refreshAfterTimeout,
+            }, t('dialog.timeoutRefresh'))
+            : null,
           h('button', {
             key: 'retry',
             ref: retryRef,
@@ -433,6 +458,7 @@
             onForce: api.setDialogForce,
             onIncludeSessions: api.setIncludeSessions,
             onTyped: api.setTypedText,
+            onPermAck: api.setDialogPermAck,
           }),
         ))
       }

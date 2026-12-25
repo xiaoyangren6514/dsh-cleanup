@@ -106,10 +106,84 @@
       const permanentNote = permanentMultipleDirectories
         ? t('dialog.mode.permMulti')
         : (!permanentAllowed ? t('dialog.mode.permDisabled') : null)
+      // P1-3/P3: a permanent review that will destroy more than one Session log needs one light
+      // acknowledgement. A clear counts the whole pre-flight total; the "including subagents"
+      // copy is reserved for a plan that really contains descendant logs.
+      const ackInfo = permanentAckInfo(state, plan)
+      const permAckRequired = ackInfo.required
       const typed = state.typed
       const mismatch = confirmation !== null && typed.length > 0 && typed.trim() !== String(confirmation.expected)
 
       const children = []
+
+      // 0.7.0 (P2-10): the deletion mode is the first thing in the body, ahead of the long target
+      // list. `modeNotice` is a live region so an automatic permanent -> trash fallback is
+      // announced, not only drawn.
+      children.push(h('div', { className: 'dsh-cleanup-section', key: 'mode' },
+        h('div', { className: 'dsh-cleanup-section-title', id: context.modeLabelId }, t('dialog.mode.label')),
+        h('div', { className: 'dsh-cleanup-modes', role: 'radiogroup', 'aria-labelledby': context.modeLabelId },
+          renderModeOption(t, {
+            mode: 'trash',
+            label: t('dialog.mode.trash'),
+            active: state.mode === 'trash',
+            blocked: false,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+          renderModeOption(t, {
+            mode: 'permanent',
+            label: t('dialog.mode.perm'),
+            active: state.mode === 'permanent',
+            blocked: permanentBlocked,
+            note: permanentNote,
+            disabled: semanticsLocked,
+            groupName: context.modeGroupName,
+            onChange: context.onMode,
+          }),
+        ),
+        h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
+        // 0.6.0: permanent mode is destructive on a different level than the trash; state the
+        // irreversibility next to the selector, not only in the hint. Session reviews default to
+        // permanent (0.7.0); workspace reviews and clears still default to trash.
+        state.mode === 'permanent'
+          ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
+            h('span', null, t('dialog.mode.permIrreversible')),
+          )
+          : null,
+        permAckRequired
+          ? h('label', { className: 'dsh-cleanup-checkrow', key: 'perm-ack' },
+            h('input', {
+              type: 'checkbox',
+              className: 'dsh-cleanup-check',
+              checked: state.permAck === true,
+              disabled: semanticsLocked,
+              onChange: function (event) { context.onPermAck(event.target.checked) },
+            }),
+            h('span', null, t(ackInfo.labelKey, { count: formatNumber(ackInfo.count) })),
+          )
+          : null,
+        state.modeNotice === true
+          ? h('div', {
+            className: 'dsh-cleanup-notice',
+            key: 'mode-notice',
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-atomic': 'true',
+          },
+            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
+            h('span', null, t(state.modeNoticeReason === 'permanent-disabled'
+              ? 'dialog.mode.permDisabledNotice'
+              : 'dialog.mode.permAutoTrash')),
+          )
+          : null,
+        // The typed confirmation can disappear with the new plan (permanent -> trash); explain the
+        // lost input here because the input itself is no longer rendered (0.6.3 D).
+        state.typedReset === true && confirmation === null
+          ? h('div', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
+          : null,
+      ))
 
       children.push(h('div', { className: 'dsh-cleanup-section', key: 'targets' },
         h('div', { className: 'dsh-cleanup-section-title' },
@@ -327,54 +401,6 @@
         ))
       }
 
-      children.push(h('div', { className: 'dsh-cleanup-section', key: 'mode' },
-        h('div', { className: 'dsh-cleanup-section-title', id: context.modeLabelId }, t('dialog.mode.label')),
-        h('div', { className: 'dsh-cleanup-modes', role: 'radiogroup', 'aria-labelledby': context.modeLabelId },
-          renderModeOption(t, {
-            mode: 'trash',
-            label: t('dialog.mode.trash'),
-            active: state.mode === 'trash',
-            blocked: false,
-            disabled: semanticsLocked,
-            groupName: context.modeGroupName,
-            onChange: context.onMode,
-          }),
-          renderModeOption(t, {
-            mode: 'permanent',
-            label: t('dialog.mode.perm'),
-            active: state.mode === 'permanent',
-            blocked: permanentBlocked,
-            note: permanentNote,
-            disabled: semanticsLocked,
-            groupName: context.modeGroupName,
-            onChange: context.onMode,
-          }),
-        ),
-        h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
-        // 0.6.0: permanent mode is destructive on a different level than the trash; state the
-        // irreversibility next to the selector, not only in the hint. Session reviews default to
-        // permanent (0.7.0); workspace reviews and clears still default to trash.
-        state.mode === 'permanent'
-          ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
-            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
-            h('span', null, t('dialog.mode.permIrreversible')),
-          )
-          : null,
-        state.modeNotice === true
-          ? h('div', { className: 'dsh-cleanup-notice', key: 'mode-notice' },
-            h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
-            h('span', null, t(state.modeNoticeReason === 'permanent-disabled'
-              ? 'dialog.mode.permDisabledNotice'
-              : 'dialog.mode.permAutoTrash')),
-          )
-          : null,
-        // The typed confirmation can disappear with the new plan (permanent -> trash); explain the
-        // lost input here because the input itself is no longer rendered (0.6.3 D).
-        state.typedReset === true && confirmation === null
-          ? h('div', { className: 'dsh-cleanup-muted', key: 'typed-reset' }, t('dialog.typedReset'))
-          : null,
-      ))
-
       if (hasWorkspaceTarget) {
         children.push(h('label', { className: 'dsh-cleanup-checkrow', key: 'include-sessions' },
           h('input', {
@@ -434,6 +460,32 @@
       const code = item && typeof item.code === 'string' ? item.code : null
       const message = item && typeof item.message === 'string' ? item.message : ''
       return localizedCode(t, 'error', code, message)
+    }
+
+    /**
+     * Successful Session removals whose projection-cache record could not be dropped (0.7.0, P2-4).
+     * The Host reports this as `cacheDropped: false` and never fails the deletion over it, so the
+     * result has to say it somewhere; a failed or workspace item never carries the flag.
+     */
+    function cachePendingCount(items, capabilities) {
+      // The Host reports `cacheDropped: false` for "no projection cache capability" too (no storage
+      // domain), so a pending cache record is only reportable when this Host actually has one.
+      if (!capabilities || capabilities.projectionCache !== true) return 0
+      const list = Array.isArray(items) ? items : []
+      let count = 0
+      for (let i = 0; i < list.length; i += 1) {
+        if (list[i] && list[i].cacheDropped === false) count += 1
+      }
+      return count
+    }
+
+    /**
+     * The shared `toast.cachePending` copy without its leading separator: the toast appends it with
+     * a semicolon after another sentence, the done view shows it as a standalone muted line.
+     */
+    function cachePendingText(t, count) {
+      const text = plural(t, 'toast.cachePending', count)
+      return typeof text === 'string' ? text.replace(/^[\s;；]+/, '') : text
     }
 
     /**
@@ -516,6 +568,9 @@
       const count = typeof done.count === 'number' ? done.count : 0
       const bytes = typeof done.bytes === 'number' ? done.bytes : 0
       const failed = typeof done.failed === 'number' ? done.failed : 0
+      // The controller only adds to `clear.done.cachePending` when this Host has the projection-cache
+      // capability, so the folded count is already capability-gated (0.7.0, P3).
+      const cachePending = typeof done.cachePending === 'number' && done.cachePending > 0 ? done.cachePending : 0
       const skipped = typeof clear.skipped === 'number' ? clear.skipped : 0
       const excluded = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
       const stop = clear.stop && typeof clear.stop === 'object' ? clear.stop : null
@@ -559,6 +614,9 @@
       }
       if (failed > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'failed' }, plural(t, 'dialog.done.partial', failed)))
+      }
+      if (cachePending > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cache-pending' }, cachePendingText(t, cachePending)))
       }
       if (journal.entries.length > 0) {
         children.push(h('div', { className: 'dsh-cleanup-muted', key: 'undo-scope' },
@@ -617,6 +675,7 @@
       const succeeded = trashed + deleted
       const allFailed = succeeded === 0 && failed > 0
       const items = result && Array.isArray(result.items) ? result.items : []
+      const cachePending = cachePendingCount(items, state.capabilities)
       // 0.6.5: the restore journal proves which moved items carry a trash entry, including a failed
       // item whose payload moved first; the body says what Undo does not cover.
       const journal = restoreJournalOf(state)
@@ -691,6 +750,9 @@
           h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
           h('span', null, plural(t, 'dialog.done.partial', failed)),
         ))
+      }
+      if (cachePending > 0) {
+        children.push(h('div', { className: 'dsh-cleanup-muted', key: 'cache-pending' }, cachePendingText(t, cachePending)))
       }
       if (journal.failedItems.length > 0) {
         children.push(renderResultFailureList(t, catalog, journal.failedItems, journal.failedTotal, DONE_FAILED_ITEMS_MAX))

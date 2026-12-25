@@ -820,7 +820,11 @@
 
       /** Load `settings.get` (effective values + defaults + persisted flag). */
       function loadSettings() {
-        const handle = requests.begin('settings')
+        // A save and a reload are different request families: a background refresh must never abort
+        // an in-flight save (which used to leave `settingsSaving` stuck true). A save in progress also
+        // owns the form, so a reload skips instead of racing it.
+        if (pageStore.getSnapshot().settingsSaving === true) return Promise.resolve()
+        const handle = requests.begin('settings-load')
         const controller = handle.controller
         pageStore.setState({ settingsLoading: true, settingsError: null, settingsErrorSource: null })
         return request(ROUTE.settingsGet, {}, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
@@ -837,7 +841,12 @@
           }
           const normalized = normalizeSettings(envelope)
           pageStore.setState(function (current) {
-            return Object.assign({}, current, {
+            let dirty = false
+            try {
+              dirty = current.settingsForm !== null && current.settings !== null
+                && settingsFormHasChanges(t, current.settingsForm, current.settings)
+            } catch (error) { dirty = false }
+            const next = {
               settingsLoading: false,
               settingsLoaded: true,
               settingsError: null,
@@ -845,10 +854,14 @@
               settings: normalized.settings,
               settingsDefaults: normalized.defaults,
               settingsPersisted: normalized.persisted,
-              settingsForm: settingsFormFromValues(normalized.settings),
-              settingsFieldErrors: {},
-              settingsStatus: null,
-            })
+            }
+            // A background refresh must not discard an unsaved draft: only a clean form is replaced.
+            if (!dirty) {
+              next.settingsForm = settingsFormFromValues(normalized.settings)
+              next.settingsFieldErrors = {}
+              next.settingsStatus = null
+            }
+            return Object.assign({}, current, next)
           })
         }).catch(function (error) {
           if (isAbortError(error) || requests.stale(handle)) return
@@ -899,26 +912,35 @@
         const state = pageStore.getSnapshot()
         if (state.settingsSaving === true) return Promise.resolve()
         if (!state.settings || !state.settingsForm) return Promise.resolve()
+        // P2-3 (0.7.0): a save owns the form from here on. Invalidate (and abort) any in-flight
+        // background load now, so its older payload cannot overwrite the values this save writes
+        // when that response settles later. `begin` bumps the load sequence and `end` releases its
+        // controller slot; the superseded load sees `requests.stale(handle)` and drops its result.
+        requests.end(requests.begin('settings-load'))
         const validated = validateSettingsForm(t, state.settingsForm, state.settings)
         if (Object.keys(validated.fieldErrors).length > 0) {
-          pageStore.setState({ settingsFieldErrors: validated.fieldErrors, settingsStatus: null, settingsError: null, settingsErrorSource: null })
+          pageStore.setState({ settingsLoading: false, settingsFieldErrors: validated.fieldErrors, settingsStatus: null, settingsError: null, settingsErrorSource: null })
           return Promise.resolve()
         }
         if (Object.keys(validated.patch).length === 0) {
-          pageStore.setState({ settingsFieldErrors: {}, settingsStatus: { kind: 'unchanged' } })
+          pageStore.setState({ settingsLoading: false, settingsFieldErrors: {}, settingsStatus: { kind: 'unchanged' } })
           return Promise.resolve()
         }
-        const handle = requests.begin('settings')
+        const handle = requests.begin('settings-save')
         const controller = handle.controller
         pageStore.setState({
           settingsSaving: true,
+          settingsLoading: false,
           settingsFieldErrors: {},
           settingsError: null,
           settingsErrorSource: null,
           settingsStatus: null,
         })
         return request(ROUTE.settingsSet, { patch: validated.patch }, controller.signal, REQUEST_TIMEOUT_MS).then(function (envelope) {
-          if (requests.stale(handle)) return
+          if (requests.stale(handle)) {
+            if (pageStore.getSnapshot().settingsSaving === true) pageStore.setState({ settingsSaving: false })
+            return
+          }
           requests.end(handle)
           if (envelope && envelope.transport) {
             pageStore.setState({ settingsSaving: false, settingsError: { transport: envelope.transport }, settingsErrorSource: 'save' })
@@ -959,8 +981,10 @@
           // The trash retention banner and the audit section read the live settings.
           loadInventory()
         }).catch(function (error) {
-          if (isAbortError(error)) return
-          if (requests.stale(handle)) return
+          if (isAbortError(error) || requests.stale(handle)) {
+            if (pageStore.getSnapshot().settingsSaving === true) pageStore.setState({ settingsSaving: false })
+            return
+          }
           requests.end(handle)
           pageStore.setState({ settingsSaving: false, settingsError: { transport: 'network' }, settingsErrorSource: 'save' })
         })

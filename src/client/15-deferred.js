@@ -64,6 +64,7 @@
         ? inventoryDeferred.retained
         : 0
       const retainedCount = retained.length > 0 ? retained.length : inventoryRetained
+      const rootRef = useRef(null)
       const retainedConfirm = state.retainedConfirm === undefined ? null : state.retainedConfirm
       const retainedBusy = state.retainedActionBusy !== null && state.retainedActionBusy !== undefined
       const retainedLoaded = state.deferredLoaded === true
@@ -135,6 +136,20 @@
         }
       }, [retainedConfirm, store])
 
+      // P1-6 (0.7.0): arming puts keyboard focus on the paired Cancel button, so a held Enter/Space
+      // cannot confirm a second time. Both arms are separate states, so each owns its own focus
+      // move; `autoFocus` stays as the mount-time fallback.
+      useEffect(function () {
+        if (confirmValue === null) return undefined
+        focusArmedDisarm(rootRef.current, 'deferred')
+        return undefined
+      }, [confirmValue])
+      useEffect(function () {
+        if (retainedConfirm === null) return undefined
+        focusArmedDisarm(rootRef.current, 'retained')
+        return undefined
+      }, [retainedConfirm])
+
       // F8: an armed "cancel all" must not survive the queue emptying (or this banner
       // unmounting) — otherwise one later click would cancel a newly queued batch.
       useEffect(function () {
@@ -198,6 +213,8 @@
                 type: 'button',
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                 'data-dsh-cleanup-deferred-confirm': 'all',
+                'data-dsh-cleanup-disarm': 'deferred',
+                autoFocus: true,
                 onClick: function () { store.setDeferredConfirm(null) },
               }, t('action.cancel'))
               : null,
@@ -205,9 +222,12 @@
               ? h('button', {
                 key: 'cancel-all',
                 type: 'button',
-                className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                // P3: cancelling a scheduled deletion is protective, not destructive; the danger
+                // styling belongs to the deletion, not to calling it off.
+                className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                 disabled: busy,
                 'data-dsh-cleanup-deferred-confirm': confirmAll ? 'all' : undefined,
+                onKeyDown: ignoreRepeatedActivation,
                 onClick: function () { store.requestDeferredCancelAll() },
               }, confirmAll ? t('deferred.cancelAllConfirm') : t('deferred.cancelAll'))
               : null,
@@ -245,15 +265,18 @@
           lineChildren.push(h(Sep, { key: 'sep-failed' }))
           lineChildren.push(h('span', { key: 'failed' }, plural(t, 'deferred.lastRunFailed', lastRunStats.failed)))
         }
+        // P3: the last-run summary, its details toggle and the details list share one visibility
+        // condition, so the toggle can never appear under a summary header that is not rendered.
+        const showLastRunDetails = !startupNotice && (!showQueue || expanded)
         const blockChildren = []
-        if (!startupNotice && (!showQueue || expanded)) {
+        if (showLastRunDetails) {
           blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun', role: 'status', key: 'line' }, lineChildren))
         }
         if (lastRun && typeof lastRun.persistenceError === 'string' && lastRun.persistenceError !== '') {
           blockChildren.push(h('div', { className: 'dsh-cleanup-muted', key: 'persistence' },
             t('deferred.persistenceError', { error: lastRun.persistenceError.slice(0, 160) })))
         }
-        if (attention.length > 0) {
+        if (showLastRunDetails && attention.length > 0) {
           blockChildren.push(h('div', { className: 'dsh-cleanup-deferred-lastrun-actions', key: 'toggle' },
             h('button', {
               type: 'button',
@@ -264,7 +287,7 @@
             }, detailsExpanded ? t('deferred.hideDetails') : t('deferred.showDetails')),
           ))
         }
-        if (detailsExpanded && attention.length > 0) {
+        if (showLastRunDetails && detailsExpanded && attention.length > 0) {
           blockChildren.push(h('ul', { className: 'dsh-cleanup-deferred-results', key: 'results', id: resultsId },
             attention.map(function (result, index) {
               const status = typeof result.status === 'string' && result.status !== '' ? result.status : 'failed'
@@ -332,7 +355,8 @@
               const targetsId = listId + '-entry-' + entryIndex + '-targets'
               const confirming = confirmValue === entry.id
               const entryBusy = busy && state.deferredActionBusy === entry.id
-              const cancelAction = confirming ? t('deferred.cancelConfirm') : t('action.cancel')
+              // P3: say what is being called off (the scheduled deletion), not a bare "Cancel".
+              const cancelAction = confirming ? t('deferred.cancelEntryConfirm') : t('deferred.cancelEntry')
               return h('li', { className: 'dsh-cleanup-deferred-entry', key: entry.id || 'entry-' + entryIndex },
                 h('div', { className: 'dsh-cleanup-deferred-entry-main' },
                   h('div', { className: 'dsh-cleanup-item-meta' },
@@ -360,20 +384,23 @@
                       className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                       disabled: busy,
                       'data-dsh-cleanup-deferred-confirm': entry.id,
+                      'data-dsh-cleanup-disarm': 'deferred',
                       'aria-describedby': targetsId,
+                      autoFocus: true,
                       onClick: function () { store.setDeferredConfirm(null) },
                     }, t('action.cancel'))
                     : null,
                   h('button', {
                     key: 'cancel',
                     type: 'button',
-                    className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                    className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                     disabled: busy || (confirmAll && !confirming),
                     'data-dsh-cleanup-deferred-confirm': confirming ? entry.id : undefined,
                     'aria-label': t('a11y.rowAction', { action: cancelAction, title: entryTitle }),
                     'aria-describedby': targetsId,
+                    onKeyDown: ignoreRepeatedActivation,
                     onClick: function () { store.requestDeferredCancel(entry.id) },
-                  }, entryBusy ? t('common.working') : (confirming ? t('deferred.cancelConfirm') : t('action.cancel'))),
+                  }, entryBusy ? t('common.working') : cancelAction),
                 ),
               )
             }),
@@ -450,6 +477,8 @@
                       className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                       disabled: anyBusy,
                       'data-dsh-cleanup-retained-confirm': armedAction + ':' + record.id,
+                      'data-dsh-cleanup-disarm': 'retained',
+                      autoFocus: true,
                       onClick: function () { store.setRetainedConfirm(null) },
                     }, t('action.cancel'))
                     : null,
@@ -467,11 +496,12 @@
                   h('button', {
                     key: 'forget',
                     type: 'button',
-                    className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
+                    className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                     disabled: anyBusy || (retainedConfirm !== null && armedAction !== 'forget'),
                     'data-dsh-cleanup-retained-confirm': armedAction === 'forget' ? 'forget:' + record.id : undefined,
                     'aria-label': t('a11y.rowAction', { action: forgetLabel, title: rowTitleText }),
                     'aria-describedby': targetsId,
+                    onKeyDown: ignoreRepeatedActivation,
                     onClick: function () { store.requestRetainedForget(record.id) },
                   }, forgetLabel),
                 ),
@@ -481,7 +511,7 @@
         }
       }
 
-      return h('div', { className: 'dsh-cleanup-deferred', role: 'group', 'aria-label': t('deferred.section') },
+      return h('div', { className: 'dsh-cleanup-deferred', role: 'group', 'aria-label': t('deferred.section'), ref: rootRef },
         head,
         errorBanner,
         lastRunBlock,

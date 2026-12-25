@@ -81,6 +81,20 @@ const TOOL_MEASURE_BUDGET_MS = 10_000
 const TOOL_MAX_LIMIT = 100
 
 /**
+ * Longest a start-up run waits for another Host's run claim before letting browser transports
+ * through (P2-8.1). Without the wait, the second process would settle the gate while the first is
+ * still deleting and a reconnecting browser could resume a Session that is about to disappear.
+ */
+const DEFERRED_STARTUP_RETRY_MS = 250
+const DEFERRED_STARTUP_RETRY_WINDOW_MS = 30_000
+
+/** Largest JSON request body the cleanup API accepts (P3); the Host bridge allows far more. */
+const MAX_REQUEST_BODY_BYTES = 1024 * 1024
+
+/** How long closing one live AgentHandle may take before a force deletion fails (P2-8.4). */
+const LIVE_SESSION_CLOSE_TIMEOUT_MS = 20_000
+
+/**
  * Plugin entry point (SPEC §3).
  *
  * `config` is read with defaults by the engine; no schema export is used. Every registration goes
@@ -135,7 +149,7 @@ function registerDeferredStartupGate(ctx, startupPromise, disposers) {
   try {
     ctx.inject(['webServer'], (webCtx) => {
       try {
-        if (typeof webCtx?.on !== 'function') return
+        if (typeof webCtx?.on !== 'function') return undefined
         let settled = false
         const gate = async (...args) => {
           if (!settled) await startupPromise
@@ -155,12 +169,33 @@ function registerDeferredStartupGate(ctx, startupPromise, disposers) {
         }
         disposers.push(release)
         void startupPromise.then(release, release)
+        // Cordis disposes the child fiber when the plugin unloads; returning the same idempotent
+        // release binds the listener removal to that lifecycle as well as to our disposer list.
+        return release
       } catch {
         /* the gate is an ordering hardening, never an activation requirement */
+        return undefined
       }
     })
   } catch {
     /* the gate is an ordering hardening, never an activation requirement */
+  }
+}
+
+/**
+ * Apply the deferred queue at start, waiting — for a bounded time — while another Host owns the
+ * run claim. Returning `busy` is not the same as "nothing to do": the other process may already be
+ * deleting a Session this Host's browser is about to resume, so the startup gate must not settle
+ * before the queue is actually applied or the wait window expires (P2-8.1).
+ * @param {object} engine - cleanup engine.
+ * @returns {Promise<{ ran?: boolean, busy?: boolean, results?: object[] }>}
+ */
+async function runDeferredStartup(engine) {
+  const deadline = Date.now() + DEFERRED_STARTUP_RETRY_WINDOW_MS
+  for (;;) {
+    const outcome = await engine.runDeferred()
+    if (outcome?.busy !== true || Date.now() >= deadline) return outcome
+    await new Promise((resolve) => setTimeout(resolve, DEFERRED_STARTUP_RETRY_MS))
   }
 }
 
@@ -249,10 +284,9 @@ export function apply(ctx, config) {
   let settleStartupGate
   const startupGate = new Promise((resolve) => { settleStartupGate = resolve })
   registerDeferredStartupGate(ctx, startupGate, disposers)
-  void engine
-    .runDeferred()
+  void runDeferredStartup(engine)
     .then((outcome) => {
-      if (outcome.ran) {
+      if (outcome?.ran) {
         ctx.logger?.info?.(`dsh-cleanup: applied ${outcome.results.length} deferred deletion(s)`)
       }
     })
@@ -567,9 +601,13 @@ function installAgentHandleCapture(ctx, handles) {
  * the row immediately.
  * @param {object} ctx - plugin context.
  * @param {Map<string, object>} handles - captured session id → AgentHandle map.
+ * @param {{ closeTimeoutMs?: number }} [options] - test seam for the dispose timeout.
  * @returns {{ canClose: (id: string) => boolean, close: (id: string) => Promise<object> }}
  */
-function createLiveSessionCloser(ctx, handles) {
+export function createLiveSessionCloser(ctx, handles, options = {}) {
+  const closeTimeoutMs = Number.isFinite(options.closeTimeoutMs) && options.closeTimeoutMs > 0
+    ? options.closeTimeoutMs
+    : LIVE_SESSION_CLOSE_TIMEOUT_MS
   return {
     canClose(id) {
       let agent
@@ -621,7 +659,23 @@ function createLiveSessionCloser(ctx, handles) {
         }
       }
       try {
-        await handle.dispose()
+        // A dispose that never resolves would keep the cross-process mutation lock (and this item's
+        // deletion reservation) forever. Bound it and attach a rejection handler so a late failure
+        // after the timeout cannot surface as an unhandled rejection.
+        let timer = null
+        try {
+          await Promise.race([
+            Promise.resolve().then(() => handle.dispose()),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                reject(new Error(`the live AgentHandle did not finish disposing within ${closeTimeoutMs} ms`))
+              }, closeTimeoutMs)
+              if (typeof timer?.unref === 'function') timer.unref()
+            }),
+          ])
+        } finally {
+          if (timer !== null) clearTimeout(timer)
+        }
       } catch (error) {
         return { ok: false, code: 'IO_ERROR', message: `The live session could not be closed before deletion: ${errorMessage(error)}` }
       }
@@ -843,6 +897,12 @@ async function handleRoute(engine, invoke, request) {
  * @returns {Promise<object>}
  */
 async function readJsonObject(request) {
+  // The Host bridge buffers bodies up to a much larger default; the cleanup API only accepts small
+  // control payloads, so refuse an oversized body before reading/parsing it into memory (P3).
+  const declaredLength = declaredContentLength(request)
+  if (declaredLength !== null && declaredLength > MAX_REQUEST_BODY_BYTES) {
+    throw new Error(`The request body is too large; the cleanup API accepts at most ${MAX_REQUEST_BODY_BYTES} bytes.`)
+  }
   let text
   try {
     text = await request.text()
@@ -850,6 +910,9 @@ async function readJsonObject(request) {
     throw new Error(`The request body could not be read: ${errorMessage(error)}`)
   }
   if (typeof text !== 'string' || text.trim() === '') throw new Error('A JSON request body is required.')
+  if (Buffer.byteLength(text, 'utf8') > MAX_REQUEST_BODY_BYTES) {
+    throw new Error(`The request body is too large; the cleanup API accepts at most ${MAX_REQUEST_BODY_BYTES} bytes.`)
+  }
   let parsed
   try {
     parsed = JSON.parse(text)
@@ -858,6 +921,23 @@ async function readJsonObject(request) {
   }
   if (!isPlainObject(parsed)) throw new Error('The request body must be a JSON object.')
   return parsed
+}
+
+/**
+ * The request's declared `content-length`, when it is a usable non-negative number.
+ * @param {Request} request - incoming request.
+ * @returns {number | null}
+ */
+function declaredContentLength(request) {
+  let raw
+  try {
+    raw = request?.headers?.get?.('content-length')
+  } catch {
+    return null
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : null
 }
 
 /**

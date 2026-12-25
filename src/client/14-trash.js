@@ -5,6 +5,7 @@
       const trash = state.trash
       const actionError = state.actionError
       const confirmPurge = state.confirmPurge === undefined ? null : state.confirmPurge
+      const panelRef = useRef(null)
 
       // An armed "delete permanently" must be disarmed by an outside click,
       // Escape, or the window losing focus; the cooldown itself lives in the store.
@@ -35,6 +36,15 @@
           }
         }
       }, [confirmPurge, store])
+
+      // P1-6 (0.7.0): when an arming state opens, move keyboard focus to the paired Cancel button.
+      // `autoFocus` only fires on mount, and a row's Cancel button can reuse the previous button
+      // node, so focus is moved explicitly after the armed render commits.
+      useEffect(function () {
+        if (confirmPurge === null) return undefined
+        focusArmedDisarm(panelRef.current)
+        return undefined
+      }, [confirmPurge])
 
       if (!trash) {
         if (state.trashError) return renderErrorBlock(t, state.trashError, function () { store.loadTrash() })
@@ -133,6 +143,8 @@
                 type: 'button',
                 className: 'dsh-cleanup-btn',
                 'data-dsh-cleanup-confirm': 'all',
+                'data-dsh-cleanup-disarm': 'all',
+                autoFocus: true,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : null,
@@ -142,6 +154,7 @@
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
                 disabled: busy || loading || preparing || purgeReview?.entries === 0 || !!state.trashError,
                 'data-dsh-cleanup-confirm': confirmAll ? 'all' : undefined,
+                onKeyDown: ignoreRepeatedActivation,
                 onClick: function () { store.requestPurgeAll() },
               }, preparing ? t('common.working') : t(confirmAll ? 'action.emptyTrashConfirm' : 'action.emptyTrash'))
               : null,
@@ -237,13 +250,16 @@
           confirmRetry ? h('span', { role: 'status', 'data-dsh-cleanup-confirm': 'retry' },
             plural(t, 'trash.purgeRetryNotice', failures.length)) : null,
           confirmRetry ? h('button', {
-            type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+          type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm', 'data-dsh-cleanup-confirm': 'retry',
+            'data-dsh-cleanup-disarm': 'retry',
+            autoFocus: true,
             onClick: function () { store.setConfirmPurge(null) },
           }, t('action.cancel')) : null,
           failures.length > 0 ? h('button', {
             type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm' + (confirmRetry ? ' dsh-cleanup-btn-danger' : ''),
             disabled: busy || loading || !!state.trashError || confirmAll,
             'data-dsh-cleanup-confirm': confirmRetry ? 'retry' : undefined,
+            onKeyDown: ignoreRepeatedActivation,
             onClick: function () { store.retryPurgeFailures() },
           }, t(confirmRetry ? 'action.purgeConfirm' : 'trash.purgeRetryFailed')) : null,
         )
@@ -318,7 +334,7 @@
             lines.push(h('strong', { key: 'warning', 'data-dsh-cleanup-confirm': 'suggest' }, armedNotice))
             retentionActions.push(h('button', {
               key: 'cancel', type: 'button', className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
-              'data-dsh-cleanup-confirm': 'suggest', onClick: function () { store.setConfirmPurge(null) },
+              'data-dsh-cleanup-confirm': 'suggest', 'data-dsh-cleanup-disarm': 'suggest', autoFocus: true, onClick: function () { store.setConfirmPurge(null) },
             }, t('action.cancel')))
           }
           retentionActions.push(h('button', {
@@ -327,6 +343,7 @@
             className: 'dsh-cleanup-btn dsh-cleanup-btn-danger dsh-cleanup-btn-sm',
             disabled: busy || loading || confirmAll || !!state.trashError,
             'data-dsh-cleanup-confirm': confirmSuggested ? 'suggest' : undefined,
+            onKeyDown: ignoreRepeatedActivation,
             onClick: function () { store.requestPurgeSuggested() },
           }, confirmSuggested
             ? t('action.purgeConfirm')
@@ -400,6 +417,8 @@
                 className: 'dsh-cleanup-btn dsh-cleanup-btn-sm',
                    disabled: busy || loading,
                 'data-dsh-cleanup-confirm': id,
+                'data-dsh-cleanup-disarm': id,
+                autoFocus: true,
                 onClick: function () { store.setConfirmPurge(null) },
               }, t('action.cancel'))
               : (restoreMode !== null
@@ -416,6 +435,7 @@
               className: 'dsh-cleanup-btn dsh-cleanup-btn-sm ' + (confirming ? 'dsh-cleanup-btn-danger' : 'dsh-cleanup-purge'),
               disabled: busy || confirmAll,
               'data-dsh-cleanup-confirm': confirming ? id : undefined,
+              onKeyDown: ignoreRepeatedActivation,
               'aria-label': t('a11y.rowAction', {
                 action: confirming ? t('action.purgeConfirm') : t('action.purge'),
                 title: title,
@@ -442,7 +462,7 @@
             onClick: function () { store.setTrashOffset(trash.nextOffset) },
           }, t('trash.nextPage')),
         ) : null
-      return h('div', { className: 'dsh-cleanup-panel' }, armedStatus, actionStatus,
+      return h('div', { className: 'dsh-cleanup-panel', ref: panelRef }, armedStatus, actionStatus,
         toolbar, head, purgeReviewNotice, restoreNoticeBlock, purgeNoticeBlock, errorBanners, retentionBanner,
         state.trashError ? null : loading ? h('div', { 'aria-busy': true }, h(Skeleton, { lines: 3 }))
           : (rows.length > 0 ? h('div', { className: 'dsh-cleanup-list dsh-cleanup-records' }, rows)

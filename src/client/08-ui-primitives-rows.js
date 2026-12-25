@@ -24,11 +24,58 @@
       return h('span', { className: 'dsh-cleanup-sep', 'aria-hidden': 'true' }, '·')
     }
 
-    /** Focus trap used by the modal: Tab wraps inside the dialog. */
+    /**
+     * Keyboard repeat guard for two-step (arm, then confirm) destructive controls (0.7.0, P1-6).
+     * A held Enter/Space repeats `keydown` faster than the cooldown; every repeat is swallowed so a
+     * second activation needs a fresh press. `keyup` is not required because the first activation
+     * also moves focus to the paired Cancel button (see the trash/deferred panels).
+     */
+    function ignoreRepeatedActivation(event) {
+      if (!event || event.repeat !== true) return
+      if (event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return
+      if (typeof event.preventDefault === 'function') event.preventDefault()
+      if (typeof event.stopPropagation === 'function') event.stopPropagation()
+    }
+
+    /**
+     * Move keyboard focus to the paired Cancel button after a two-step destructive control arms
+     * (0.7.0, P1-6). React's `autoFocus` only fires when the button mounts, while a row's Cancel
+     * button can reuse the previous button node; this explicit post-commit move always lands.
+     * @param {Element | null} container - root to search inside.
+     * @param {string} [scope] - optional `data-dsh-cleanup-disarm` value.
+     */
+    function focusArmedDisarm(container, scope) {
+      if (!container || typeof container.querySelector !== 'function') return
+      const selector = typeof scope === 'string' && scope !== ''
+        ? '[data-dsh-cleanup-disarm="' + scope + '"]'
+        : '[data-dsh-cleanup-disarm]'
+      let target = null
+      try { target = container.querySelector(selector) } catch (error) { target = null }
+      if (!target || typeof target.focus !== 'function') return
+      try {
+        target.focus({ preventScroll: true })
+      } catch (error) {
+        try { target.focus() } catch (ignored) { /* focus is best effort */ }
+      }
+    }
+
+    /** True when `a` precedes `b` in document order (numeric flags keep this DOM-global free). */
+    function precedesInDocument(a, b) {
+      if (!a || !b || typeof a.compareDocumentPosition !== 'function') return false
+      // Node.DOCUMENT_POSITION_FOLLOWING = 4: `b` follows `a`.
+      return (a.compareDocumentPosition(b) & 4) !== 0
+    }
+
+    /**
+     * Focus trap used by the modal: Tab wraps inside the dialog (0.7.0, P2-10). The selector includes
+     * `<summary>` and contenteditable nodes, and the wrap is decided by document order against the
+     * first/last focusable element rather than membership in the queried list, so a summary (or any
+     * other natively focusable element) cannot be yanked back to the top on Tab.
+     */
     function trapFocus(event, container) {
       if (!container) return
       const candidates = container.querySelectorAll(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
       )
       const focusable = Array.prototype.filter.call(candidates, function (node) {
         return node.offsetParent !== null || node === document.activeElement
@@ -40,17 +87,22 @@
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
       const active = document.activeElement
-      // The dialog container itself is tabbable (tabIndex -1) but is not in the
-      // focusable list, so a first Tab from it must still land inside the dialog.
-      const inside = focusable.indexOf(active) !== -1
+      // The dialog container itself is tabbable (tabIndex -1) but is not in the focusable list, so
+      // a first Tab from it must still land inside the dialog. Out-of-container focus is pulled
+      // back as well.
+      const inside = !!active && (typeof container.contains === 'function' ? container.contains(active) : false)
       if (event.shiftKey) {
-        if (active === first || !inside) {
+        const atOrBeforeFirst = active === first || !inside || active === container || !precedesInDocument(first, active)
+        if (atOrBeforeFirst) {
           event.preventDefault()
           last.focus()
         }
-      } else if (!inside || active === last) {
-        event.preventDefault()
-        first.focus()
+      } else {
+        const atOrAfterLast = active === last || !inside || active === container || !precedesInDocument(active, last)
+        if (atOrAfterLast) {
+          event.preventDefault()
+          first.focus()
+        }
       }
     }
 

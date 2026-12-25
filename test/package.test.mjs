@@ -30,6 +30,19 @@ const execFile = promisify(execFileCallback)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const IS_WINDOWS = process.platform === 'win32'
 
+test('package metadata keeps 0.7.0 and supports DSH 0.3.0 through 0.4.x', async () => {
+  const manifest = JSON.parse(await fsp.readFile(path.join(ROOT, 'package.json'), 'utf8'))
+  assert.equal(manifest.version, '0.7.0', 'the patch release keeps the 0.7.0 version')
+  assert.equal(
+    manifest.engines.dsh,
+    '>=0.3.0-rc.1 <0.5.0',
+    '0.3.0-rc.1 through 0.3.0 use the cwd sweep and the old write probe; 0.4.x adds environments and reserveDeletion',
+  )
+  const lock = JSON.parse(await fsp.readFile(path.join(ROOT, 'package-lock.json'), 'utf8'))
+  assert.equal(lock.packages[''].version, manifest.version)
+  assert.equal(lock.packages[''].engines.dsh, manifest.engines.dsh, 'the lockfile mirrors the engine range')
+})
+
 /**
  * Locate the npm CLI without assuming a shell. Prefer the npm that launched `npm test`, then the
  * npm bundled next to the running node (the layout of the official Windows installer and

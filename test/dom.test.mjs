@@ -88,6 +88,9 @@ async function boot(options = {}) {
     if (path.endsWith('cleanup.measure')) return respond(options.measure?.(body) ?? { ok: true, workspaces: {}, sessions: {} })
     if (path.endsWith('cleanup.settings.get')) return respond({ ok: true, settings: {}, defaults: {}, persisted: true, warnings: [] })
     if (path.endsWith('cleanup.deferred.list')) return respond({ ok: true, entries: [], retained: [] })
+    if (path.endsWith('cleanup.candidates')) {
+      return respond(options.candidates?.(body) ?? { ok: true, candidates: [], total: 0, truncated: false, totals: { count: 0, bytes: 0 } })
+    }
     return respond({ ok: true })
   }
   define('fetch', fetchImpl)
@@ -108,13 +111,24 @@ async function boot(options = {}) {
   const localeState = { dicts: null }
   const ctx = {
     slots: {
-      inject(_slot, factory) { factory(); return () => { } },
+      inject(slot, factory) {
+        // A Host that predates the official sidebar header action never declares the slot, so
+        // `slots.inject` never runs its callback; `headerActionSlot: false` simulates that.
+        if (slot === 'sidebar.workspaces.header.action' && options.headerActionSlot === false) return () => { }
+        factory(); return () => { }
+      },
       register(options, component) { registrations.push({ options, component }); return () => { } },
       entries(key) {
         if (key === 'sidebar.workspaces' && options.workspaceBrowserStore) {
           return [{ store: { create: () => options.workspaceBrowserStore } }]
         }
         return []
+      },
+      spec(slot) {
+        if (slot === 'sidebar.workspaces.header.action') {
+          return options.headerActionSlot === false ? undefined : { kind: 'list', scope: 'root' }
+        }
+        return undefined
       },
     },
     locale: {
@@ -149,11 +163,21 @@ async function boot(options = {}) {
     await flush()
     return entry
   }
+  let unmounted = false
+  /** Unmount the rendered entry while keeping the window alive (P1-5 unmount test). */
+  const unmountRender = async () => {
+    if (unmounted) return
+    unmounted = true
+    await act(async () => { root.unmount() })
+  }
   const disposeEffects = () => {
     for (const dispose of effects.splice(0)) { try { if (typeof dispose === 'function') dispose() } catch { } }
   }
   const cleanup = async () => {
-    await act(async () => { root.unmount() })
+    if (!unmounted) {
+      unmounted = true
+      await act(async () => { root.unmount() })
+    }
     disposeEffects()
     w.close()
     for (const [key, descriptor] of Object.entries(saved)) {
@@ -161,7 +185,7 @@ async function boot(options = {}) {
       else delete globalThis[key]
     }
   }
-  return { w, container, calls, menus, render, flush, act, cleanup, disposeEffects, setPlanResponse(fn) { planResponse = fn } }
+  return { w, container, calls, menus, registrations, render, unmountRender, flush, act, cleanup, disposeEffects, setPlanResponse(fn) { planResponse = fn } }
 }
 
 test('dom: storage page renders a labelled tablist and switches tabs', { skip }, async () => {
@@ -276,11 +300,16 @@ test('dom: a workspace row discloses extra environment folders and its blocked s
     const rows = [...env.container.querySelectorAll('.dsh-cleanup-item')]
     assert.equal(rows.length, 1)
     const pathLines = [...rows[0].querySelectorAll('.dsh-cleanup-path')]
-    assert.equal(pathLines.length, 2, 'the main path and the extra-folder summary')
-    const extraLine = pathLines.find((node) => /additional folders/.test(node.textContent))
-    assert.ok(extraLine, 'the extra-folder summary is rendered')
-    assert.equal(extraLine.textContent.trim(), '2 additional folders')
-    assert.equal(extraLine.getAttribute('title'), '/tmp/proj-extra/shared\n/tmp/proj-extra/docs')
+    assert.equal(pathLines.length, 3, 'the main path plus one list item per extra folder')
+    assert.deepEqual(
+      pathLines.slice(1).map((node) => node.textContent.trim()),
+      ['/tmp/proj-extra/shared', '/tmp/proj-extra/docs'],
+      'the extra folders are enumerated instead of hidden behind a title attribute',
+    )
+    const extraSummary = rows[0].querySelector('.dsh-cleanup-extra-dirs summary')
+    assert.ok(extraSummary, 'the extra-folder summary is rendered as a disclosure')
+    assert.equal(extraSummary.textContent.trim(), '2 additional folders')
+    assert.match(rows[0].textContent, /remove them in DSH's Edit workspace dialog/, 'the disclosure explains why the row is blocked')
     assert.ok(
       rows[0].querySelector('[title*="additional folders beyond its main directory"]'),
       'the localized blocker reason is exposed in the row',
@@ -479,6 +508,11 @@ test('dom: a session review opens with permanent deletion selected', { skip }, a
     assert.equal(permanent.checked, true, 'permanent deletion is preselected for a session review')
     assert.equal(trash.checked, false)
     assert.match(dialog.textContent, /Permanent deletion destroys the data immediately/)
+    assert.equal(
+      dialog.querySelector('.dsh-cleanup-section-title').textContent,
+      'Deletion mode',
+      'the mode selector now leads the dialog body (P2-10)',
+    )
   } finally {
     await env.cleanup()
   }
@@ -558,7 +592,7 @@ test('dom: force-delete toggle re-plans idle live sessions and enables deletion'
     await env.flush(10)
     const dialog = env.container.querySelector('[role="dialog"], [role="alertdialog"]')
     assert.ok(dialog)
-    const deleteButton = () => [...dialog.querySelectorAll('button')].find((button) => /^(Delete|Force delete)$/.test(button.textContent))
+    const deleteButton = () => [...dialog.querySelectorAll('button')].find((button) => /^(Move to trash|Force delete)$/.test(button.textContent))
     const forceInput = () => {
       const label = [...dialog.querySelectorAll('label')].find((entry) => /Force-delete in-use sessions/.test(entry.textContent))
       return label ? label.querySelector('input[type="checkbox"]') : null
@@ -578,7 +612,7 @@ test('dom: force-delete toggle re-plans idle live sessions and enables deletion'
 
     await env.act(async () => forceInput().click())
     await env.flush(10)
-    assert.equal(deleteButton().textContent, 'Delete')
+    assert.equal(deleteButton().textContent, 'Move to trash')
     assert.equal(deleteButton().disabled, true, 'turning force off restores the blocker')
     const planCalls = env.calls.filter((call) => call.path.endsWith('cleanup.plan'))
     assert.notEqual(planCalls.at(-1).body.force, true, 'the non-force re-plan omits force')
@@ -746,60 +780,152 @@ test('dom: partial usage and a session with no independent log have distinct sta
   }
 })
 
-test('dom: sidebar workspace header has one state-aware expand/collapse toggle with a tooltip', { skip }, async () => {
+/** A workspace-browser view store stub whose expansion writes also update the drawn rows. */
+function makeWorkspaceBrowserStore(getDoc) {
   const calls = []
   const listeners = new Set()
-  let doc = null
   let snapshot = { groupBy: 'workspace', groupExpansion: {} }
-  const actionsById = { setGroupExpanded(key, expanded) {
-    calls.push([key, expanded])
-    snapshot = { ...snapshot, groupExpansion: { ...snapshot.groupExpansion, [key]: expanded } }
-    if (doc !== null) {
-      for (const row of doc.querySelectorAll('[data-row-key^="workspace:"]')) {
-        if (row.getAttribute('data-row-key') === 'workspace:' + key) row.setAttribute('aria-expanded', expanded ? 'true' : 'false')
-      }
-    }
-    for (const listener of listeners) listener()
-  } }
-  const workspaceStore = {
-    getSnapshot: () => snapshot,
-    subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
-    actions: actionsById,
-    clearPersisted() { },
+  return {
+    calls,
+    store: {
+      getSnapshot: () => snapshot,
+      subscribe: (listener) => { listeners.add(listener); return () => listeners.delete(listener) },
+      actions: {
+        setGroupExpanded(key, expanded) {
+          calls.push([key, expanded])
+          snapshot = { ...snapshot, groupExpansion: { ...snapshot.groupExpansion, [key]: expanded } }
+          const doc = typeof getDoc === 'function' ? getDoc() : null
+          if (doc !== null) {
+            for (const row of doc.querySelectorAll('[data-row-key^="workspace:"]')) {
+              if (row.getAttribute('data-row-key') === 'workspace:' + key) {
+                row.setAttribute('aria-expanded', expanded ? 'true' : 'false')
+              }
+            }
+          }
+          for (const listener of listeners) listener()
+        },
+      },
+      clearPersisted() { },
+    },
+    setGroupBy(groupBy) {
+      snapshot = { ...snapshot, groupBy }
+      for (const listener of listeners) listener()
+    },
   }
-  const workspaces = {
-    list: { getSnapshot: () => ({ items: [{ workspaceId: 'ws-a' }, { workspaceId: 'ws-b' }] }) },
+}
+
+const WORKSPACE_SERVICE = {
+  list: { getSnapshot: () => ({ items: [{ workspaceId: 'ws-a' }, { workspaceId: 'ws-b' }] }) },
+}
+
+/** The legacy DOM the fallback injects into: a wide header with its native action cluster. */
+function appendWorkspaceHeader(doc) {
+  const header = doc.createElement('div')
+  header.setAttribute('data-sidebar-workspace-header', '')
+  const label = doc.createElement('span')
+  label.className = 'x_sectionLabel'
+  label.textContent = 'Workspaces'
+  header.appendChild(label)
+  const actions = doc.createElement('div')
+  actions.className = 'x_headerActions'
+  for (const name of ['View options', 'Add workspace']) {
+    const native = doc.createElement('button')
+    native.className = 'x_iconButton'
+    native.setAttribute('aria-label', name)
+    actions.appendChild(native)
   }
-  const env = await boot({ workspaceBrowserStore: workspaceStore, workspaces })
+  header.appendChild(actions)
+  doc.body.appendChild(header)
+  return { header, actions, label }
+}
+
+function appendWorkspaceRows(doc, keys) {
+  const rows = []
+  for (const key of keys) {
+    const row = doc.createElement('div')
+    row.setAttribute('data-row-key', 'workspace:' + key)
+    row.setAttribute('aria-expanded', 'false')
+    doc.body.appendChild(row)
+    rows.push(row)
+  }
+  return rows
+}
+
+test('dom: sidebar uses the official header action slot when the Host declares it', { skip }, async () => {
+  let doc = null
+  const browser = makeWorkspaceBrowserStore(() => doc)
+  const env = await boot({ workspaceBrowserStore: browser.store, workspaces: WORKSPACE_SERVICE })
   try {
     doc = env.w.document
-    const header = doc.createElement('div')
-    header.setAttribute('data-sidebar-workspace-header', '')
-    const label = doc.createElement('span')
-    label.className = 'x_sectionLabel'
-    label.textContent = 'Workspaces'
-    header.appendChild(label)
-    const actions = doc.createElement('div')
-    actions.className = 'x_headerActions'
-    const nativeOne = doc.createElement('button')
-    nativeOne.className = 'x_iconButton'
-    nativeOne.setAttribute('aria-label', 'View options')
-    const nativeTwo = doc.createElement('button')
-    nativeTwo.className = 'x_iconButton'
-    nativeTwo.setAttribute('aria-label', 'Add workspace')
-    actions.appendChild(nativeOne)
-    actions.appendChild(nativeTwo)
-    header.appendChild(actions)
-    doc.body.appendChild(header)
-    const rows = []
-    for (const key of ['ws-a', 'ws-b', 'ws-dom']) {
-      const row = doc.createElement('div')
-      row.setAttribute('data-row-key', 'workspace:' + key)
-      row.setAttribute('aria-expanded', 'false')
-      doc.body.appendChild(row)
-      rows.push(row)
-    }
-    await env.flush()
+    const entry = env.registrations.find((item) => item.options.name === 'sidebar.workspaces.header.action')
+    assert.ok(entry, 'the official header action slot is registered')
+    assert.equal(entry.options.id, 'dsh-cleanup-expand-all')
+    assert.equal(entry.options.order, 100)
+    assert.equal(entry.options.locale, 'cleanup')
+    const { actions } = appendWorkspaceHeader(doc)
+    // `ws-dom` exists only as a host row marker; the official slot must not depend on it (P3).
+    appendWorkspaceRows(doc, ['ws-a', 'ws-b', 'ws-dom'])
+    await env.render('sidebar.workspaces.header.action')
+    const toggle = () => env.container.querySelector('button[data-dsh-cleanup-sidebar-action]')
+    assert.ok(toggle(), 'the slot entry renders the expand/collapse toggle')
+    assert.equal(toggle().getAttribute('aria-label'), 'Expand all projects')
+    assert.equal(toggle().title, 'Expand all projects', 'the button carries a native tooltip')
+    assert.ok(toggle().querySelector('svg'), 'the toggle draws its icon')
+    assert.equal(toggle().querySelector('svg').getAttribute('aria-hidden'), 'true')
+
+    await env.act(async () => { toggle().click() })
+    await env.flush(6)
+    assert.deepEqual(browser.calls, [['', true], ['ws-a', true], ['ws-b', true]], 'the official slot expands the service/store groups and ignores host row markers')
+    assert.equal(browser.calls.some((call) => call[0] === 'ws-dom'), false, 'the official slot never collects DOM-only keys')
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'collapse-all')
+    assert.equal(toggle().getAttribute('aria-label'), 'Collapse all projects')
+    assert.equal(toggle().title, 'Collapse all projects')
+    browser.calls.length = 0
+    await env.act(async () => { toggle().click() })
+    await env.flush(6)
+    assert.deepEqual(browser.calls, [['', false], ['ws-a', false], ['ws-b', false]], 'collapse all clears the service/store groups without reading host rows')
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all')
+
+    // Flat grouping has no groups: the slot entry renders nothing.
+    await env.act(async () => browser.setGroupBy('flat'))
+    await env.flush(6)
+    assert.equal(toggle(), null, 'flat mode hides the project-only control')
+    await env.act(async () => browser.setGroupBy('workspace-tree'))
+    await env.flush(6)
+    assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'grouped mode brings the control back')
+
+    // The official slot cleared the legacy fallback timer: no DOM control is ever injected.
+    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 1300)) })
+    await env.flush(6)
+    assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'the official slot never coexists with the fallback')
+    assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false)
+    assert.equal(actions.children.length, 2, 'the native header actions are untouched')
+    assert.equal(doc.querySelector('.dsh-cleanup-sidebar-tooltip'), null, 'the plugin appends no tooltip to document.body')
+
+    env.disposeEffects()
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: legacy sidebar fallback injects a native-title toggle without a body tooltip', { skip }, async () => {
+  let doc = null
+  const browser = makeWorkspaceBrowserStore(() => doc)
+  const env = await boot({
+    workspaceBrowserStore: browser.store,
+    workspaces: WORKSPACE_SERVICE,
+    headerActionSlot: false,
+  })
+  try {
+    doc = env.w.document
+    const { header, actions, label } = appendWorkspaceHeader(doc)
+    const rows = appendWorkspaceRows(doc, ['ws-a', 'ws-b', 'ws-dom'])
+    await env.flush(6)
+    // `slots.inject` never ran (the Host did not declare the slot), so the DOM fallback waits out
+    // its grace period before injecting anything.
+    assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'no DOM injection before the declaration grace period')
+    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 1300)) })
+    await env.flush(6)
 
     const toggle = () => actions.querySelector('[data-dsh-cleanup-sidebar-action]')
     const toggles = () => actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]')
@@ -809,33 +935,24 @@ test('dom: sidebar workspace header has one state-aware expand/collapse toggle w
     assert.equal(actions.children.length, 3, 'both native header actions are preserved')
     assert.equal(actions.getAttribute('data-dsh-cleanup-workspace-actions'), '')
     assert.equal(toggle().getAttribute('aria-label'), 'Expand all projects')
+    assert.equal(toggle().title, 'Expand all projects', 'the fallback uses a native title, not a body tooltip')
+    assert.equal(toggle().getAttribute('aria-describedby'), null, 'aria-label and the tooltip are not both announced')
     assert.ok(toggle().querySelector('svg'), 'the toggle draws its icon')
-
-    // Hovering shows the portalled tooltip after the shared 500 ms delay; leaving hides it.
-    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseenter')) })
-    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 550)) })
-    const tip = doc.getElementById('dsh-cleanup-sidebar-tooltip')
-    assert.ok(tip, 'the tooltip is appended outside the clipped header')
-    assert.equal(tip.getAttribute('role'), 'tooltip')
-    assert.equal(tip.hidden, false)
-    assert.equal(tip.textContent, 'Expand all projects')
-    assert.equal(toggle().getAttribute('aria-describedby'), tip.id)
-    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseleave')) })
-    assert.equal(tip.hidden, true, 'mouseleave hides the tooltip')
-    assert.equal(toggle().getAttribute('aria-describedby'), null)
+    assert.equal(doc.getElementById('dsh-cleanup-sidebar-tooltip'), null, 'nothing is appended to document.body')
 
     // Expand all drives the browser's own view store for every workspace, ungrouped and DOM row,
     // then flips the same control to Collapse all once any project is open.
     await env.act(async () => { toggle().click() })
     await env.flush(6)
-    assert.deepEqual(calls, [['', true], ['ws-a', true], ['ws-b', true], ['ws-dom', true]])
+    assert.deepEqual(browser.calls, [['', true], ['ws-a', true], ['ws-b', true], ['ws-dom', true]], 'the legacy fallback still collects keys only present in the host DOM')
     assert.equal(toggles().length, 1, 'the control stays a single button')
     assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'collapse-all')
     assert.equal(toggle().getAttribute('aria-label'), 'Collapse all projects')
-    calls.length = 0
+    assert.equal(toggle().title, 'Collapse all projects')
+    browser.calls.length = 0
     await env.act(async () => { toggle().click() })
     await env.flush(6)
-    assert.deepEqual(calls, [['', false], ['ws-a', false], ['ws-b', false], ['ws-dom', false]], 'collapse all clears every group key')
+    assert.deepEqual(browser.calls, [['', false], ['ws-a', false], ['ws-b', false], ['ws-dom', false]], 'collapse all clears every group key')
     assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'with every project closed the toggle offers expand again')
 
     // Manually opening one project (a row aria-expanded change, not our action) flips the control.
@@ -847,18 +964,11 @@ test('dom: sidebar workspace header has one state-aware expand/collapse toggle w
     assert.equal(toggle().getAttribute('data-dsh-cleanup-sidebar-action'), 'expand-all', 'collapsing the last project restores expand')
 
     // Flat list grouping has no groups: the control stands down and restores on grouped views.
-    // A hover timer still pending when the control is removed must not later orphan a tooltip.
-    await env.act(async () => { toggle().dispatchEvent(new env.w.MouseEvent('mouseenter')) })
-    snapshot = { ...snapshot, groupBy: 'flat' }
-    await env.act(async () => { for (const listener of listeners) listener() })
+    await env.act(async () => browser.setGroupBy('flat'))
     await env.flush(6)
     assert.equal(toggles().length, 0, 'flat mode removes the project-only control')
     assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false)
-    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)) })
-    const orphanTip = doc.getElementById('dsh-cleanup-sidebar-tooltip')
-    assert.ok(orphanTip === null || orphanTip.hidden === true, 'a pending hover timer cannot orphan the tooltip after removal')
-    snapshot = { ...snapshot, groupBy: 'workspace-tree' }
-    await env.act(async () => { for (const listener of listeners) listener() })
+    await env.act(async () => browser.setGroupBy('workspace-tree'))
     await env.flush(6)
     assert.equal(toggles().length, 1, 'grouped mode brings the control back')
 
@@ -872,33 +982,340 @@ test('dom: sidebar workspace header has one state-aware expand/collapse toggle w
 
     env.disposeEffects()
     assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'dispose removes the injected control')
-    assert.equal(doc.getElementById('dsh-cleanup-sidebar-tooltip'), null, 'dispose removes the tooltip')
+    assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false, 'dispose restores the native cluster width')
+    assert.equal(doc.querySelector('.dsh-cleanup-sidebar-tooltip'), null, 'no tooltip node is ever created')
   } finally {
     await env.cleanup()
   }
 })
 
-test('dom: sidebar toggle stays absent without a live workspace view store', { skip }, async () => {
-  const env = await boot()
+test('dom: legacy sidebar fallback stays absent without a live workspace view store', { skip }, async () => {
+  const env = await boot({ headerActionSlot: false })
   try {
     const doc = env.w.document
-    const header = doc.createElement('div')
-    header.setAttribute('data-sidebar-workspace-header', '')
-    const label = doc.createElement('span')
-    label.className = 'x_sectionLabel'
-    label.textContent = 'Workspaces'
-    header.appendChild(label)
-    const actions = doc.createElement('div')
-    actions.className = 'x_headerActions'
-    const nativeButton = doc.createElement('button')
-    nativeButton.className = 'x_iconButton'
-    actions.appendChild(nativeButton)
-    header.appendChild(actions)
-    doc.body.appendChild(header)
+    const { actions } = appendWorkspaceHeader(doc)
+    await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 1300)) })
     await env.flush(6)
     assert.equal(actions.querySelectorAll('[data-dsh-cleanup-sidebar-action]').length, 0, 'no dead control without a store')
     assert.equal(actions.hasAttribute('data-dsh-cleanup-workspace-actions'), false, 'native cluster width is untouched')
-    assert.equal(actions.children.length, 1, 'the native header actions are untouched')
+    assert.equal(actions.children.length, 2, 'the native header actions are untouched')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: unmounting the overlay during a delete keeps the request alive and settles it (P1-5)', { skip }, async () => {
+  const env = await boot()
+  try {
+    env.setPlanResponse((body) => ({
+      ok: true,
+      plan: {
+        planId: 'plan-unmount',
+        mode: body.mode === 'permanent' ? 'permanent' : 'trash',
+        allowPermanentDeletion: true,
+        expiresAt: 4102444800000,
+        targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+        items: [{ kind: 'session', id: 'session-a', title: 'A', bytes: 10, files: 1, parentSessionId: null, isDescendant: false }],
+        blockers: [],
+        warnings: [],
+        totals: { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('shell.overlay')
+    const api = env.registrations.find((entry) => entry.options.name === 'shell.overlay').options.inject().api
+    await env.act(async () => { api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }]) })
+    await env.flush(10)
+    assert.equal(api.dialogStore.getSnapshot().phase, 'review')
+
+    const realFetch = globalThis.fetch
+    let releaseDelete = null
+    globalThis.fetch = (url, init) => {
+      if (String(url).endsWith('cleanup.delete')) {
+        return new Promise((resolve) => {
+          releaseDelete = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              result: {
+                items: [{ kind: 'session', id: 'session-a', status: 'deleted', error: null, movedTo: null, bytes: 10, cacheDropped: true }],
+                totals: { trashed: 0, deleted: 1, failed: 0, bytes: 10 },
+              },
+            }),
+          })
+        })
+      }
+      return realFetch(url, init)
+    }
+    try {
+      await env.act(async () => { api.confirmDelete() })
+      await env.flush(4)
+      assert.equal(api.dialogStore.getSnapshot().phase, 'deleting')
+      assert.ok(releaseDelete, 'the delete request is on the wire')
+      // The overlay entry unmounts as it would under HMR / a slot rebuild.
+      await env.unmountRender()
+      assert.equal(api.dialogStore.getSnapshot().phase, 'deleting', 'the unmount does not abort the request')
+      assert.equal(api.dialogStore.getSnapshot().keepSummary, true, 'the unmount only asks for the result to be kept')
+      releaseDelete()
+      for (let i = 0; i < 100 && api.dialogStore.getSnapshot().phase === 'deleting'; i += 1) {
+        await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)) })
+      }
+      assert.equal(api.dialogStore.getSnapshot().phase, 'idle', 'the in-flight delete completes and closes with its toast')
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: arming a purge moves focus to Cancel and ignores key repeat (P1-6)', { skip }, async () => {
+  const env = await boot({
+    trashList: () => ({
+      ok: true,
+      entries: [{ id: 'a', title: 'Archive', kind: 'session', originalPath: '/tmp/a', movedAt: 1, bytes: 1024, restorable: true }],
+      totals: { entries: 1, bytes: 1024 },
+    }),
+    trashPurge: () => ({ ok: true, purgePlanId: 'reviewed', entries: 1, bytes: 1024, expiresAt: Date.now() + 30_000 }),
+  })
+  try {
+    await env.render('settings.section')
+    const doc = env.w.document
+    const get = (selector) => env.container.querySelector(selector)
+    const button = (text, root = env.container) => [...root.querySelectorAll('button')].find((node) => node.textContent === text)
+    await env.act(async () => get('[data-dsh-cleanup-tab="trash"]').click())
+    await env.flush(8)
+    const row = () => get('.dsh-cleanup-trash-item')
+    assert.ok(row())
+    await env.act(async () => button('Delete permanently', row()).click())
+    await env.flush(6)
+    const cancel = button('Cancel', row())
+    assert.ok(cancel, 'the armed row shows its Cancel button')
+    assert.equal(doc.activeElement === cancel, true, 'arming moves focus to Cancel so a held Enter cannot confirm')
+    const confirm = button('Confirm permanent deletion', row())
+    assert.ok(confirm)
+    const repeated = new env.w.KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    await env.act(async () => { confirm.dispatchEvent(repeated) })
+    assert.equal(repeated.defaultPrevented, true, 'a repeated Enter activation is swallowed')
+    const fresh = new env.w.KeyboardEvent('keydown', { key: 'Enter', repeat: false, bubbles: true, cancelable: true })
+    await env.act(async () => { confirm.dispatchEvent(fresh) })
+    assert.equal(fresh.defaultPrevented, false, 'a fresh key press is not swallowed')
+    await env.act(async () => cancel.click())
+    await env.flush(4)
+    const empty = button('Empty trash')
+    assert.ok(empty)
+    await env.act(async () => empty.click())
+    await env.flush(6)
+    assert.equal(doc.activeElement === button('Cancel'), true, 'the global arm also moves focus to its Cancel button')
+    const globalConfirm = button('Confirm empty trash')
+    assert.ok(globalConfirm)
+    const repeatedGlobal = new env.w.KeyboardEvent('keydown', { key: ' ', repeat: true, bubbles: true, cancelable: true })
+    await env.act(async () => { globalConfirm.dispatchEvent(repeatedGlobal) })
+    assert.equal(repeatedGlobal.defaultPrevented, true, 'a repeated Space activation is swallowed')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: Escape closes only the review dialog opened from the wizard (P2-6)', { skip }, async () => {
+  const env = await boot({
+    candidates: () => ({
+      ok: true,
+      candidates: [{ id: 'session-a', cwd: '/tmp/proj-a', deletable: true, sizeBytes: 10, createdAt: 1 }],
+      total: 1,
+      truncated: false,
+      totals: { count: 1, bytes: 10 },
+    }),
+  })
+  try {
+    env.setPlanResponse((body) => ({
+      ok: true,
+      plan: {
+        planId: 'plan-wizard',
+        mode: body.mode === 'permanent' ? 'permanent' : 'trash',
+        allowPermanentDeletion: true,
+        expiresAt: 4102444800000,
+        targets: body.targets.map((target) => ({ kind: target.kind, id: target.id, title: target.id, path: null })),
+        items: body.targets.map((target) => ({ kind: 'session', id: target.id, title: target.id, bytes: 10, files: 1, parentSessionId: null, isDescendant: false })),
+        blockers: [],
+        warnings: [],
+        totals: { workspaces: 0, sessions: body.targets.length, files: body.targets.length, dirs: 0, bytes: body.targets.length * 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('settings.section')
+    const doc = env.w.document
+    const get = (selector) => env.container.querySelector(selector)
+    const button = (text, root = env.container) => [...root.querySelectorAll('button')].find((node) => node.textContent === text)
+    await env.act(async () => get('[data-dsh-cleanup-tab="sessions"]').click())
+    await env.flush(8)
+    const wizardToggle = button('Select by rules')
+    assert.ok(wizardToggle)
+    await env.act(async () => wizardToggle.click())
+    for (let i = 0; i < 60 && button('Review and delete (1)', get('.dsh-cleanup-wizard') || env.container) === undefined; i += 1) {
+      await env.act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
+    }
+    const wizard = get('.dsh-cleanup-wizard')
+    assert.ok(wizard, 'the wizard is open')
+    const review = button('Review and delete (1)', wizard)
+    assert.ok(review, 'the preview selected the candidate')
+    await env.act(async () => review.click())
+    await env.flush(10)
+    assert.ok(get('.dsh-cleanup-overlay'), 'the review dialog opened above the wizard')
+    assert.equal(api_phase(env), 'review', 'the dialog is in review')
+    await env.act(async () => {
+      doc.dispatchEvent(new env.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    await env.flush(10)
+    assert.equal(get('.dsh-cleanup-overlay'), null, 'Escape closes the review dialog')
+    assert.ok(get('.dsh-cleanup-wizard'), 'the wizard stays open')
+    assert.ok(get('.dsh-cleanup-wizard').contains(doc.activeElement), 'focus returns into the wizard, not to the page toggle')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+/** The dialog phase exposed by the overlay slot's injected api. */
+function api_phase(env) {
+  const overlay = env.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  return overlay.options.inject().api.dialogStore.getSnapshot().phase
+}
+
+test('dom: a workspace row offers clear-sessions in the settings surface and names the folder action', { skip }, async () => {
+  const env = await boot({
+    inventory: {
+      ...INVENTORY,
+      workspaces: [{ ...INVENTORY.workspaces[0], sessionCount: 1 }],
+      sessions: [{ ...INVENTORY.sessions[0], workspaceId: 'workspace-a' }],
+    },
+    candidates: () => ({
+      ok: true,
+      candidates: [{ id: 'session-a', cwd: '/tmp/proj-a', deletable: true, sizeBytes: 10, createdAt: 1 }],
+      total: 1,
+      truncated: false,
+      totals: { count: 1, bytes: 10 },
+    }),
+  })
+  try {
+    env.setPlanResponse((body) => ({
+      ok: true,
+      plan: {
+        planId: 'plan-clear-from-settings',
+        mode: body.mode === 'permanent' ? 'permanent' : 'trash',
+        allowPermanentDeletion: true,
+        expiresAt: 4102444800000,
+        targets: body.targets.map((target) => ({ kind: target.kind, id: target.id, title: target.id, path: null })),
+        items: body.targets.map((target) => ({
+          kind: 'session', id: target.id, title: target.id, bytes: 10, files: 1,
+          parentSessionId: null, isDescendant: false,
+        })),
+        blockers: [],
+        warnings: [],
+        totals: { workspaces: 0, sessions: body.targets.length, files: body.targets.length, dirs: 0, bytes: body.targets.length * 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('settings.section')
+    const get = (selector) => env.container.querySelector(selector)
+    const button = (text) => [...env.container.querySelectorAll('button')].find((node) => node.textContent === text)
+    const clear = button('Clear sessions…')
+    assert.ok(clear, 'the workspace row offers a clear-sessions action')
+    assert.ok(button('Delete folder…'), 'the folder action is named unambiguously')
+    await env.act(async () => clear.click())
+    await env.flush(10)
+    assert.ok(get('.dsh-cleanup-overlay'), 'the clear review opens inside the settings surface, not behind the sheet')
+    assert.ok(env.calls.some((call) => call.path.endsWith('cleanup.candidates')), 'the clear pre-flight runs')
+    assert.match(get('.dsh-cleanup-dialog')?.textContent ?? '', /Clear workspace sessions/)
+  } finally { await env.cleanup() }
+})
+
+test('dom: warning summary chip keeps its semantic marker after the inline-action cascade (P2-7)', { skip }, async () => {
+  const env = await boot({
+    inventory: {
+      ...INVENTORY,
+      deferred: { count: 2, retained: 0, lastRun: null },
+    },
+  })
+  try {
+    await env.render('settings.section')
+    const chip = env.container.querySelector('.dsh-cleanup-summary-chip-warn')
+    assert.ok(chip, 'the deferred summary chip renders')
+    assert.equal(chip.classList.contains('dsh-cleanup-inline-action'), true, 'the chip is also a generic inline action')
+    assert.equal(chip.classList.contains('dsh-cleanup-summary-chip'), true)
+    const style = env.w.getComputedStyle(chip)
+    assert.equal(style.color, 'var(--dsw-alias-label-primary)', 'the chip text colour wins the cascade')
+    assert.match(String(style.borderInlineStart), /2px solid var\(--dsw-alias-state-warn-primary\)/, 'the warning marker survives the generic button reset')
+    assert.equal(style.paddingLeft, '6px', 'the marker offset is applied')
+    assert.equal(style.fontWeight, '500', 'the chip keeps its weight instead of the inherited button font')
+  } finally {
+    await env.cleanup()
+  }
+})
+
+test('dom: a successful overlay delete restores focus to the sidebar control, not #root (P3)', { skip }, async () => {
+  const env = await boot()
+  try {
+    const doc = env.w.document
+    const root = doc.createElement('div')
+    root.id = 'root'
+    const rootButton = doc.createElement('button')
+    root.appendChild(rootButton)
+    doc.body.appendChild(root)
+    const sidebar = doc.createElement('button')
+    sidebar.className = 'dsh-cleanup-sidebar-action'
+    sidebar.textContent = 'Expand all projects'
+    doc.body.appendChild(sidebar)
+    env.setPlanResponse(() => ({
+      ok: true,
+      plan: {
+        planId: 'plan-focus',
+        createdAt: 1,
+        expiresAt: 4102444800000,
+        mode: 'permanent',
+        allowPermanentDeletion: true,
+        targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+        items: [{ kind: 'session', id: 'session-a', workspaceId: null, title: null, path: '/tmp/x', bytes: 10, files: 1, dirs: 0, parentSessionId: null, isDescendant: false }],
+        blockers: [],
+        warnings: [],
+        totals: { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('shell.overlay')
+    const menu = env.menus.find((item) => item.id === 'delete-session')
+    const [action] = menu.resolve({ sessionId: 'session-a', displayTitle: 'A' })
+    await env.act(async () => { action.run() })
+    await env.flush(10)
+    const dialog = doc.querySelector('[role="dialog"]')
+    assert.ok(dialog, 'the review dialog is open')
+    const confirm = [...dialog.querySelectorAll('button')].find((button) => button.textContent.indexOf('Delete permanently') === 0)
+    assert.ok(confirm && confirm.disabled === false, 'a single-session review needs no acknowledgement')
+    const realFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith('cleanup.delete')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            result: {
+              items: [{ kind: 'session', id: 'session-a', status: 'deleted', error: null, movedTo: null, bytes: 10, cacheDropped: true }],
+              totals: { trashed: 0, deleted: 1, failed: 0, bytes: 10 },
+            },
+          }),
+        }
+      }
+      return realFetch(url, init)
+    }
+    try {
+      await env.act(async () => { confirm.click() })
+      await env.flush(20)
+      assert.equal(doc.querySelector('[role="dialog"]'), null, 'the dialog closes after the successful delete')
+      assert.equal(doc.activeElement, sidebar, 'focus lands on the connected sidebar control rather than #root')
+    } finally {
+      globalThis.fetch = realFetch
+    }
   } finally {
     await env.cleanup()
   }

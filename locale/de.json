@@ -2,6 +2,6 @@
   "meta": {
     "title": "Speicher bereinigen",
     "description": "Arbeitsbereichsordner, einzelne Sitzungsprotokolle oder alle Protokolle eines Arbeitsbereichs löschen – geprüft und zeilenweise auswählbar; das Löschen von Arbeitsbereichen und das Leeren eines Arbeitsbereichs landen standardmäßig im wiederherstellbaren Papierkorb, während eine Sitzungsprüfung standardmäßig das endgültige Löschen wählt. Zeigt Token-Verbrauch und Cache-Trefferquote pro Sitzung, erlaubt die Auswahl des Gesprächsfamilien-Baums und bereinigt den Projektions-Cache beim Löschen.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.en.md"
   }
 }

@@ -37,6 +37,8 @@
       }
 
       let dirty = false
+      // Settings draft vs. saved values; an invalid draft is dirty too, so Save stays available to
+      // surface the field error and a background load cannot replace it (0.7.0, P2-6).
       try { dirty = settingsFormHasChanges(t, form, settings) } catch (error) { dirty = false }
 
       function fieldInputId(field) {
@@ -159,7 +161,7 @@
           h('button', {
             type: 'button',
             className: 'dsh-cleanup-btn dsh-cleanup-btn-accent',
-            disabled: busy,
+            disabled: busy || !dirty,
             onClick: function () { store.saveSettings() },
           }, busy ? t('settings.saving') : t('settings.save')),
           h('button', {
@@ -172,4 +174,3 @@
         h(AuditSection, { t: t, audit: audit, catalog: catalog, workspaceLabels: workspaceLabels }),
       )
     }
-

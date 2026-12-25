@@ -122,17 +122,30 @@
       const summaryChips = summary === null
         ? null
         : h('div', { className: 'dsh-cleanup-summary' },
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'workspaces' },
-            t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'sessions' },
-            t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
-          h('span', { className: 'dsh-cleanup-summary-chip', key: 'trash' },
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'workspaces',
+            onClick: function () { store.setTab('workspaces') },
+          }, t('summary.workspaces', { count: formatNumber(summary.workspaces) })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'sessions',
+            onClick: function () { store.setTab('sessions') },
+          }, t('summary.sessions', { count: (inventory.truncated ? '≥ ' : '') + formatNumber(summary.sessions) })),
+          h('button', {
+            type: 'button', className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip', key: 'trash',
+            onClick: function () { store.setTab('trash') },
+          },
             inventory.trash?.unavailable ? t('error.TRASH_UNAVAILABLE') : t('summary.trash', {
               count: (inventory.trash?.truncated ? '≥ ' : '') + formatNumber(summary.trashEntries),
               size: (inventory.trash?.truncated || inventory.trash?.bytesComplete === false ? '≥ ' : '') + formatBytes(summary.trashBytes),
             })),
           summary.deferred > 0
-            ? h('span', { className: 'dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn', key: 'deferred' },
+            ? h('button', {
+              type: 'button',
+              className: 'dsh-cleanup-inline-action dsh-cleanup-summary-chip dsh-cleanup-summary-chip-warn',
+              key: 'deferred',
+              'aria-expanded': state.deferredExpanded === true ? 'true' : 'false',
+              onClick: function () { store.toggleDeferredExpanded() },
+            },
               t('summary.deferred', { count: formatNumber(summary.deferred) }))
             : null,
         )
@@ -147,12 +160,12 @@
       function onTabKeyDown(event) {
         const current = tabNames.indexOf(state.tab)
         if (current < 0) return
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        if (event.key === 'ArrowRight') {
           event.preventDefault()
           const next = tabNames[(current + 1) % tabNames.length]
           store.setTab(next)
           focusTab(next)
-        } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        } else if (event.key === 'ArrowLeft') {
           event.preventDefault()
           const next = tabNames[(current + tabNames.length - 1) % tabNames.length]
           store.setTab(next)
@@ -206,6 +219,11 @@
       let panelContent
       if (state.tab === 'workspaces') {
         panelContent = h(WorkspacesPanel, { t, state, store, onDelete, matches, maximum: sizes.maximum,
+          onClear: function (workspace) {
+            if (api && typeof api.openWorkspaceClear === 'function') {
+              api.openWorkspaceClear(workspace, { surface: 'settings' })
+            }
+          },
           onShowSessions: function (id) { store.showWorkspaceSessions(id); focusTab('sessions') },
         })
       } else if (state.tab === 'sessions') {
@@ -268,8 +286,19 @@
         : ''
       const retainedNoticeKey = 'retained-notice-' + (retainedNoticeState ? String(retainedNoticeState.seq) : 'none')
       const retainedConfirmState = state.retainedConfirm
+      const retainedTargetLabel = (function () {
+        if (!retainedConfirmState || retainedConfirmState.action !== 'forget') return ''
+        const retainedRows = state.deferred && Array.isArray(state.deferred.retained) ? state.deferred.retained : []
+        const record = retainedRows.find(function (row) { return row && row.id === retainedConfirmState.id })
+        if (!record || !Array.isArray(record.targets) || record.targets.length === 0) return ''
+        return auditTargetsLabel(t, catalog, deferredWorkspaceLabels(inventory), record.targets, 3)
+      })()
       const retainedArmedText = retainedConfirmState && retainedConfirmState.action
-        ? t(retainedConfirmState.action === 'requeue' ? 'deferred.retained.requeueArmed' : 'deferred.retained.forgetArmed')
+        ? (retainedConfirmState.action === 'requeue'
+          ? t('deferred.retained.requeueArmed')
+          : (retainedTargetLabel !== ''
+            ? t('deferred.retained.forgetArmedNamed', { target: retainedTargetLabel })
+            : t('deferred.retained.forgetArmed')))
         : ''
       const retainedArmedKey = 'retained-armed-' + (retainedConfirmState ? String(retainedConfirmState.action) + ':' + String(retainedConfirmState.id) : 'none')
       // P1 item 4: one-time notice for a startup run that is recent and not acknowledged.

@@ -2,7 +2,7 @@
  * Windows path semantics for lib/paths.js, exercised on any host through the
  * `__setPathFlavourForTest({ path: path.win32, win32: true })` seam. Nothing here touches a real
  * Windows file system: the paths do not exist, so canonicalization falls back to lexical spellings.
- * A run on a real Windows machine is still pending (see docs/internal/ROADMAP.md).
+ * The CI Windows job runs the same suite on a real NTFS volume (see .github/workflows/test.yml).
  */
 import { test, after, before } from 'node:test'
 import assert from 'node:assert/strict'

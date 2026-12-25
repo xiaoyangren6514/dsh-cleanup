@@ -37,7 +37,8 @@ Four product rules drive every design decision:
   precise code and message. The plugin never works around a refusal, except through the explicit
   force-delete review (§4.3): a session that is open in this app run but **idle** may be closed and
   deleted now after the user opts in, while a running session, an unverifiable liveness probe, a
-  session this Host cannot close, and every workspace folder stay blocked.
+  session this Host cannot close, a Session whose write lease another Host process holds, and every
+  workspace folder stay blocked.
 
 The agent gets a **read-only** inventory tool. Deletion is user-only, performed from the UI.
 
@@ -59,6 +60,21 @@ case-insensitive comparison, and a depth counted below that root, so `C:\proj` i
 top-level path just like `/proj` — and the plugin manager skips the layer only on the platforms the
 manifest does not name.
 
+The published manifest declares `engines.dsh: ">=0.3.0-rc.1 <0.5.0"`; the plugin manager refuses
+older runtimes before install or enable, and `includePrerelease` matching admits 0.3.0-rc.1 and
+later 0.3.x, 0.4.x (including 0.4.0 final) and 0.5.0 prereleases. This release is verified at runtime
+only with DSH 0.4.0-alpha.1; the DSH 0.3 path model is covered by compatibility unit tests, not a
+live 0.3 run.
+
+`sessionPersistence.capabilities()` and `reserveDeletion(id, { signal })` first appear in DSH
+0.4.0-alpha.1; DSH 0.3.x (0.3.0-rc.1, 0.3.0-rc.4, 0.3.0) has neither. On 0.4 the reservation holds the
+backend's single-writer lease for the whole deletion (`reservation.delete()` for permanent removal;
+trash mode moves the directory while the reservation is held and releases it afterwards) and
+`capabilities().delete` reports whether the backend can delete stored data at all. On 0.3 execution
+keeps the historical open/close write probe, which releases the claim before the mutation, so a
+cross-process write window remains on that line. The engine does not claim an official reservation
+on 0.3.
+
 ## 2. Files and write scopes
 
 | Path | Owner | Notes |
@@ -76,8 +92,8 @@ manifest does not name.
 Only the runtime and user-facing documentation ship in the package: `index.js`, `client.js`,
 `lib/*.js`, `cordis.patch.yml`, `locale/**`, `icon.svg`, `docs/{DETAIL,DETAIL.en,FAQ}.md`,
 `README.md`, `README.zh.md`, `CHANGELOG.md`, `LICENSE`, and this SPEC (see `package.json` `files`).
-`test/`, `scripts/`, and `docs/internal/` stay in the repository and are not published with the
-bundle.
+`test/` and `scripts/` stay in the repository, and `docs/internal/` holds local engineering records
+(gitignored); none of them are published with the bundle.
 
 `index.js` and `lib/engine.js` must import **only Node builtins** (`node:fs/promises`,
 `node:path`, `node:os`, `node:crypto`, `node:v8`?) and each other by relative path
@@ -144,6 +160,13 @@ Deleting a Session also emits the shipped `api-session/removed` event with the S
 connected Client drops the sidebar row exactly as it does for a disposed Session. Emitting is
 best-effort: a minimal Host or a test context may have no `emit`, which must never change a result.
 
+`sessionPersistence` on DSH 0.4.0-alpha.1 exposes `capabilities()` and `reserveDeletion(id, options)`;
+DSH 0.3.x does not. On 0.4, a backend whose `capabilities().delete` is `false` cannot delete stored
+Sessions: an explicit Session target is blocked with `SESSION_NOT_DELETABLE` at plan and at
+admission, while a Session swept in by a workspace target is skipped rather than made a blocker
+(§5.2/§5.5). On 0.3 execution uses the historical open/close write probe and the cross-process write
+window documented in §5.2; the plugin does not pretend a reservation exists there.
+
 ## 4. Host: HTTP routes
 
 All routes are on the authenticated shared channel: `path` starts with `/api/`, `methods: ['POST']`,
@@ -151,6 +174,11 @@ All routes are on the authenticated shared channel: `path` starts with `/api/`, 
 or missing body — and any request whose fields are invalid — answers HTTP 400 with
 `{ ok: false, error: { code: 'BAD_REQUEST', message } }`. Every other domain failure is HTTP 200
 with `ok: false`, including one raised by a route before the engine is reached.
+
+The cleanup API only accepts small control payloads: a request whose declared `content-length` or
+decoded UTF-8 text exceeds 1 MiB answers HTTP 400 `BAD_REQUEST` before the body is parsed, and a body
+that parses to something other than a JSON object is `BAD_REQUEST` too. The browser half only sends
+small control payloads.
 
 **Response envelope.** HTTP 200 for every handled request, success or domain failure:
 
@@ -228,7 +256,8 @@ Request: `{}`.
     "recent": [ { "at": 0, "source": "immediate", "action": "delete", "mode": "trash",
                   "targets": [ { "kind": "session", "id": "session-…" } ],
                   "status": "trashed", "code": null, "bytes": 0,
-                  "items": [ { "kind": "session", "id": "session-…", "status": "trashed", "code": null } ],
+                  "items": [ { "kind": "session", "id": "session-…", "status": "trashed", "code": null,
+                               "path": "/Users/x/.dsh/sessions/…", "title": null } ],
                   "entryIds": ["20261112T…-session-…"] } ]               // newest first, max 10
   }
 }
@@ -251,8 +280,10 @@ trail stopped recording. `healthy` describes the **current** append state (a lat
 failure leaves `lastRotationError` while appends continue — the file may stay above `auditMaxBytes`
 until a rotation succeeds. Since 0.6.6 the same five fields are also grouped as `audit.health`; the
 flat fields stay and always carry the same values, so a client may read either shape — a Host older
-than 0.6.6 sends only the flat fields. A record's `items` (≤64), `entries` (≤50, purge) and `entryIds` (≤200) are
-optional bounded detail; they are omitted when empty.
+than 0.6.6 sends only the flat fields. A record's `items` (≤512), `entries` (≤50, purge) and
+`entryIds` (≤200) are optional bounded detail; they are omitted when empty. A deletion item may carry
+the pre-execution `path`, `title` and failure `message`; each text field is bounded to 1,024
+characters. When the item list was capped, `itemsTotal` and `itemsFailedTotal` report the real totals.
 
 ### 4.2 `POST /api/cleanup.measure`
 
@@ -286,7 +317,7 @@ Request:
 {
   "targets": [ { "kind": "workspace", "id": "ws-…" }, { "kind": "session", "id": "session-…" } ],
   "mode": "trash",                 // "trash" | "permanent"
-  "includeSessions": true,         // workspace targets: also delete stored sessions whose cwd is inside the main directory
+  "includeSessions": true,         // workspace targets: also delete the Sessions the workspace owns (registry members + inherited subagent members)
   "includeDescendants": true,      // session targets: also delete subagent descendants
   "force": false                   // optional; only session targets, only bypasses idle live sessions
 }
@@ -321,20 +352,24 @@ Response `{ ok: true, plan: Plan }` where
 `workspace` target answers `BAD_REQUEST` because a workspace folder is never force-deleted. With
 `force: true`, a definite idle **local** `SESSION_LIVE` stops being a blocker only while the Host
 holds the AgentHandle captured when DSH created or resumed that Session; it is reported as the
-`FORCED_LIVE_SESSION` warning instead. A cross-process write claim on an explicitly targeted session
-is also reported as that warning (the other Host cannot be closed). `SESSION_RUNNING`, an
-unverifiable liveness probe, and a locally live Session whose handle was not captured remain
-blockers. The plan then carries `"force": true`, and `execute` follows the reviewed flag: admission
-and the per-mutation re-check bypass the idle-live refusal only while the Session is closable, then
-dispose its captured handle before the first file mutation and re-check that it is no longer live;
-the per-item cross-process probe is skipped, while path, identity, trash and confirmation rules
-remain fully in force. Disposing the handle uses DSH's normal agent/session disposal path, so the
-Session leaves the session list immediately. A Session live in this Host before capture attached
-(for example after a plugin hot reload) keeps `SESSION_LIVE` until DSH restarts; another Host
-process that holds the Session keeps its own row until it closes or restarts. The UI must therefore
-offer `force` as an explicit, default-off review choice that states this closure and the
-cross-process limit (§9). `/api/cleanup.defer` rejects `force` with `BAD_REQUEST`; the deferred
-queue applies only the ordinary non-force rules.
+`FORCED_LIVE_SESSION` warning instead. **A cross-process write claim is never downgraded:** another
+Host process's claim on an explicitly targeted Session remains a `SESSION_LIVE` blocker at plan time,
+and force never skips the execution-time cross-process check. On DSH 0.4 that check is the official
+deletion reservation, so a claim acquired after review fails that item with the log untouched; on
+DSH 0.3 it is the open/close probe, whose window remains. `SESSION_RUNNING`, an unverifiable liveness probe, a locally
+live Session whose handle was not captured, and a backend that reports deletion unsupported keep
+their blockers. The plan carries `"force": true`, and `execute` follows the reviewed flag: admission
+and the per-mutation re-check bypass the idle-live refusal only while the Session is closable; before
+any file mutation the engine closes the captured AgentHandle (bounded to 20 seconds) and re-checks
+that the Session is no longer live. Force never skips the per-item cross-process write lease; a
+closer timeout or failure leaves the log and registry state untouched. Path, identity, trash and
+confirmation rules remain fully in force. Disposing the handle uses DSH's normal agent/session
+disposal path, so the Session leaves the session list immediately. A Session live in this Host
+before capture attached (for example after a plugin hot reload) keeps `SESSION_LIVE` until DSH
+restarts; another Host process that holds the Session keeps its own row and log because the deletion
+is blocked. The UI must therefore offer `force` as an explicit, default-off review choice that states
+this closure and the cross-process limit (§9). `/api/cleanup.defer` rejects `force` with
+`BAD_REQUEST`; the deferred queue applies only the ordinary non-force rules.
 
 Blocking and warning decisions are in §5. A session item records its byte source (`snapshot`, `walk`,
 or `none`). A `snapshot` counts the main log only. A truncated walk is a lower bound and
@@ -401,6 +436,24 @@ nothing. This check runs after plan lookup/expiry and **before** the typed confi
 so a disabled mode answers the precise reason rather than a confirmation error.
 After admission, each item succeeds or fails independently; one failure does not roll back the
 others, and the result reports every item.
+
+For a Session item with a stored directory on **DSH 0.4.0-alpha.1**, the per-item mutation is
+preceded by the persistence backend's deletion reservation (`reserveDeletion(id, { signal })`). The
+reservation holds the cross-process write lease for the whole mutation: a permanent item is removed
+through `reservation.delete()` (the directory is then checked; a tree the backend left behind is
+removed through the bounded safety walk or fails the item), while a trash item moves the directory
+while the reservation is held and releases it afterwards. A failed reservation reports `SESSION_LIVE`
+(the lease is owned), `SESSION_NOT_DELETABLE` (the backend cannot delete stored data) or `IO_ERROR`,
+and leaves the log and its registry state untouched. A 0.4 backend whose `capabilities().delete` is
+`false` blocks the explicit target at plan and at admission with `SESSION_NOT_DELETABLE`. A
+cancellation while an item waits for the reservation is an item-level `CANCELLED`; earlier results
+are still returned and the audit record is still written, with no rollback. **DSH 0.3.x has no
+`capabilities()`/`reserveDeletion()`**: execution opens the write handle, closes it and then mutates,
+so a cross-process writer can acquire in the gap (§5.2). Deleting a Session item also drops its
+pin/archive sets and detaches it from its owning Workspace (`detachSession`) before the mutation
+whenever the entity exposes that method (DSH 0.3.0-rc.4 Workspace entities already do; earlier 0.3
+builds may not). A failed registry drop restores what it can; the item keeps its original error code
+and any rollback failure is appended to its message.
 
 A workspace item can fail **after** its directory already moved: the trash move succeeded and only the
 registration delete failed. That item is `failed` with `IO_ERROR` **and** still reports the trash entry
@@ -566,7 +619,7 @@ with `DEFERRED_FULL`.
 { "entryId": "…", "mode": "trash" | "permanent",
   "targets": [{ "kind": "session", "id": "…" }],
   "status": "trashed" | "deleted" | "skipped" | "failed",
-  "code": "SESSION_LIVE",        // present when skipped, failed, or executed with a failed item
+  "code": "SESSION_LIVE",        // present when skipped, failed, executed with a failed item, or DEFERRED_ALREADY_APPLIED
   "reason": "…",                 // same conditions as `code`
   "items": [{ "kind": "session", "id": "…", "status": "trashed" | "deleted" | "failed" }],
                                // `items` is present only when the entry executed
@@ -581,6 +634,9 @@ several roots and only some are blocked, the executable roots run and the blocke
 `status` describes the executed part, `code`/`reason` name the first blocker and the leftover count, and
 `retainedTargets` lists what remains. A `persistenceError` means the deletion ran but the queue could not
 be updated; the entry is released for the next start instead of waiting out the stale claim window.
+An entry reclaimed from a crashed runner whose every queued target is already gone is `trashed` or
+`deleted` with code `DEFERRED_ALREADY_APPLIED` rather than `failed`; it leaves the queue and is
+audited as a startup deletion.
 
 `POST /api/cleanup.deferred.cancel` — request `{ "entryIds": ["…"] }` or `{ "all": true }` →
 `{ ok: true, cancelled }`. Idempotent: unknown ids are simply not counted. Cancelling an id that
@@ -804,10 +860,18 @@ except `node:path`/`node:fs` reads that have no reason to be faked.
 - **Workspace targets.** Resolve `id` with `workspaceRegistry.get(id)`; a miss is
   `UNKNOWN_WORKSPACE`. `path` is the workspace's main directory: on DSH 0.4
   `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` (a Workspace entity carries no
-  `path`), and on older releases the stored canonical `Workspace.path`. With `includeSessions`, add
-  every stored session whose `header.cwd` lies inside that main directory (see `isInside`),
-  recursively, plus their subagent descendants regardless of that predicate. Other directories of the
-  same environment are never deleted and block the target in every mode (§5.3).
+  `path`), and on older releases the stored canonical `Workspace.path`. The Host model decides the
+  sweep. On **DSH 0.4** (the environment model), `includeSessions` adds every stored session the
+  workspace owns: its registry member list (`entity.sessionIds`) plus the subagent descendants that
+  inherit a member's workspace through `parentSessionId` (the same membership projection the
+  inventory uses). `header.cwd` is **not** a sweep predicate there and never authorizes deleting a
+  Session that merely ran inside the folder. On **DSH 0.3** (the path model), `entity.sessionIds` is
+  only an exact-cwd projection, so `includeSessions` keeps the historical rule and adds every stored
+  Session whose `header.cwd` lies inside the main directory (recursively, subdirectories included)
+  plus its subagent descendants. On both lines cwd-inside Sessions are reported by `SESSIONS_FROM_DIR`
+  and drive display, local liveness and the cross-process write-lease probe (§5.2/§5.3). The engine
+  selects the rule by testing for the 0.4 environment API, not by a hard-coded version string. Other
+  directories of the same environment are never deleted and block the target in every mode (§5.3).
 - De-duplicate across targets: one session or one directory appears at most once.
 - **One-plan bound.** A plan may contain at most 1000 session items (explicit targets plus swept-in
   sessions). A larger deletion set answers `BAD_REQUEST` and tells the user to delete sessions in
@@ -831,15 +895,26 @@ except `node:path`/`node:fs` reads that have no reason to be faked.
   this blocker only while the Host can close it through the AgentHandle it captured when DSH
   created or resumed that Session, and reports one `FORCED_LIVE_SESSION` warning per affected
   Session. The engine disposes the handle before the first file mutation and second-checks that the
-  Session is no longer live; a closer failure fails that item with no file mutation. It never
-  exempts `running`, an unknown/throwing probe, `SESSION_NOT_DELETABLE`, any path/identity/trash or
-  confirmation rule, or a locally live Session whose handle was not captured — the last keeps
-  `SESSION_LIVE` and needs a DSH restart before it is closable. Another Host process's writer is not
-  closed; force removes the log and the warning says that process keeps its row until it closes or
-  restarts. DSH exposes no public release API, so the Host obtains the closing capability by wrapping
-  the optional `agents` service's `create`/`resume`/`createFromData` methods (§3); when that seam is
-  absent or cannot be wrapped, force degrades to the ordinary `SESSION_LIVE` blocker rather than
-  deleting under a live Agent.
+  Session is no longer live; the close is bounded (20 seconds) and a closer failure or timeout fails
+  that item with no file or registry mutation. It never exempts `running`, an unknown/throwing
+  probe, `SESSION_NOT_DELETABLE`, any path/identity/trash or confirmation rule, a locally live
+  Session whose handle was not captured, or **another Host process's write lease**. A cross-process
+  claim is never downgraded to a warning: force closes only Agents in this process, so the lease
+  stays a `SESSION_LIVE` blocker at plan time, and force never skips the execution-time cross-process
+  check. On DSH 0.4 that check is the official reservation and refuses a claim acquired later; on
+  DSH 0.3 it is the open/close probe, which releases the claim before the mutation, so the
+  cross-process write window remains there. The other Host keeps its own Session row and log until it
+  closes the Session. DSH exposes no public release API, so the Host obtains the closing capability by
+  wrapping the optional `agents` service's `create`/`resume`/`createFromData` methods (§3); when that
+  seam is absent or cannot be wrapped, force degrades to the ordinary `SESSION_LIVE` blocker rather
+  than deleting under a live Agent.
+- On DSH 0.4, a backend that reports `capabilities().delete === false` cannot delete stored Sessions.
+  An explicit Session target is blocked with `SESSION_NOT_DELETABLE` at plan time and again at
+  admission; a Session swept into a workspace target is skipped with `SESSIONS_FROM_DIR` rather than
+  turned into a blocker. A backend that reports deletion supported is still expected to answer an
+  unsupported `reserveDeletion` with `SESSION_DELETE_UNSUPPORTED`, which maps to the same code. DSH
+  0.3 exposes no `capabilities()`; its deletion path relies on the snapshot/`persisted-no-path`
+  classification and the open/close probe.
 - A stored snapshot with persistence metadata and no `location` has no independent log directory.
   Explicit deletion reports `SESSION_NOT_DELETABLE`. Workspaces leave those logs untouched and report
   surviving sessions together. Admission reclassifies the storage snapshot before any mutation.
@@ -857,18 +932,24 @@ another Host that shares `$DSH_HOME`, so when the persistence backend exposes `o
 single-writer claim is the cross-process authority (a claim held elsewhere raises
 `SessionAlreadyOwnedError`, matched by name or message as "already owned").
 
-- The **plan** probes explicit session targets and reports a `SESSION_LIVE` blocker for a held claim,
-  except that a reviewed `force: true` plan converts that claim into a `FORCED_LIVE_SESSION` warning.
+- The **plan** probes explicit session targets and reports a `SESSION_LIVE` blocker for a held claim.
+  A reviewed `force: true` plan does **not** convert that claim into a warning: force only closes
+  local Agents, so another Host's lease stays a blocker.
   A **workspace** target additionally probes all stored sessions whose `cwd` lies inside the
   directory, checking cancellation and the time budget between probes. A held claim reports
   `WORKSPACE_HAS_LIVE_SESSIONS`. Unverified scope after the budget expires is an `IO_ERROR` blocker.
-- **Execution** probes every session item immediately before that item's mutation, after the plan's
-  admission, and re-probes the workspace item's recorded inside set immediately before the
-  directory is touched. A held claim fails that item alone with `SESSION_LIVE` (session item) or
-  `WORKSPACE_HAS_LIVE_SESSIONS` (workspace item); nothing is mutated for it. A reviewed `force: true`
-  plan skips the session probes; its locally live idle item is closed through the captured handle and
-  re-checked before any file mutation, and a workspace item can never be part of such a plan. The
-  other Host process keeps its own Session row until it closes or restarts.
+- **Execution** on DSH 0.4 takes the backend's deletion reservation for every Session item with a
+  stored directory immediately before that item's mutation (after the plan's admission and the local
+  re-check), and re-probes the workspace item's recorded inside set immediately before the directory
+  is touched. A held claim fails that item alone with `SESSION_LIVE` (session item) or
+  `WORKSPACE_HAS_LIVE_SESSIONS` (workspace item); nothing is mutated for it. The reservation holds
+  the lease for the whole mutation (permanent: `reservation.delete()`, trash: move under the
+  reservation). A reviewed `force: true` plan never skips this lease; its locally live idle item is
+  closed through the captured handle and re-checked before any file mutation, and a workspace item
+  can never be part of such a plan. On **DSH 0.3** the same point uses the open/close write probe;
+  the start-up run may skip the fallback probe because it already proved the whole planned set, but
+  the probe still releases its claim before the mutation, so the cross-process window remains. The
+  other Host process keeps its own Session row and log until it closes or restarts.
 - The **deferred start-up run** probes the whole planned set once, before executing (§5.8).
 - A backend without `open()` degrades to the in-process signal. A claim held elsewhere is
   `SESSION_LIVE`. A log that is already missing, corrupt, or written in a format this build cannot open is **not** a live writer (the
@@ -921,10 +1002,13 @@ Re-run at plan time and again at admission:
   protected path are compared (lexical and `realpath`), so a symlinked home cannot hide it.
 - The target must not contain the configured trash root: deleting it would destroy recoverable data.
 - Another **registered** workspace nested inside the target is unreviewed collateral: the plan warns
-  (`WORKSPACE_CONTAINS_WORKSPACE`) and permanent mode blocks with the same code. On DSH 0.4 this
+  (`WORKSPACE_CONTAINS_WORKSPACE`), and the mode determines whether it blocks. On DSH 0.4 this
   compares the target's main directory with **every** directory of every other workspace's default
   environment (main and extras), so a nested extra folder is found too; equal main directories also
-  count as containment.
+  count as containment. A contained **additional** directory of another workspace blocks in every
+  mode (trash included): moving it away breaks that workspace, and emptying the trash later would
+  delete it unreviewed. Only when the contained directories are main directories (including equal
+  main directories) does the old rule hold: warning in trash mode, blocker in permanent mode.
 - `mode === 'permanent'` with `config.allowPermanentDeletion === false` → the whole plan call fails
   top-level with `PERMANENT_DISABLED` (no plan object); it applies to session-only permanent plans too,
   because it is a deployment capability rather than a property of one target.
@@ -944,8 +1028,10 @@ inside — deleting the folder leaves them ungrouped; never emitted for a missin
 whose stored layout is unrecognizable; it is skipped instead of failing the whole plan),
 `WORKSPACE_CONTAINS_WORKSPACE` (§5.3), `WORKSPACE_GIT_DIRTY` (n changed/untracked entries in the
 repository), `WORKSPACE_GIT_UNPUSHED` (n commits not on any remote), `FORCED_LIVE_SESSION` (one per
-session the reviewed `force` plan will close before deleting its log, or whose log another Host
-process holds; §4.3/§5.2). The git warnings are produced only
+locally idle session in this process that the reviewed `force` plan will close before deleting its
+log; a Session held by another Host process is a blocker, never this warning; §4.3/§5.2), and
+`DEFERRED_ALREADY_APPLIED` (a start-up entry reclaimed from a dead runner whose targets are all
+already gone; the previous start is treated as having applied it). The git warnings are produced only
 when `gitSafetyCheck` is on: the probe is read-only and bounded (3 s, output cap), skips non-repositories
 and a missing `git` binary silently, and never changes a blocker into an allow or vice versa.
 `WORKSPACE_CONTAINS_WORKSPACE` is computed against every directory of each other workspace's default
@@ -962,20 +1048,38 @@ localizes every one and falls back to the Host message only for a code it does n
 ### 5.5 Deletion execution order
 
 1. Re-validate the whole plan (§5.6).
-2. For each session item, immediately before that item's own file mutation: first probe the
-   cross-process write claim (§5.2; skipped for a reviewed `force` plan), then `unpinSession(id)` then `unarchiveSession(id)`, then the
-   per-item pre-mutation re-check (§5.6). A reviewed `force` plan then disposes the captured
-   AgentHandle of a locally live idle Session and re-runs that check with the idle-live exception
-   removed, so a closer failure or a Session that is live again fails the item before any file
-   mutation. The shipped registry documents an absent id as an idempotent
-   no-op that resolves, so no rejection is benign here: every rejection is surfaced as a real storage
-   failure for that item. Dropping the sets before this item's files means a crash
-   cannot leave a pinned id pointing at a deleted log; because the drop is per item, a later refused
-   item keeps its own sets unless its re-check itself fails after the drop (the registry state is
-   then already unpinned, which is harmless and files are untouched).
-3. Sessions first, then workspace directories: trash-move (`rename`, falling back to
-   `TRASH_CROSS_DEVICE` when `EXDEV`) or `rm -rf` (`fs.rm(dir, { recursive: true, force: true })` —
-   but only after the tree was verified to be the intended directory).
+2. For each session item, immediately before that item's own file mutation, in this order:
+   (a) re-check local liveness/identity (§5.6). A reviewed `force` plan then disposes the captured
+   AgentHandle of a locally live idle Session (bounded to 20 seconds) and re-runs that check with the
+   idle-live exception removed, so a closer failure or timeout, or a Session that is live again,
+   fails the item before any file or registry mutation;
+   (b) if the item has a stored directory, then on **DSH 0.4** take the persistence backend's
+   deletion reservation `reserveDeletion(id, { signal })`; on **DSH 0.3** use the open/close write
+   probe (the deferred start-up run may skip that fallback probe because it already proved the
+   whole planned set — the probe still releases its claim before the mutation, so the 0.3
+   cross-process window remains). A failed reservation (owned lease, unsupported backend, or I/O)
+   fails the item with its log and registry state untouched. A cancellation while waiting for the
+   reservation is an item-level `CANCELLED`: earlier results are returned and the audit record is
+   still written;
+   (c) while the reservation is held, re-check local state again;
+   (d) drop the durable registry state that points at the Session: `unpinSession(id)`,
+   `unarchiveSession(id)`, and `detachSession(id)` on the owning Workspace when this Host exposes
+   it. The shipped registry documents an absent id as an idempotent no-op that resolves, so every
+   rejection is a real storage failure and fails the item with the files untouched;
+   (e) re-check once more after the registry write (the reservation stays held), then perform the
+   mutation. A later re-check or file-mutation failure while the Session log remains in place
+   restores the dropped pin/archive/workspace state best-effort; the item keeps its original error
+   code and any rollback failure is appended to its message. A force plan's later failure can
+   therefore leave the sets already dropped while the files remain; the rollback is why the drop
+   follows the close and the reservation.
+3. Sessions first, then workspace directories. On DSH 0.4, while a deletion reservation is held,
+   permanent deletion uses `reservation.delete()` (never the plugin's own `rm -rf`); the directory is
+   then checked, and a tree the backend left behind is removed through the bounded safety walk or
+   fails the item. Trash mode moves the directory (`rename`) while the reservation is held and
+   releases it afterwards. On DSH 0.3 there is no reservation: trash-move falls back to
+   `TRASH_CROSS_DEVICE` when `EXDEV`, and permanent deletion uses `rm -rf`
+   (`fs.rm(dir, { recursive: true, force: true })` — but only after the tree was verified to be the
+   intended directory). Workspace directories use the same trash-move or `rm -rf` rules.
 4. After a workspace directory is gone (or was already missing), call
    `workspaceRegistry.delete(workspaceId)`. If that throws, the item is `failed` with `IO_ERROR`
    and the directory stays gone — report exactly that.
@@ -1022,8 +1126,10 @@ mutation. The per-item check also catches replacements that happen after admissi
 A plan carrying `force: true` applies the force-aware idle-live rule at admission and at the
 per-mutation re-check only while the Host can close the idle local Session; after closing it, a
 second per-mutation check runs without that exception. A `running` session, an unverifiable probe,
-or a locally live Session whose handle is not captured still yields `STATE_CHANGED`, and the session
-cross-process probes are skipped for that plan.
+or a locally live Session whose handle is not captured still yields `STATE_CHANGED`. The force flag
+never skips the cross-process write check: on DSH 0.4 execution takes the deletion reservation and a
+claim another Host acquired after review fails that item with `SESSION_LIVE`; on DSH 0.3 the
+open/close probe runs and releases its claim before the mutation, so the write window remains.
 
 Executions are serialized **inside one Host process** (a second `execute` waits for the first): two
 plans over one target used to race into a spurious `IO_ERROR`, and the second run now re-checks the
@@ -1053,13 +1159,17 @@ the agent tool is read-only), not a sandbox: any process running as the same use
 reviewed one. The startup run therefore still applies every rule (§5.2 liveness, §5.3 path safety,
 §5.6 admission), but it cannot re-authenticate the human. Keep the profile home owner-only (the Host
 creates it `0700`); the audit log is diagnostic only, and a future iteration can add an out-of-band
-confirmation for queued permanent deletions if the threat model requires it. A missing or corrupt document is an empty queue —
-losing the queue can only cancel work, never cause an unexpected deletion. Entries are normalized when
-read: an entry whose targets are not well-formed `{kind,id}` pairs is ignored rather than projected, so
-a hand-edited document degrades to "nothing scheduled" on every route (never a partial 500). A document
-whose `version` is neither 1 nor 2 is treated as empty (the queue is destructive state; an unknown
-schema is never guessed at), and the 100-entry cap is enforced on read as well as on write, so a hand-written
-document cannot make the boot run unbounded.
+confirmation for queued permanent deletions if the threat model requires it. Read-only views treat a
+missing or corrupt document as an empty queue — losing the queue can only cancel work, never cause an
+unexpected deletion. **Write paths use a strict read**: only `ENOENT` means "no queue yet"; an
+unreadable file, malformed JSON, unknown version, or a present field of the wrong shape fails the
+mutation (`IO_ERROR` on the route, a quiet failed run at start-up) instead of overwriting a document
+it could not interpret. Entries are normalized when read: an entry whose targets are not well-formed
+`{kind,id}` pairs is ignored rather than projected, so a hand-edited document degrades to "nothing
+scheduled" on every route (never a partial 500). A document whose `version` is neither 1 nor 2 is
+treated as empty by read-only views (the queue is destructive state; an unknown schema is never
+guessed at) and is refused by write paths. The 100-entry cap is enforced on read as well as on write,
+so a hand-written document cannot make the boot run unbounded.
 
 At plugin activation the plugin applies the queue **once per process**. Because the WebServer can
 already be listening while this plugin activates, registration first installs a start-up gate on
@@ -1069,26 +1179,44 @@ when the run settles (including a hot-reload no-op run), and a Host without a We
 no transport to gate. The run first takes the queue's cross-process **run claim**
 (`deferred.json.run.lock`, atomic create, owner-only). The claim records its pid and time: a claim whose
 process no longer exists is removed immediately, a claim whose pid is still alive is kept regardless of
-age (a legitimately long run owns the queue), and a claim without a usable pid is taken over after
-10 minutes by its recorded time or, when that is missing too, by the claim file's mtime. The age-based
-takeover inside `acquireDeferredLock` is deliberately disabled for this claim (`staleMs: Infinity`), so
-a second Host never breaks a live run; only the pid-aware check above may take it over. Queue mutations
-(queue, cancel, start-up run) use the separate `deferred.json.lock` with a 30 s stale takeover; a
-second Host that finds a mutation lock held answers `DEFERRED_BUSY` instead of reporting success while
-being overridden. A second Host that finds the run claim held applies nothing (the holder applies the
-queue), so two processes sharing `$DSH_HOME` never double-delete. The run is still started
-asynchronously so plugin activation never blocks on it; the transport gate above supplies the
-ordering for browser clients. Safety does not rely on ordering alone — each entry runs through the ordinary `plan` → admission → `execute` pipeline **including
+age (a legitimately long run owns the queue), and a claim without a usable pid (empty, corrupt, or
+missing a numeric pid) is taken over after a **30-second grace** by its recorded time or, when that is
+missing too, by the claim file's mtime. The age-based takeover inside `acquireDeferredLock` is
+deliberately disabled for this claim (`staleMs: Infinity`), so a second Host never breaks a live run;
+only the pid-aware check above may take it over. Queue mutations (queue, cancel, start-up run) use
+the separate `deferred.json.lock` with a 30 s stale takeover; its release re-reads the file and
+unlinks it only while the token is still the owner's, so a delayed release cannot delete a lock a new
+owner took over. A second Host that finds a mutation lock held answers `DEFERRED_BUSY` instead of
+reporting success while being overridden. A second Host that finds the run claim held applies nothing
+(the holder applies the queue), so two processes sharing `$DSH_HOME` never double-delete. A busy run
+does **not** mark the queue as processed in this process, so a hot reload retries instead of skipping
+it; the start-up caller retries a busy run for a bounded 30 seconds (250 ms apart) before the
+transport gate releases. The run is still started asynchronously so plugin activation never blocks on
+it; the transport gate above supplies the ordering for browser clients. Safety does not rely on
+ordering alone — each entry runs through the ordinary `plan` → admission → `execute` pipeline **including
 the per-item pre-mutation re-check**, so a Session that became live in the meantime is recorded as
 `skipped`/`SESSION_LIVE` and its log is left alone. Because §5.2 liveness is process-local, the start-up
 run additionally proves each planned Session is writable by opening the persistence write handle and
-closing it again (the backend's single-writer claim is the cross-process authority); a Session held live
-by another Host is `skipped` as `SESSION_LIVE` rather than deleted under a live writer. An entry that is still blocked is recorded as
+closing it again (the backend's single-writer claim is the cross-process authority). On DSH 0.4
+execution additionally takes the deletion reservation; on DSH 0.3 the fallback write probe may be
+skipped there because the run just proved the whole planned set (it still releases the claim before
+the mutation). A Session held live by another Host is `skipped` as `SESSION_LIVE`
+rather than deleted under a live writer. An entry that is still blocked is recorded as
 `skipped` with the blocking code, one that vanished is `failed`, and a permanent directory entry whose
 stored typed name no longer matches the plan is `skipped` with `CONFIRMATION_REQUIRED`. The queue is cleared only after
 a successful write of the results; on a write failure the entries are kept for the next start. A
 plugin hot-reload re-enters `apply` in the same process and must never consume the queue, so the
 once-per-process guard is process-global rather than per-instance.
+
+**Recovered runs.** Taking over an abandoned run claim is the proof that no other runner owns the
+queue, so that run may reclaim an entry whose `inFlightAt` is still fresh instead of waiting out the
+10-minute entry-claim window. If the re-derived plan fails with `UNKNOWN_SESSION`/`UNKNOWN_WORKSPACE`
+and every queued root target **and every frozen reviewed item** is really gone, the previous start
+is treated as having applied the entry: the result is `trashed`/`deleted` with code
+`DEFERRED_ALREADY_APPLIED`, it is audited as a start-up deletion with item detail derived from the
+reviewed set, and it leaves the queue instead of entering `retained`. If any queued root or reviewed
+item survives (for example a member Session of a workspace sweep), the ordinary failure/retained
+path applies and nothing is deleted by the recovery path.
 
 ### 5.9 Audit log, retention warnings, and queue retention
 
@@ -1103,13 +1231,22 @@ serialized inside one log instance, so concurrent records cannot interleave with
 rotation; rotation trouble is recorded separately and does not stop new records.
 One action writes exactly one record: the start-up run suppresses the interactive `immediate` record
 for the plans it executes and writes the `startup` record itself. A deletion record carries bounded
-per-item detail (`items`, ≤64) plus the trash `entryIds` of the items that really moved; a forced
-deletion additionally records `forced: true`. A purge
+per-item detail (`items`, ≤512: `{kind,id,status,code}` plus the pre-execution `path`, display-name
+`title` and failure `message`, each text bounded to 1,024 characters) plus the trash `entryIds` of the
+items that really moved; `title` is the trash display name (workspace title or Session display name),
+**not** a `SessionHeader` title; when the list was capped, `itemsTotal`/`itemsFailedTotal` carry the
+real totals; a forced deletion additionally records `forced: true`. A purge
 record carries the entries it actually removed (`entries`, ≤50 `{id,kind,title,originalPath}` plus
 their `entryIds`), so emptying the trash stays answerable afterwards. A **startup** record for a
 partially executed entry describes only the roots that actually ran (its `targets` are the executed
-roots, not every root the entry named) and carries the executed `bytes`/`entryIds`; the retained roots
+roots, not every root the entry named) and carries the executed `bytes`/`entryIds` and the same
+path/display-name/message item detail (the start-up run reads the Session display name from the
+internal plan record, because the wire plan intentionally carries `title: null` for Sessions); the
+retained roots
 are reported in the run summary's `reason`/`retainedTargets` (§4.7).
+A recovered entry whose targets were already gone writes its 0-byte startup deletion record with
+code `DEFERRED_ALREADY_APPLIED` and item detail derived from `reviewedItems` (or the queued roots
+for older entries), not an empty list.
 
 `trashRetentionDays` / `trashMaxBytes` are **warnings only**: the inventory reports
 `oldestMovedAt`/`overRetention`/`overCapacity` and `suggestedEntryIds` (oldest entries whose purge brings
@@ -1312,35 +1449,34 @@ window.__ModuleLoader__.load({
    - Reading `target.value` twice is a bug: the registry passes the *value*, so implement
      `resolve(target)` against the plain `{ sessionId, displayTitle }` / `{ workspaceId, path, displayTitle }`.
 
-6. **Workspace header toggle (0.6.9)** — one icon button in the DSH sidebar's Workspaces header,
-   labelled and tooltipped `展开全部项目` / `收起全部项目` (`sidebar.expandAllProjects` /
-   `sidebar.collapseAllProjects`). Only one state exists at a time: the button paints and labels
-   itself `collapse-all` while any rendered workspace group row
-   (`[data-row-key^="workspace:"][aria-expanded="true"]`, Ungrouped included) is expanded, and
-   `expand-all` while none is; the two never both appear. DSH 0.3.0's `dsh-client-ui-workspace`
-   browser exposes no header-action slot, so the client integrates at the DOM edge: it prepends
-   the button to the action cluster of every `[data-sidebar-workspace-header]`, marking the
-   cluster with `data-dsh-cleanup-workspace-actions`, and removes it again when the header is not
-   wide or the view is the flat list. It reads the browser's persisted view store from
-   `ctx.slots.entries('sidebar.workspaces')` (the entry's declared `store` handle); clicking the
-   button calls its `setGroupExpanded(key, expanded)` for the ungrouped key `''`, every current
-   workspace id (from the optional `ctx.get('workspaces').list` snapshot), previously recorded
-   expansion keys and rendered `[data-row-key^="workspace:"]` rows, with `expanded` true for
-   `expand-all` and false for `collapse-all`. It never simulates clicks and keeps no expansion
-   state of its own; the button state follows rendered group rows, and the observer also watches
-   their `aria-expanded` attribute and addition/removal so manually opening or closing one project
-   flips the button immediately. A nested workspace that is hidden under a collapsed parent is not
-   rendered and therefore does not count toward that state; clicking the toggle still expands or
-   collapses every workspace key, including those descendants. Tooltips are portalled to
-   `document.body` (role `tooltip`, with
-   `aria-describedby` while shown) because the header clips its overflow; hover waits 500 ms and
-   keyboard focus shows immediately. A missing ui-workspace store or header element leaves the
-   header untouched rather than showing a dead control; the action-cluster class, the group-row
-   `data-row-key`/`aria-expanded` markers and the store interface are the version-coupled seams
-   this integration relies on. The installer owns its MutationObserver, view-store subscription,
-   locale subscription, listeners, tooltip and injected node; `ctx.effect` disposal removes all
-   of them (plugin unload / HMR). No new HTTP route, setting or plugin-owned storage is
-   introduced.
+6. **Workspace header toggle (0.4 slot, older-Host fallback)** — one icon button in the DSH
+   sidebar's Workspaces header, labelled `展开全部项目` / `收起全部项目`
+   (`sidebar.expandAllProjects` / `sidebar.collapseAllProjects`) with a native `title` and
+   `aria-label`. Only one state exists at a time: `collapse-all` while any project group is
+   expanded, `expand-all` while none is; the two never both appear. Clicking it calls the workspace
+   browser view store's `setGroupExpanded(key, expanded)` for the ungrouped key `''`, every current
+   workspace id (from the optional `ctx.get('workspaces').list` snapshot) and previously recorded
+   expansion keys. The old-Host fallback additionally collects rendered
+   `[data-row-key^="workspace:"]` rows; the official slot path does not read host DOM row markers.
+   It never simulates clicks and keeps no expansion state of its own.
+
+   On **DSH 0.4** the button is registered as the official
+   `sidebar.workspaces.header.action` slot entry (`id: 'dsh-cleanup-expand-all'`, order `100`,
+   `locale: 'cleanup'`). Its state comes from the browser's view store
+   (`groupExpansion`, exposed through `ctx.slots.entries('sidebar.workspaces')`), not from DOM
+   markers, and the Host supplies the header's size, hover and focus treatment. On a **Host
+   without the slot** the client waits `WORKSPACE_HEADER_FALLBACK_MS` (1.2 s), then prepends an
+   equivalent button to the action cluster of every `[data-sidebar-workspace-header]`, marking
+   the cluster with `data-dsh-cleanup-workspace-actions`; that fallback reads the rendered group
+   rows' `aria-expanded` (watching it and row addition/removal with a MutationObserver) and is
+   removed again when the official slot declares, the header is not wide, the rail is collapsed or
+   the view is the flat list. Both forms use a native `title` (never a `document.body` tooltip or
+   `aria-describedby` duplicate), and both hide when no ui-workspace store exists. A missing
+   store, slot declaration or header element leaves no dead control. The action-cluster class, the
+   group-row `data-row-key`/`aria-expanded` markers and the store interface are the version-coupled
+   seams of the fallback. The installer owns its timer, MutationObserver, view-store subscription,
+   locale subscription, listeners and injected node; `ctx.effect` disposal removes all of them
+   (plugin unload / HMR). No new HTTP route, setting or plugin-owned storage is introduced.
 
 A Session row's `⋯` menu and its right-click menu are the **same** context-menu target: the shipped
 row opens `contextMenus.open({ kind: 'session', value: { sessionId, displayTitle } })` for both, and
@@ -1413,12 +1549,26 @@ in flight only the confirm/queue buttons and the controls that change **deletion
 the typed input stay interactive (0.6.3). The typed confirmation survives a re-plan when the plan's
 `confirmation.expected` did not change; when it did, the text is cleared and a notice explains why.
 
-Review shows, in order: title (`删除会话` / `删除工作区目录`), the **target rows** (below), warning
-list, blocker list (red, with the localized reason), mode
-selector (two radio-like buttons; permanent disabled when `allowPermanentDeletion` is false or
-the config forbids it), for a workspace target a checkbox "同时删除该目录内的会话记录"
+Review shows, in order: title (`删除会话` / `删除工作区目录`), the **deletion-mode section** (two
+radio-like buttons; permanent disabled when `allowPermanentDeletion` is false or the config forbids
+it; an automatic fallback notice and the irreversible warning are live/alert regions), the
+**target rows** (below), warning list, the force section when applicable, blocker list (red, with
+the localized reason), for a workspace target a checkbox "同时删除该目录内的会话记录"
 (re-plans on toggle; `includeSessions`), typed confirmation input when `confirmation` is non-null,
-and the footer: `取消` + `删除` (`danger`, disabled while blockers exist or typed text mismatches).
+and the footer. The destructive button states the mode: `永久删除（不可恢复）` / `Move to trash`,
+with `清空会话` and `强制删除` variants, and the permanent variant uses a solid danger style while
+the trash variant is an outline. It is disabled while blockers exist, the typed text mismatches,
+or a required acknowledgement is unchecked.
+The mode section leads the body so the least visible safety control is not at the end of a long
+target list. A permanent review covering more than one planned Session item renders an
+acknowledgement checkbox; a workspace clear counts the whole pre-flight (`clear.total`), and the
+copy uses `dialog.permAckPlain` unless the reviewed plan actually contains a subagent log. The
+acknowledgement is a UI-only guard (the Host contract is unchanged) and is cleared by every
+selection change, mode change, force/include toggle, re-plan and retry that re-plans. It also
+disables `安排下次启动删除` and makes the controller refuse `deferPlan`, so scheduling the permanent
+deletion cannot bypass the confirmation. When the dialog was opened for more than one workspace target, the permanent
+mode option is disabled with an explanation (one typed folder name must never authorize several
+folders); a session-only batch keeps both modes.
 When the dialog was opened for more than one workspace target, the permanent mode option is disabled
 with an explanation (one typed folder name must never authorize several folders); a session-only batch
 keeps both modes. A selection change that grows the planned workspace targets past one while the mode
@@ -1431,7 +1581,9 @@ warning visible; a workspace review or workspace-clear batch starts in trash. If
 permanent plan with `PERMANENT_DISABLED`, the client sets the mode to trash, clears the typed
 confirmation, sets the mode notice reason to `permanent-disabled`, and re-plans once; the notice
 explains the fallback. The workspace-multiple fallback above uses the same notice with reason
-`workspace-multiple`.
+`workspace-multiple`. A `failed` delete whose error is the client `transport: "timeout"` offers
+`刷新库存并重新复核` next to Retry; both clear the typed confirmation and the permanent
+acknowledgement before re-planning, because the Host may still be deleting the old target set.
 Escape and the backdrop dismiss it in `review`/`failed` but not while `deleting`. Focus starts on
 the cancel button; the dialog is `role="dialog"` `aria-modal="true"` with an accessible title.
 
@@ -1439,7 +1591,7 @@ the cancel button; the dialog is `role="dialog"` `aria-modal="true"` with an acc
 per target (checkbox, badge, title, path, size/files). Every reviewed row always carries a checkbox —
 a single-target review included — and it starts checked. A Session row owns the plan item of the same
 id plus every subagent descendant whose `parentSessionId` chain reaches it; a workspace row owns its
-directory item plus the Sessions swept in by the folder predicate. Ride-along items are collapsed
+directory item plus the member Sessions the workspace sweep covers. Ride-along items are collapsed
 under their row behind a `展开 · N 个子代理会话` toggle (or `N 个目录内会话` for a folder), so a
 Session with 30 subagent logs still renders as one row; the toggle carries `aria-controls` pointing
 at the list it expands. Items that belong to no row are listed last instead of disappearing.
@@ -1496,7 +1648,7 @@ counts:
 - The tree applies wherever the review renders Session ride-alongs, including a workspace-clear
   batch: a node un-checked there is recorded in `clear.excluded` exactly like an un-checked row, so a
   refilled candidates page cannot bring it back.
-- A **workspace folder sweep** has no tree: its Sessions are swept by the folder predicate, not by
+- A **workspace folder sweep** has no tree: its Sessions are swept by workspace membership, not by
   id, so their control stays the `同时删除该目录内的会话记录` switch plus the row checkbox.
 - The tree is a `role="group"`; each node's checkbox keeps the ordinary row keyboard pattern (Tab,
   Space), and the expand control is a button with `aria-expanded`/`aria-controls`.
@@ -1514,11 +1666,13 @@ closes the review — unless a delete or queued-deletion request is still in fli
 which case only the copy unmounts: the request is not aborted and its state is kept, so reopening
 Settings → Storage cleanup shows the progress or the result. A summary produced after such an unmount
 is kept for a partial, failed, skipped or stopped result; a clean result closes the dialog state with
-its toast instead. A context-menu review keeps the overlay path and closes nothing else.
+its toast instead. An overlay copy that unmounts while its own delete/queue request or restore walk is
+in flight likewise sets `keepSummary` and leaves the request running; a later remount presents the
+settled result or toast. A context-menu review keeps the overlay path and closes nothing else.
 
 When the plan is blocked **only** by blockers that a restart clears — `SESSION_LIVE`,
 `SESSION_RUNNING`, or `WORKSPACE_HAS_LIVE_SESSIONS` for a folder held by a live session — the review
-footer offers `安排删除（本次启动结束后自动执行）` next to the disabled destructive button: it queues
+footer offers `安排下次启动删除` next to the disabled destructive button: it queues
 the same reviewed targets through `/api/cleanup.defer` (forwarding the typed name when the plan
 requires one) and switches to the `deferred` state. The request is derived from the reviewed plan's
 `targets`: when the reviewed plan carries no targets at all, the dialog treats it as a malformed
@@ -1532,16 +1686,22 @@ When that plan contains only session targets, the review also offers an unchecke
 re-plans with `force: true`; turning it off restores the ordinary plan. A running session stays a
 blocker, an unverifiable liveness probe stays `SESSION_LIVE`, and a locally live Session whose
 AgentHandle was not captured also stays `SESSION_LIVE` (the user restarts DSH to make it closable);
-only a definite idle local session the Host can close becomes the `FORCED_LIVE_SESSION` warning
-(another Host process's claim is warned too, with the caveat that its own row lasts until it closes
-or restarts). The warnings are rendered in the force section with the affected session labels, the
+only a definite idle local session the Host can close becomes the `FORCED_LIVE_SESSION` warning.
+A cross-process write claim stays a `SESSION_LIVE` blocker at plan time and force never skips the
+execution-time check: on DSH 0.4 that check is the deletion reservation, so force cannot delete
+under another Host's writer; on DSH 0.3 it is the open/close probe and the window remains. The
+other Host keeps its own row and log until it closes the Session. The force hint, active notice and toast note all
+say that force closes only Sessions in this process and removes their logs; the old
+`toast.forceNote` wording no longer implies another Host's log was removed. The warnings are
+rendered in the force section with the affected session labels, the
 explanatory copy says the in-process session is closed before its log is removed so it leaves the
 session list immediately, and the destructive button reads `强制删除` / `Force delete`.
 Every change to the checked rows, checked tree nodes, the descendant switch, or the plan target
 limit clears the flag so a later selection can never be force-deleted implicitly. A successful
-forced deletion appends the caveat that force deletion closes only Sessions in this process to its
-toast; the `done` state for a partial or failed result notes that a Session held by another DSH
-process may remain there until that process restarts. The ordinary `安排删除` deferred
+forced deletion appends the caveat that force deletion closes only Sessions in this process and
+removes their logs to its toast; the `done` state for a partial or failed result notes that a
+Session held by another DSH process may remain there until that process restarts. The ordinary
+`安排下次启动删除` deferred
 route remains available when the plan is still blocked; it never carries `force`.
 
 The `done`/`deferred`/`failed` result renders inside a `role="status"` `aria-live="polite"` region
@@ -1549,11 +1709,20 @@ associated with the dialog through `aria-describedby`, because the result of an 
 must be announced and readable. A fully successful delete or clear — no failed items, at least one
 succeeded item, and for a clear no skipped/excluded rows and no stop code — does not enter `done`: the client calls the shared DSH
 toast (`ctx.contextMenus.notify(text, true)`) with the count and size (distinguishing trash,
-permanent and mixed results), appends the force caveat when the plan carried `force`, then closes the
-dialog and restores focus. A result with failures, skipped/excluded rows, an early stop or a queued
-deletion stays until the user closes it. Focus is moved only on phase entry, never when a re-plan replaces the
-plan in place, and closing returns focus to the trigger when it still exists (otherwise to a stable
-frame element) instead of dropping focus to `<body>`.
+permanent and mixed results; a mixed result names both the trashed and permanently deleted counts),
+appends the force caveat when the plan carried `force`, and appends a cache note only when the
+inventory reports the `projectionCache` capability and an item reported `cacheDropped: false` (a
+capability-less false is not a failure). For a result with moved items it passes the host's third
+`action` argument (`{ label: '撤销删除', failureLabel, run }`) whose `run` restores the captured trash
+entry ids — captured before the dialog state resets — and attempts every entry even when an earlier
+restore fails; after all attempts it refreshes mutations and throws if any failed so the Host shows
+`failureLabel`. If the toast channel is unavailable or throws, the client does **not** close
+silently: it falls back to the `done` summary with its Undo and Open trash controls. A result with
+failures, skipped/excluded rows, an early stop or a queued deletion stays until the user closes it.
+Focus is moved only on phase entry, never when a re-plan replaces the plan in place, and closing
+returns focus to the trigger when it still exists, then to the active settings tab or page title,
+then to the plugin's sidebar toggle / legacy header when an overlay delete removed the opener row,
+then to a stable frame element, instead of dropping focus to `<body>`.
 
 On success: refresh client data — call `ctx.get('sessions')?.refresh?.()` (guard the promise) — and
 let the Workspace follow stream update by itself. The same refresh runs after a trash restore/purge,
@@ -1576,7 +1745,10 @@ workspace in batches inside the same dialog:
   review with their blockers and `安排删除` (Review); otherwise a pre-flight with nothing to queue
   lands in `done` with `没有可清理的会话` plus how many logs are skipped, when any, and a failed
   pre-flight lands in the ordinary `failed` state, where `重试` re-runs the pre-flight. Neither case
-  is reported through `ctx.contextMenus.notify` (only a malformed menu target is).
+  is reported through `ctx.contextMenus.notify` (only a malformed menu target is). Retrying the
+  pre-flight preserves the surface that opened the dialog (`settings` stays inside the settings
+  sheet; only an overlay review uses `shell.overlay`), so a retry can never drop the dialog behind
+  the sheet.
 - **Review.** The first batch of at most 64 targets becomes an ordinary plan. The title is
   `清空工作区会话`, the footer button reads `清空会话`, and a note states how many logs the workspace
   holds, that the review covers the first batch, and that only logs are deleted. When the plan covers
@@ -1626,7 +1798,9 @@ workspace in batches inside the same dialog:
 
 A `settings.section` page titled "存储清理" with four tabs: **工作区**, **会话**, **回收站**, **清理设置**.
 
-- Header row: section title, one-paragraph explanation, `刷新` button (spinner + `aria-busy`
+- Header row: section title, one-paragraph explanation ("Workspace folders and clears default to
+  the trash; Session reviews default to permanent deletion and can be switched in the review"),
+  `刷新` button (spinner + `aria-busy`
   while a reload is in flight), and a size-measuring button driven by the rows matching the active
   tab's current filters. It measures the unmeasured matches (including Session rows behind
   `显示更多`), and when every match is known it becomes `重新测量` for those matches; its label
@@ -1642,13 +1816,18 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   carries its entry count as a badge. A truncated Session catalog or Trash list prefixes the
   corresponding summary chip and Trash badge with `≥`, and an incomplete Trash byte total is shown
   with `≥` as well.
+- The four-tab strip is a horizontal `tablist`: arrow-key handling responds only to
+  `ArrowLeft`/`ArrowRight`/`Home`/`End` (vertical arrows still scroll the page), and the tabs keep
+  the roving `aria-selected`/`aria-controls` relationship. Switching tabs disarms a pending Trash
+  purge confirmation and clears a previous action announcement.
 - Above the tabs, a **deferred notice** renders whenever `inventory.deferred.count > 0` or a
   `lastRun` exists: the notice counts queued **entries** (`N scheduled deletions · applied at the next
   DSH start`), an expandable list (fetched lazily through `/api/cleanup.deferred.list` on first
   expansion) with queued time, mode, the number of targets the entry covers, resolved target labels
   (workspace titles from the current inventory, otherwise the path basename or short id) and a two-step
-  `取消` per entry plus `全部取消` (same 400 ms cooldown and disarm rules as the trash purge; an arm is
-  cleared when the queue empties), and a **last-start summary** reporting entries processed, total
+  `取消` per entry plus `全部取消` (same 800 ms cooldown, key-repeat guard and disarm rules as the
+  trash purge; arming moves focus to the paired Cancel control; cancelling is a protective action
+  and does not use the danger style; an arm is cleared when the queue empties), and a **last-start summary** reporting entries processed, total
   targets, skipped and failed counts, with an optional expanded list of non-successful entries
   (localized status/code, Host reason for unknown codes). After a successful cancel focus moves to the
   banner toggle (or the page heading when the banner disappears) and the announcement lives in a
@@ -1656,7 +1835,9 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
 - Workspaces tab: one row per workspace — title, canonical path (the main directory, mono, middle-ellipsis),
   a Session count computed from the loaded Session catalog including inherited subagent membership,
   a relative size bar (unknown size → per-row `测量`; missing directory → `—`), state badge
-  (`缺失`/`不安全`), and a `删除…` button that opens the dialog. A non-zero count is a link that
+  (`缺失`/`不安全`), a `删除目录…` button that opens the folder-deleting review (a blocked row
+  reads `查看原因` instead), and a `清空会话…` button on rows with Sessions that opens the same
+  workspace-clear flow as the context menu. A non-zero count is a link that
   switches to the Sessions tab filtered to that workspace, resetting its search, filters, and
   paging. When `inventory.truncated` is true the count reads `≥ n`, and a workspace with no visible
   Session says its count is incomplete. Multi-select checkbox per row plus a batch bar
@@ -1664,9 +1845,9 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   reaches the cap. Workspace search and sort live in the page store and survive tab switches within
   the open page; an active search shows a count line with a clear-search action, and sorting by size
   explains when there is nothing measured yet.
-  When the row has `extraPaths`, a muted second line shows `另含 n 个目录` / `n additional folders` and
-  the extra paths in its tooltip; such a row is normally `不安全` and `不可删除` with the localized
-  `WORKSPACE_HAS_EXTRA_DIRECTORIES` reason.
+  When the row has `extraPaths`, a `<details>` disclosure reads `另含 n 个目录` / `n additional
+  folders` and expands to the full paths plus the explanation; such a row is normally `不安全` and
+  `不可删除` with the localized `WORKSPACE_HAS_EXTRA_DIRECTORIES` reason.
 - Sessions tab: one row per session — title (fall back to `cwd` + short id), created date, a
   relative size bar with the snapshot hint and a per-row `测量` control (shared-storage rows explain
   why it is unavailable), badges for `运行中` / `已打开` / `归档` / `置顶` / `子代理` / `不可删除`, a
@@ -1707,7 +1888,9 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   (§4.5); the `父会话` line shows the short id but carries the full Session id in its `title`.
   A `清空回收站` action in the tab header and both permanent actions are confirmed inline (a
   second click within the row, not a browser `confirm()`); retrying failed purge items also needs
-  its own confirmation and a Cancel, and a double-confirm cooldown applies. Changing the Trash
+  its own confirmation and a Cancel, and a double-confirm cooldown applies (800 ms; a held
+  Enter/Space repeat is ignored, the armed control moves focus to its Cancel button, and disarming
+  happens on an outside click, Escape or window blur). Changing the Trash
   search, sort or page disarms every pending purge confirmation and clears stale action
   notices/errors; a failed Trash load disarms them too. The debounced Trash search matches
   title/original path and shows `匹配 n 项` plus a `清除搜索` control in place of the global
@@ -1730,13 +1913,19 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   and `未分组` filter do not.
 - Settings tab: `settings.get` form (permanent-deletion toggle, trash retention days/capacity,
   audit toggle/rotation, scan budgets, read-only trash root), client-side bound checks, changed-only
-  patch on save, inline `persisted:false`/`persistError` and per-field `details.field` errors, reset
+  patch on save, a Save button disabled only while the raw form matches the saved values (an invalid
+  numeric draft counts as dirty and keeps Save available to show validation errors; a background
+  load only replaces a clean form), starting a save invalidating any in-flight `settings-load`
+  (load and save use separate request families, so an older load response can never overwrite the
+  saved values), inline `persisted:false`/`persistError`
+  and per-field `details.field` errors, reset
   to defaults; save warnings are localized by their `code` (e.g. `warn.EXISTING_DATA_STAYS` with the
   localized field label) and fall back to the Host message only for an unknown code; plus a **recent deletions** list from `inventory.audit.recent` and a last-start line
   from `inventory.audit.lastStartup`. A one-time page notice shows the last start-up result when it is
   within 24 h and not yet acknowledged (localStorage, guarded).
 - The deferred notice also lists `retained` (skipped/failed) entries with status/code/reason and
-  two-step `重新安排` (`deferred.requeue`) / `忽略` (`deferred.cancel`) actions, and its collapsed head
+  two-step `重新安排` (`deferred.requeue`) / `不再重试（移出队列）` (`deferred.cancel`) actions,
+  and its collapsed head
   reports the retained count.
 - The audit view warns when the running log stopped recording (`audit.health.healthy === false`,
   showing the last error), separately warns when rotation failed (`lastRotationError`; appends continue
@@ -1797,21 +1986,33 @@ polling. Re-render from the store with `useSyncExternalStore`.
 - Inline styles are acceptable; a single injected `<style>` keyed by the package name is better
   for hover/focus states. Rename every class with a `dsh-cleanup-` prefix. Remove the style tag
   when the plugin unloads.
-- No `@deepseek-ai/*` require, no DOM reads of host components, no `document.body` appends
-  outside the overlay root, no `alert`/`confirm`/`prompt`.
+- No `@deepseek-ai/*` require, no `document.body` appends outside the overlay root, no
+  `alert`/`confirm`/`prompt`. The only host-DOM reads are the documented old-Host sidebar fallback
+  (§7 item 6: the header action cluster and group rows); the DSH 0.4 path uses the official slot.
+- **Semantic colours are markers, not body text.** Warning/success/error body copy uses
+  `--dsw-alias-label-primary`; `state-warn`/`state-success`/`state-error` colour the icon, marker or
+  border. `.dsh-cleanup-btn-danger` is an outline with no tinted fill at rest; the permanent
+  confirmation uses a solid dangerous button whose background deepens the error token (mixed with
+  black) and whose text is `--dsw-alias-label-on-color`, so both themes clear the contrast target.
+  A warning summary chip keeps its own primary text and red inline-start border even when it is also
+  a generic inline action (the selector must outrank the inline-action rule). The dialog is its own
+  `container: cleanup / inline-size` root and shares the page's 32/40 px hit-target sizes for its
+  buttons, selects and inputs; a long path row is a flex row whose path ellipsizes while
+  **Open folder** stays `flex: none`.
 - Every visible string goes through `t(...)`; no hard-coded Chinese or English in components.
 - Keyboard focus is always visible: one `:focus-visible` rule (2 px outline in
   `--dsw-alias-brand-primary`, 1 px offset) covers tabs, inline row actions, tree/ride-along toggles
   and the open-folder controls, and row/setting labels expose `:focus-within` where the visible
   control is an inner input. `@media (prefers-reduced-motion: reduce)` disables the spinner and
   skeleton animations; no other motion is load-bearing.
-- DSH 0.2.2-rc.1 ships **eight built-in UI languages** (`zh`, `en`, `ja`, `es`, `fr`, `de`, `ru`,
-  `pt`): its locale plugin registers the six non-Chinese/English languages itself. This client plugin
+- DSH ships **eight built-in UI languages** (`zh`, `en`, `ja`, `es`, `fr`, `de`, `ru`, `pt`): its
+  locale plugin registers the six non-Chinese/English languages itself. This client plugin
   translates its visible strings into **zh and en only**; the other six built-in languages fall back
   through the locale chain to English for this plugin's pages. `EXTRA_LOCALE_DICTIONARIES` is the
   extension point for adding a language without touching the registration code. Plugin-manager
-  metadata (`locale/*.json`) still ships all eight display languages, and the detail documents are
-  bilingual (English/Chinese).
+  metadata (`locale/*.json`) still ships all eight display languages. Its `meta.detail` link points
+  to `docs/DETAIL.md` for `zh` and to `docs/DETAIL.en.md` for every other language; there are only
+  the English and Chinese detail documents.
   Both `zh` and `en` dictionaries must have identical key sets (and identical `{param}` sets).
   `locale/ui/en.json` and `locale/ui/zh.json` are generated mirrors of those inline dictionaries
   (same keys and `{param}` sets); regenerate them with `npm run sync-locale`, and `npm run check`

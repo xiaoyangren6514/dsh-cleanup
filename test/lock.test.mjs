@@ -1,4 +1,4 @@
-import { test, describe } from 'node:test'
+import { test, describe, after } from 'node:test'
 import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import fsp from 'node:fs/promises'
@@ -6,9 +6,17 @@ import os from 'node:os'
 import path from 'node:path'
 import { acquireMutationLock, mutationLockPath, mutationRecoveryGuardPath, processStartIdentity } from '../lib/lock.js'
 
+const TEMP_DIRS = []
+
 async function tempDir() {
-  return fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-lock-'))
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'dsh-cleanup-lock-'))
+  TEMP_DIRS.push(dir)
+  return dir
 }
+
+after(async () => {
+  await Promise.all(TEMP_DIRS.map((dir) => fsp.rm(dir, { recursive: true, force: true })))
+})
 
 describe('cross-process mutation lock (0.6.5, backlog 2.7)', () => {
   test('acquire creates pid+timestamp, second acquire is refused, release removes it', async () => {
@@ -59,6 +67,21 @@ describe('cross-process mutation lock (0.6.5, backlog 2.7)', () => {
     await fsp.writeFile(lockPath, JSON.stringify({ pid: process.ppid, at: 42 }))
     await lock.release()
     assert.equal(JSON.parse(await fsp.readFile(lockPath, 'utf8')).pid, process.ppid)
+  })
+
+  test('release keeps a same-pid lock whose token belongs to a newer owner', async () => {
+    // Same-process stale takeover: a second acquisition replaces the claim while the old handle is
+    // still around. Only the token can distinguish the two, so release must compare it rather than
+    // trusting the pid (or the missing token of a replaced record).
+    const lockPath = mutationLockPath(await tempDir())
+    const lock = await acquireMutationLock(lockPath)
+    assert.equal(lock.ok, true)
+    const body = JSON.parse(await fsp.readFile(lockPath, 'utf8'))
+    const takeover = { ...body, at: body.at + 1, token: 'newer-owner-token' }
+    await fsp.writeFile(lockPath, JSON.stringify(takeover))
+    assert.equal(await lock.assertHeld(), false)
+    await lock.release()
+    assert.deepEqual(JSON.parse(await fsp.readFile(lockPath, 'utf8')), takeover, 'the newer lock is untouched')
   })
 
   test('a live holder paused past the stale bound keeps the lock', async () => {

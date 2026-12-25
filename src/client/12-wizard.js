@@ -57,8 +57,24 @@
       // Escape closes the wizard without dismissing the settings modal around it.
       useEffect(function () {
         if (typeof document === 'undefined') return undefined
+        // 0.7.0 (P2-6): a review dialog opened from this wizard owns Escape. Its overlay is the
+        // durable indicator (the dialog store lives in the controller, not in these props), so do
+        // not consume the event while one is on screen; the dialog's own listener closes only it
+        // and the wizard keeps its filters, selection and focus.
+        function reviewDialogOpen() {
+          try {
+            return typeof document.querySelector === 'function'
+              && document.querySelector('.dsh-cleanup-overlay') !== null
+          } catch (error) {
+            return false
+          }
+        }
         function handleEscape(event) {
           if (event.defaultPrevented || event.key !== 'Escape') return
+          // A held Escape must not close the dialog and then, on the repeat, also close the wizard
+          // underneath it (the overlay is gone by then).
+          if (event.repeat === true) return
+          if (reviewDialogOpen()) return
           event.preventDefault()
           event.stopPropagation()
           store.closeWizard()

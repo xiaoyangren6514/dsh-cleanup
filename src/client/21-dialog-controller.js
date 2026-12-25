@@ -128,7 +128,9 @@
       function scheduleReviewPlan() {
         clearPlanDebounce()
         abortDialogFetch()
-        if (dialogStore.getSnapshot().phase === 'review') dialogStore.setState({ refreshing: true, typedReset: false })
+        if (dialogStore.getSnapshot().phase === 'review') {
+          dialogStore.setState({ refreshing: true, typedReset: false, permAck: false })
+        }
         planDebounceTimer = setTimeout(function () {
           planDebounceTimer = null
           startPlan()
@@ -426,6 +428,7 @@
           nodeSelection: keptNodes.map(function (node) { return node.id }),
           plan: null,
           force: false,
+          permAck: false,
           error: null,
           failureStage: null,
           refreshing: false,
@@ -500,6 +503,7 @@
           refreshing: keepReview,
           error: null,
           failureStage: null,
+          permAck: false,
         })
         const planTargets = planRows.map(function (target) { return { kind: target.kind, id: target.id } })
         for (let i = 0; i < explicit.length; i += 1) planTargets.push(explicit[i])
@@ -576,6 +580,7 @@
             error: null,
             plan: plan,
             mode: plan.mode === 'permanent' ? 'permanent' : 'trash',
+            permAck: false,
             typed: keepTyped ? currentTyped : '',
             typedReset: keepTyped !== true && currentTyped !== '',
             knownNodes: mergeKnownNodes(state.knownNodes, plan, state.targets),
@@ -619,6 +624,9 @@
           selection: targets.map(targetKey),
           capabilities: {
             openPath: !!(deps.capabilities && deps.capabilities.openPath === true),
+            // Needed to decide whether a `cacheDropped: false` result is a real leftover record or
+            // just a Host without a projection-cache storage domain (0.7.0, P3).
+            projectionCache: !!(deps.capabilities && deps.capabilities.projectionCache === true),
           },
         }, restored))
         startPlan()
@@ -647,7 +655,7 @@
           truncated: false,
           rounds: 0,
           batches: 0,
-          done: { count: 0, trashed: 0, deleted: 0, bytes: 0, failed: 0 },
+          done: { count: 0, trashed: 0, deleted: 0, bytes: 0, failed: 0, cachePending: 0 },
           // 0.6.5: one growing restore journal for the whole walk, so a multi-batch clear can still
           // undo every moved log from its final summary.
           restore: emptyRestoreJournal(),
@@ -758,9 +766,12 @@
        * inside it); the resolved `{ ok, empty?, total? }` only lets the caller answer a malformed
        * menu target with a toast.
        */
-      function openWorkspaceClear(workspace) {
+      function openWorkspaceClear(workspace, options) {
         const workspaceId = workspace && typeof workspace.id === 'string' ? workspace.id : ''
         if (workspaceId === '') return Promise.resolve({ ok: false, reason: 'badTarget' })
+        // The settings page hosts its own copy of the dialog; opening the clear from there must use
+        // that surface or the overlay copy would render behind the settings sheet.
+        const surface = options && options.surface === 'settings' ? 'settings' : 'overlay'
         // A clear already in progress owns the dialog (its folded totals and queue would be lost if a
         // second context-menu action reset the store mid-walk).
         const running = dialogStore.getSnapshot()
@@ -775,7 +786,7 @@
         const clear = initialClearState({ id: workspaceId, title: workspace.title })
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
-          surface: 'overlay',
+          surface: surface,
           clear: clear,
         }))
         return runClearPreflight()
@@ -869,11 +880,19 @@
         })
       }
 
-      /** Retry the pre-flight of a clear that failed before any batch existed. */
-      function reopenClearPreflight(clear) {
+      /**
+       * Retry the pre-flight of a clear that failed before any batch existed. The surface the
+       * dialog was opened on (settings sheet or shell overlay) must survive the retry: switching
+       * to `overlay` from the settings page hides the dialog behind the sheet (0.7.0, P2-2).
+       */
+      function reopenClearPreflight(clear, surface) {
+        const current = dialogStore.getSnapshot()
+        const nextSurface = surface === 'settings' || surface === 'overlay'
+          ? surface
+          : (current.surface === 'settings' ? 'settings' : 'overlay')
         dialogStore.setState(Object.assign(initialDialogState(), {
           phase: 'planning',
-          surface: 'overlay',
+          surface: nextSurface,
           clear: initialClearState({ id: clear.workspaceId, title: clear.title }),
         }))
         void runClearPreflight()
@@ -883,6 +902,17 @@
       function stableFocusFallback() {
         if (typeof document === 'undefined') return null
         const selectors = [
+          // 0.7.0 (P2-10): plugin-owned stable controls first. After a successful delete the opener
+          // row is usually gone, so focus lands on the selected page tab (or the page heading)
+          // rather than a host selector that does not exist in the current shell.
+          '.dsh-cleanup-tab[aria-selected="true"]',
+          '.dsh-cleanup-page-title',
+          // Overlay discoveries after a successful delete have no settings page to fall back to;
+          // the plugin's sidebar toggle and the legacy header stay connected, so prefer them over
+          // the host selectors that often do not exist in the current shell (0.7.0, P3).
+          '.dsh-cleanup-sidebar-action',
+          '[data-sidebar-workspace-header] button',
+          '[data-sidebar-workspace-header]',
           '[data-dsh-settings-trigger]',
           '[data-testid="settings-trigger"]',
           '[data-settings-trigger]',
@@ -948,6 +978,17 @@
         restoreFocus()
       }
 
+      /**
+       * Close after a success that was already reported (toast or done summary). The opener is
+       * frequently the row or settings section the deletion itself refreshed away, so drop the
+       * captured element and let restoreFocus fall back to a stable control; focusing a detached
+       * button would bounce to #root and restart Tab at the top of the page (0.7.0, P2-10).
+       */
+      function closeDialogAfterSuccess() {
+        returnFocus = null
+        closeDialog()
+      }
+
       function dismissDialog() {
         const state = dialogStore.getSnapshot()
         const phase = state.phase
@@ -960,6 +1001,18 @@
       }
 
       function disposeDialog() {
+        const state = dialogStore.getSnapshot()
+        // P1-5 (0.7.0): an in-flight delete, queue write or restore walk is never aborted or reset by
+        // a teardown. The Host keeps executing; dropping the state would lose the result and the
+        // undo credentials. Record that a summary should be preserved once it settles and return.
+        if (
+          state.phase === 'deleting'
+          || state.phase === 'deferring'
+          || state.undoBusy === true
+        ) {
+          dialogStore.setState({ keepSummary: true })
+          return
+        }
         clearDoneTimer()
         clearPlanDebounce()
         doneAutoClose = false
@@ -1034,7 +1087,7 @@
             return
           }
           // Nothing is in flight: the failure happened before any batch, so re-run the pre-flight.
-          reopenClearPreflight(state.clear)
+          reopenClearPreflight(state.clear, state.surface)
           return
         }
         if (state.targets.length === 0) {
@@ -1048,6 +1101,27 @@
           deferPlan()
           return
         }
+        // P3 (0.7.0): a delete that timed out may have completed on the Host. Re-planning must not
+        // keep a typed folder confirmation that was given for an inventory that may have changed.
+        const timedOut = state.failureStage === 'delete'
+          && state.error !== null && state.error !== undefined
+          && state.error.transport === 'timeout'
+        if (timedOut) dialogStore.setState({ typed: '', typedReset: false, permAck: false })
+        startPlan()
+      }
+
+      /**
+       * "Refresh inventory and review again" for a delete that timed out (0.7.0, P3). A timeout
+       * only means the client stopped waiting, so re-read the Host state and plan again instead of
+       * retrying the same reviewed set blind. The typed confirmation and acknowledgement are
+       * cleared because the target set may have changed while the Host was still working.
+       */
+      function refreshAfterTimeout() {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'failed' || state.failureStage !== 'delete') return
+        if (!state.error || state.error.transport !== 'timeout') return
+        notifyMutation()
+        dialogStore.setState({ typed: '', typedReset: false, permAck: false })
         startPlan()
       }
 
@@ -1066,7 +1140,7 @@
           }
           if (workspaceTargets > 1) return
         }
-        dialogStore.setState({ mode: mode, modeNotice: false, modeNoticeReason: null })
+        dialogStore.setState({ mode: mode, modeNotice: false, modeNoticeReason: null, permAck: false })
         startPlan()
       }
 
@@ -1081,7 +1155,7 @@
         if (state.phase !== 'review' || state.refreshing === true) return
         if (state.clear !== null) return
         if (state.force === (value === true)) return
-        dialogStore.setState({ force: value === true })
+        dialogStore.setState({ force: value === true, permAck: false })
         startPlan()
       }
 
@@ -1089,8 +1163,23 @@
         const state = dialogStore.getSnapshot()
         if (state.phase !== 'review' || state.refreshing === true) return
         if (state.includeSessions === (value === true)) return
-        dialogStore.setState({ includeSessions: value === true })
+        dialogStore.setState({ includeSessions: value === true, permAck: false })
         startPlan()
+      }
+
+      /**
+       * Light acknowledgement for a permanent review covering more than one Session log (0.7.0,
+       * P1-3). The dialog disables its confirm button until this is true; the guard is deliberately
+       * UI-only so `confirmDelete` and the Host contract are unchanged. Every mode/selection/force/
+       * plan change resets it, so an old acknowledgement can never authorize a new target set.
+       * @param {boolean} value - whether the user ticked the acknowledgement.
+       */
+      function setDialogPermAck(value) {
+        const state = dialogStore.getSnapshot()
+        if (state.phase !== 'review') return
+        const next = value === true
+        if (state.permAck === next) return
+        dialogStore.setState({ permAck: next })
       }
 
       /**
@@ -1160,6 +1249,7 @@
         else delete selected[key]
         const patch = selectionPatch(state, Object.keys(selected))
         patch.force = false
+        patch.permAck = false
         // Row/tree coherence (SPEC §9): an un-checked Session row must not leave its known
         // subagent nodes checked, or an explicit re-plan could still name them.
         if (checked !== true && key.indexOf('session:') === 0) {
@@ -1225,6 +1315,7 @@
         const patch = selectionPatch(state, state.selection)
         patch.nodeSelection = nextSelection
         patch.force = false
+        patch.permAck = false
         patch.includeDescendants = false
         // The auto-off explanation only applies when THIS toggle turned the switch off; a node
         // edit while it was already off (or inside a workspace clear) must not raise it (§9).
@@ -1258,6 +1349,7 @@
         }
         const patch = selectionPatch(state, next)
         patch.force = false
+        patch.permAck = false
         const nodeIds = knownNodeIds(state)
         if (nodeIds.length > 0) {
           const checkedNodes = checkedNodeSet(state)
@@ -1290,6 +1382,7 @@
           nodeSelection: [],
           descendantsAutoOff: false,
           force: false,
+          permAck: false,
         })
         startPlan()
       }
@@ -1308,6 +1401,7 @@
         if (allRows && (nodeIds.length === 0 || everyNode)) return
         const patch = selectionPatch(state, state.targets.map(targetKey))
         patch.force = false
+        patch.permAck = false
         if (nodeIds.length > 0 && state.includeDescendants !== true) {
           patch.nodeSelection = nodeIds
           const checkedSet = Object.create(null)
@@ -1339,6 +1433,10 @@
           return
         }
         if (!planDeferrability(plan).canDefer) return
+        // P2-1 (0.7.0): queueing a permanent deletion for the next start is as irreversible as
+        // deleting now, so the permanent acknowledgement is required here too, not only in the
+        // disabled footer button.
+        if (permanentAckInfo(state, plan).required && state.permAck !== true) return
         const confirmation = isTypedConfirmation(plan.confirmation) ? plan.confirmation : null
         if (confirmation !== null && state.typed.trim() !== String(confirmation.expected)) return
         const handle = beginDialogFetch()
@@ -1436,10 +1534,78 @@
         const deleted = typeof counts.deleted === 'number' ? counts.deleted : 0
         const size = formatBytes(typeof counts.bytes === 'number' ? counts.bytes : 0)
         if (trashed > 0 && deleted > 0) {
-          return plural(t, 'toast.deleteMixed', count, { size: size, trashed: formatNumber(trashed) })
+          // Both numbers are named explicitly (0.7.0): the old copy made the reader subtract.
+          return plural(t, 'toast.deleteMixed', count, {
+            size: size,
+            trashed: formatNumber(trashed),
+            perm: formatNumber(deleted),
+          })
         }
         if (trashed > 0) return plural(t, 'toast.deleteTrash', count, { size: size })
         return plural(t, 'toast.deletePermanent', count, { size: size })
+      }
+
+      /** Successful Session removals whose projection-cache record could not be dropped. */
+      function cachePendingOf(items) {
+        // `cacheDropped: false` is also what a Host without a projection-cache storage domain
+        // reports; only a Host with the capability can have a pending record (0.7.0, P3).
+        if (!deps.capabilities || deps.capabilities.projectionCache !== true) return 0
+        const list = Array.isArray(items) ? items : []
+        let count = 0
+        for (let i = 0; i < list.length; i += 1) {
+          if (list[i] && list[i].cacheDropped === false) count += 1
+        }
+        return count
+      }
+
+      /**
+       * Inline "Undo delete" toast action for moved items (0.7.0, P2-4). The restore journal's
+       * entry ids are captured in this closure: the dialog store is reset when the review closes,
+       * so the action must not read it when the toast button is clicked. Every entry is attempted
+       * even when an earlier one fails; the accumulated failure still rejects afterwards so the
+       * Host shows `failureLabel`, while a partial success triggers the mutation refresh.
+       * @param {Array} entries - restore-journal entries.
+       * @returns {object | null} host toast action, or null when nothing is restorable.
+       */
+      function undoActionForEntries(entries) {
+        const ids = []
+        if (Array.isArray(entries)) {
+          for (let i = 0; i < entries.length; i += 1) {
+            const entry = entries[i]
+            if (entry && typeof entry.entryId === 'string' && entry.entryId !== '') ids.push(entry.entryId)
+          }
+        }
+        if (ids.length === 0) return null
+        return {
+          label: t('action.undoDelete'),
+          failureLabel: t('toast.undoFailed'),
+          run: function () {
+            let chain = Promise.resolve()
+            let failed = 0
+            let lastError = null
+            for (let i = 0; i < ids.length; i += 1) {
+              const entryId = ids[i]
+              chain = chain.then(function () {
+                return request(ROUTE.trashRestore, { entryId: entryId }, undefined, REQUEST_TIMEOUT_MS)
+                  .then(function (envelope) {
+                    if (envelope && envelope.transport === undefined && envelope.ok === true) return undefined
+                    failed += 1
+                    lastError = new Error('cleanup restore failed')
+                    return undefined
+                  }, function (error) {
+                    failed += 1
+                    lastError = error instanceof Error ? error : new Error('cleanup restore failed')
+                    return undefined
+                  })
+              })
+            }
+            return chain.then(function () {
+              notifyMutation()
+              if (failed > 0) throw lastError || new Error('cleanup restore failed')
+              return undefined
+            })
+          },
+        }
       }
 
       /**
@@ -1461,12 +1627,25 @@
       function finishDelete(result) {
         const counts = resultCounts(result)
         notifyMutation()
+        let toastUnavailable = false
         if (counts.failed === 0 && counts.count > 0) {
-          const plan = dialogStore.getSnapshot().plan
+          const state = dialogStore.getSnapshot()
+          const plan = state.plan
           const forceNote = plan && plan.force === true ? t('toast.forceNote') : ''
-          notifyToast(successToastText(counts) + forceNote, true)
-          closeDialog()
-          return
+          let text = successToastText(counts) + forceNote
+          // P2-4: a Session whose projection cache was not dropped still succeeded; say so rather
+          // than presenting a clean result that leaves stale cache behind.
+          const cachePending = cachePendingOf(result && result.items)
+          if (cachePending > 0) text += plural(t, 'toast.cachePending', cachePending)
+          // Only moved (trashed) items can be undone; permanent deletes never enter the journal.
+          const action = counts.trashed > 0 ? undoActionForEntries(resultRestoreJournal(result).entries) : null
+          // If the Host cannot show a toast (no contextMenus.notify, or it threw), keep the done
+          // summary with its Undo / Open trash controls instead of closing with no feedback.
+          if (notifyToast(text, true, action) !== false) {
+            closeDialogAfterSuccess()
+            return
+          }
+          toastUnavailable = true
         }
         dialogStore.setState({
           phase: 'done',
@@ -1481,7 +1660,7 @@
         // This fallthrough is a zero-item success or a result with failures. Failures (and the
         // occasional zero-item fallback) stay in the live region; only the zero-item fallback may
         // arm the legacy dwell, while normal clean results already closed with a toast above.
-        doneAutoClose = counts.failed === 0 && dialogStore.getSnapshot().keepSummary !== true
+        doneAutoClose = counts.failed === 0 && toastUnavailable !== true && dialogStore.getSnapshot().keepSummary !== true
         scheduleDoneTimer()
       }
 
@@ -1698,6 +1877,8 @@
             deleted: (typeof clear.done.deleted === 'number' ? clear.done.deleted : 0) + counts.deleted,
             bytes: clear.done.bytes + counts.bytes,
             failed: clear.done.failed + counts.failed,
+            cachePending: (typeof clear.done.cachePending === 'number' ? clear.done.cachePending : 0)
+              + cachePendingOf(result && result.items),
           },
           batches: clear.batches + 1,
           // Fold this batch into the running journal: every batch result is merged by entry id, so
@@ -1744,17 +1925,27 @@
         if (clear === null) return
         const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
         const drained = stopCode === null && clear.done.failed === 0 && clear.skipped === 0 && excludedCount === 0
+        let toastUnavailable = false
         // A fully successful clear closes the review with a toast; skipped, excluded, failed or
         // stopped walks keep their summary so the remaining work stays visible (SPEC §9).
         if (drained && clear.done.count > 0) {
-          notifyToast(successToastText({
+          let text = successToastText({
             count: clear.done.count,
             trashed: typeof clear.done.trashed === 'number' ? clear.done.trashed : 0,
             deleted: typeof clear.done.deleted === 'number' ? clear.done.deleted : 0,
             bytes: clear.done.bytes,
-          }), true)
-          closeDialog()
-          return
+          })
+          // P2-4: report cache records the clear could not drop, and attach the same one-click undo
+          // as a single delete. The journal's entry ids are captured before the store is reset.
+          const cachePending = typeof clear.done.cachePending === 'number' ? clear.done.cachePending : 0
+          if (cachePending > 0) text += plural(t, 'toast.cachePending', cachePending)
+          const trashed = typeof clear.done.trashed === 'number' ? clear.done.trashed : 0
+          const action = trashed > 0 ? undoActionForEntries(restoreJournalOf(state).entries) : null
+          if (notifyToast(text, true, action) !== false) {
+            closeDialogAfterSuccess()
+            return
+          }
+          toastUnavailable = true
         }
         // What is left when the walk stops early: an explicit count when the caller knows it,
         // otherwise the queue plus the batch that was not executed.
@@ -1776,7 +1967,7 @@
         })
         // Only a fully drained clear may dismiss itself. "Skipped", "excluded" or a stopped walk all
         // mean the workspace is not empty, so the summary must stay until the user closes it (SPEC §9).
-        doneAutoClose = drained
+        doneAutoClose = drained && toastUnavailable !== true
         scheduleDoneTimer()
       }
 
@@ -2044,6 +2235,7 @@
         confirmDelete: confirmDelete,
         setDialogMode: setDialogMode,
         setDialogForce: setDialogForce,
+        setDialogPermAck: setDialogPermAck,
         setDialogSelection: setDialogSelection,
         setDialogNodeSelection: setDialogNodeSelection,
         toggleDialogGroup: toggleDialogGroup,
@@ -2060,5 +2252,6 @@
         pauseDoneDismiss: pauseDoneDismiss,
         resumeDoneDismiss: resumeDoneDismiss,
         requestClearStop: requestClearStop,
+        refreshAfterTimeout: refreshAfterTimeout,
       }
     }

@@ -692,6 +692,42 @@
     }
 
     /**
+     * Permanent-deletion acknowledgement facts for one review (0.7.0, P1-3 + P3).
+     *
+     * A permanent review covering more than one Session log needs the light acknowledgement.
+     * A workspace clear covers the whole pre-flight (`clear.total`), which can span several
+     * batches, so the count is the larger of that total and the logs in the current plan; the
+     * "including subagents" copy is used only when the plan really carries a descendant log,
+     * otherwise it would claim something the reviewed set does not hold.
+     * @param {object} state - dialog snapshot.
+     * @param {object | null} [plan] - current plan; defaults to `state.plan`.
+     * @returns {{ count: number, required: boolean, hasDescendant: boolean, labelKey: string }}
+     */
+    function permanentAckInfo(state, plan) {
+      const current = plan !== undefined ? plan : (state && state.plan ? state.plan : null)
+      const items = current && Array.isArray(current.items) ? current.items : []
+      let sessionCount = 0
+      let hasDescendant = false
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i]
+        if (!item || item.kind !== 'session') continue
+        sessionCount += 1
+        if (item.isDescendant === true) hasDescendant = true
+      }
+      const clear = state && state.clear && typeof state.clear === 'object' ? state.clear : null
+      const clearTotal = clear && typeof clear.total === 'number' && isFinite(clear.total) && clear.total > 0
+        ? Math.floor(clear.total)
+        : 0
+      const count = clearTotal > sessionCount ? clearTotal : sessionCount
+      return {
+        count: count,
+        required: !!current && !!(state && state.mode === 'permanent') && count > 1,
+        hasDescendant: hasDescendant,
+        labelKey: hasDescendant ? 'dialog.permAck' : 'dialog.permAckPlain',
+      }
+    }
+
+    /**
      * One delete result folded into the dialog's restore journal (0.6.5).
      *
      * A trash `entryId` is the only id `cleanup.trash.restore` accepts, and the result carries one
@@ -965,7 +1001,24 @@
 
     function settingsFormHasChanges(t, form, effectiveSettings) {
       const validation = validateSettingsForm(t, form, effectiveSettings)
-      return Object.keys(validation.patch).length > 0
+      // An invalid draft still differs from the saved settings: judging only by `patch` would make
+      // a cleared/invalid numeric field look clean, disabling Save and letting a background load
+      // replace the draft (0.7.0, P2-6).
+      if (Object.keys(validation.fieldErrors).length > 0) return true
+      if (Object.keys(validation.patch).length > 0) return true
+      if (!form || typeof form !== 'object') return false
+      // Text that normalizes to the saved value (for example " 30 ") is still a draft edit, so
+      // compare the raw inputs too. Booleans are compared by value, not by their string form.
+      const baseline = settingsFormFromValues(effectiveSettings)
+      for (const field of SETTINGS_BOOLEAN_FIELDS) {
+        if ((form[field] === true) !== (baseline[field] === true)) return true
+      }
+      for (const field of Object.keys(SETTINGS_NUMERIC_BOUNDS)) {
+        const baselineText = typeof baseline[field] === 'string' ? baseline[field] : String(baseline[field] === undefined ? '' : baseline[field])
+        const raw = typeof form[field] === 'string' ? form[field] : String(form[field] === undefined ? '' : form[field])
+        if (raw !== baselineText) return true
+      }
+      return false
     }
 
     /**
