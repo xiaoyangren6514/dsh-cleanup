@@ -8,9 +8,14 @@ decision you own; anything stated here is frozen so the two halves and the tests
 A persistent DSH bundle (`dsh-cleanup`) that deletes three things the shipped product
 deliberately never deletes:
 
-1. **A registered Workspace directory** — the real folder on disk (recursively).
+1. **A registered Workspace's main directory** — the real folder on disk (recursively).
 2. **A Session** — its stored log and its subagent-descendant logs.
 3. **Every Session log of a Workspace** — the logs only; the folder and its registration stay.
+
+Since 0.7.0 a DSH 0.4 workspace is resolved through its default environment:
+`workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` is the main directory the plugin
+may delete. A workspace whose environment lists additional directories is blocked rather than
+deleting the main directory and leaving the others unregistered (§5.3).
 
 Four product rules drive every design decision:
 
@@ -96,6 +101,11 @@ export const inject = ['connection', 'workspaceRegistry', 'sessionPersistence']
 export function apply(ctx, config) { /* ... */ }
 ```
 
+A workspace is resolved through the shipped registry shape in force. DSH 0.4 exposes
+`workspaceRegistry.environments` and each Workspace names `defaultEnvironmentId`; older releases expose
+`Workspace.path`. The environment is required for an environment-backed workspace: an absent or
+unreadable environment store blocks that workspace (`WORKSPACE_ENVIRONMENT_UNREADABLE`, §5.3).
+
 `config` (plain object, no Schema export; read with defaults):
 
 | Field | Default | Meaning |
@@ -169,10 +179,11 @@ Request: `{}`.
              //   "unavailable": true, "code": "TRASH_UNAVAILABLE" — the configured root cannot be used
   "workspaces": [{
     "id": "ws-…",
-    "path": "/abs/dir",            // registry canonical path
+    "path": "/abs/dir",            // main directory: default environment (0.4) or stored path (0.3)
+    "extraPaths": ["/abs/other"],  // 0.4: additional environment directories (block the workspace)
     "title": "proj",               // registry title
     "state": "ok",                 // "ok" | "missing" | "unsafe"
-    "stateCode": null,             // "WORKSPACE_MISSING" | "WORKSPACE_SYMLINK" | "PATH_PROTECTED" | …
+    "stateCode": null,             // "WORKSPACE_MISSING" | "WORKSPACE_SYMLINK" | "PATH_PROTECTED" | "WORKSPACE_HAS_EXTRA_DIRECTORIES" | …
     "sessionCount": 3,             // registry account size (entity.sessionIds.length)
     "sessionsInside": 5,           // stored sessions whose header.cwd is inside path
     "hasGit": true,
@@ -224,6 +235,11 @@ Request: `{}`.
 `ctx.sessionPersistence.list()`. The response must be pure JSON (no `undefined`, no `Date`).
 A subagent with no explicit registry membership inherits the nearest explicit workspace in its
 known parent chain. Shared-storage rows carry `sharedStorage: true` and have no per-log size.
+For a DSH 0.4 workspace, `path` and `extraPaths` are read from its default environment
+(`environments.mainDirectory` and the remaining `resources`); the environment's directories are
+ordered with the main directory first. `extraPaths` is always an array on a 0.7.0 Host (empty when
+the environment lists one directory or the row is an older shape) and is also projected by the
+read-only tool (§6).
 
 `audit.healthy` / `writeFailures` / `lastError` / `lastRotationError` are the running log's write
 health: auditing never blocks a deletion (§5.9), so this is how the UI can tell the user their audit
@@ -239,6 +255,9 @@ optional bounded detail; they are omitted when empty.
 
 Request: `{ "workspaceIds": ["ws-…"], "sessionIds": ["session-…"] }` (both optional).
 Bounded node:fs walks, honoring `maxScanEntries`/`scanTimeoutMs`.
+A workspace id measures the main directory of its default environment (or the stored path on older
+DSH); additional environment directories are reported by `extraPaths` on the inventory row (§4.1) and
+are not part of this measurement.
 
 ```jsonc
 {
@@ -264,7 +283,7 @@ Request:
 {
   "targets": [ { "kind": "workspace", "id": "ws-…" }, { "kind": "session", "id": "session-…" } ],
   "mode": "trash",                 // "trash" | "permanent"
-  "includeSessions": true,         // workspace targets: also delete stored sessions whose cwd is inside
+  "includeSessions": true,         // workspace targets: also delete stored sessions whose cwd is inside the main directory
   "includeDescendants": true,      // session targets: also delete subagent descendants
   "force": false                   // optional; only session targets, only bypasses idle live sessions
 }
@@ -340,6 +359,10 @@ authorizes deleting several folders (the trash mode covers batch deletion); `PER
 decided before this refusal, and a blocked target keeps its blockers on a plan that stays single.
 The UI enables its destructive button only when `blockers` is empty and the typed text equals
 `expected` (when required).
+A DSH 0.4 workspace target names the main directory of its default environment. A workspace that also
+lists other environment directories is blocked (`WORKSPACE_HAS_EXTRA_DIRECTORIES`) and cannot be
+executed; an environment whose directory set cannot be read is blocked with
+`WORKSPACE_ENVIRONMENT_UNREADABLE`. Neither case deletes anything.
 
 ### 4.4 `POST /api/cleanup.delete`
 
@@ -520,8 +543,9 @@ confirmed directory no longer exists (or was replaced), and fails it with
 a changed expectation is never guessed.
 
 Each entry also freezes the **reviewed item set** (`{kind,id}` of every planned item) and, for a
-permanent workspace-directory deletion, the **confirmed directory identity** (workspace id + canonical
-path + device + inode). The start-up run refuses to delete anything outside the reviewed set (it
+permanent workspace-directory deletion, the **confirmed directory identity** of the workspace's main
+directory (workspace id + canonical path + device + inode). The start-up run refuses to delete
+anything outside the reviewed set (it
 answers `DEFERRED_TARGETS_CHANGED` and touches nothing) and requires the confirmed directory to still be
 that same directory object — a replaced folder, or a different workspace whose name merely ends with the
 confirmed segment, is `PATH_CHANGED`. Reviewed items that vanished meanwhile are simply absent from the
@@ -730,7 +754,8 @@ bundle: plain `open <dir>` would **launch** it. The Host reveals such a path ins
 `PATH_NOT_DIRECTORY`, `PATH_NOT_SESSION_DIR`,
 `TRASH_UNAVAILABLE`, `TRASH_CROSS_DEVICE`, `TRASH_ENTRY_UNKNOWN`, `RESTORE_ORIGINAL_EXISTS`,
 `RESTORE_FAILED`, `SESSION_LIVE`, `SESSION_RUNNING`, `SESSION_NOT_DELETABLE`,
-`WORKSPACE_MISSING`, `WORKSPACE_SYMLINK`, `WORKSPACE_HAS_LIVE_SESSIONS`, `PATH_PROTECTED`,
+`WORKSPACE_MISSING`, `WORKSPACE_SYMLINK`, `WORKSPACE_HAS_LIVE_SESSIONS`, `WORKSPACE_HAS_EXTRA_DIRECTORIES`,
+`WORKSPACE_ENVIRONMENT_UNREADABLE`, `PATH_PROTECTED`,
 `PATH_SHALLOW`, `PATH_CHANGED`, `CONTAINS_DSH_HOME`, `IO_ERROR`, `INTERNAL`, `CANCELLED`.
 The vocabulary splits three ways. `PATH_PROTECTED`, `PATH_SHALLOW`, and `CONTAINS_DSH_HOME` are
 `lib/paths.js` codes emitted as-is (§5.3 passes the classification through). `PATH_NOT_ABSOLUTE` is
@@ -738,6 +763,9 @@ also emitted as-is, for a stored workspace path that is not absolute. `CANCELLED
 whose `AbortSignal` fired (before the first item, or before an individual item started). `PATH_NOT_DIRECTORY` and
 `PATH_NOT_SESSION_DIR` exist in that module but never reach the wire: §5.3 maps not-a-directory to
 `PATH_PROTECTED` and §5.1 maps an unrecognizable session layout to `IO_ERROR`.
+`WORKSPACE_HAS_EXTRA_DIRECTORIES` and `WORKSPACE_ENVIRONMENT_UNREADABLE` are §5.3 workspace blockers
+for DSH 0.4 environments; the first is also an inventory `stateCode`, and the second can also be
+returned by the folder opener when the directory cannot be resolved.
 
 ## 5. Host: domain rules (the part that must be exactly right)
 
@@ -770,9 +798,12 @@ except `node:path`/`node:fs` reads that have no reason to be faked.
   `isSeeded` and no `parentSession` (or a `parentSession` pointing elsewhere) is an independent
   session even when it inherits log history.
 - **Workspace targets.** Resolve `id` with `workspaceRegistry.get(id)`; a miss is
-  `UNKNOWN_WORKSPACE`. `path` is the stored canonical path. With `includeSessions`, add every
-  stored session whose `header.cwd` lies inside that path (see `isInside`), recursively, plus
-  their subagent descendants regardless of that predicate.
+  `UNKNOWN_WORKSPACE`. `path` is the workspace's main directory: on DSH 0.4
+  `workspaceRegistry.environments.mainDirectory(defaultEnvironmentId)` (a Workspace entity carries no
+  `path`), and on older releases the stored canonical `Workspace.path`. With `includeSessions`, add
+  every stored session whose `header.cwd` lies inside that main directory (see `isInside`),
+  recursively, plus their subagent descendants regardless of that predicate. Other directories of the
+  same environment are never deleted and block the target in every mode (§5.3).
 - De-duplicate across targets: one session or one directory appears at most once.
 - **One-plan bound.** A plan may contain at most 1000 session items (explicit targets plus swept-in
   sessions). A larger deletion set answers `BAD_REQUEST` and tells the user to delete sessions in
@@ -849,6 +880,15 @@ single-writer claim is the cross-process authority (a claim held elsewhere raise
 
 Re-run at plan time and again at admission:
 
+- **Environment resolution (DSH 0.4).** The target directory is the main directory of the
+  workspace's default environment. The engine reads the environment's complete `resources` list to
+  detect extra directories. A missing or unreadable environment store, an unreadable environment, or a
+  resource list that is empty, malformed or does not include the main directory → block with
+  `WORKSPACE_ENVIRONMENT_UNREADABLE` (fail closed; never guess a directory). A workspace with any
+  directory besides the main one → block with `WORKSPACE_HAS_EXTRA_DIRECTORIES` in every mode and even
+  when the main directory is missing: deleting the main directory and the registration would leave
+  the other registered directories orphaned and their workspace binding lost. The user must remove the
+  extra folders in DSH's Edit workspace dialog first.
 - `lstat(path)`: `ENOENT` → not a blocker; the plan deletes the registration only
   (`WORKSPACE_MISSING` warning). A missing directory takes that registration-only path and short-circuits
   the rest of this section: it has no directory whose state can change, so the canonical-path,
@@ -877,7 +917,10 @@ Re-run at plan time and again at admission:
   protected path are compared (lexical and `realpath`), so a symlinked home cannot hide it.
 - The target must not contain the configured trash root: deleting it would destroy recoverable data.
 - Another **registered** workspace nested inside the target is unreviewed collateral: the plan warns
-  (`WORKSPACE_CONTAINS_WORKSPACE`) and permanent mode blocks with the same code.
+  (`WORKSPACE_CONTAINS_WORKSPACE`) and permanent mode blocks with the same code. On DSH 0.4 this
+  compares the target's main directory with **every** directory of every other workspace's default
+  environment (main and extras), so a nested extra folder is found too; equal main directories also
+  count as containment.
 - `mode === 'permanent'` with `config.allowPermanentDeletion === false` → the whole plan call fails
   top-level with `PERMANENT_DISABLED` (no plan object); it applies to session-only permanent plans too,
   because it is a deployment capability rather than a property of one target.
@@ -901,6 +944,8 @@ session the reviewed `force` plan will close before deleting its log, or whose l
 process holds; §4.3/§5.2). The git warnings are produced only
 when `gitSafetyCheck` is on: the probe is read-only and bounded (3 s, output cap), skips non-repositories
 and a missing `git` binary silently, and never changes a blocker into an allow or vice versa.
+`WORKSPACE_CONTAINS_WORKSPACE` is computed against every directory of each other workspace's default
+environment on DSH 0.4, not just its main directory.
 
 A trash restore reports its best-effort registry failures as `warnings` entries of the same
 `{ code, message }` shape (§4.5): `RESTORE_REGISTER_UNSUPPORTED`, `RESTORE_REGISTER_FAILED`,
@@ -1161,6 +1206,9 @@ are written from the registry snapshot taken immediately before the sets are dro
 for the matching kind. A v1 entry (0.6.2 and earlier) stays listable, restorable and purgeable: this
 build reads versions 1 and 2, writes 2, and never rewrites an existing entry's metadata (a 0.6.2 Host
 reading a v2 entry treats it as unreadable — downgrades should restore v2 entries first).
+A workspace-dir entry's `originalPath` is the workspace's main directory; restoring it registers the
+workspace again with that one directory. A workspace with additional environment directories is never
+trashed or purged because §5.3 blocks it first.
 
 The optional `bytesTruncated` flag records a lower bound when a complete directory walk was
 unavailable. For a session whose review used the main log size, a bounded walk measures the whole
@@ -1212,6 +1260,10 @@ and are enforced by the tool's own argument validation instead.
 Output schema: object with `workspaces` (array), `sessions` (array), `trash` (object, with `overRetention`/`overCapacity` since 0.6.5), `deferred` (object `{count, retained, lastRun}` since 0.6.5; `lastRun` is `{at, results}` or null), `notes`
 (array of strings), all required. `render` returns one text content block: a short Markdown
 summary (counts, total bytes, the largest three targets, the note that deletion is user-only).
+Each workspace row carries `path` (the main directory) and `extraPaths` (additional directories of its
+default environment, an array since 0.7.0). When any shown workspace has extra folders, a note explains
+that the plugin's workspace target covers only the main directory and those workspaces remain blocked
+until the extra folders are removed from the workspace.
 
 ## 7. Client: module shape
 
@@ -1256,7 +1308,7 @@ window.__ModuleLoader__.load({
    - Reading `target.value` twice is a bug: the registry passes the *value*, so implement
      `resolve(target)` against the plain `{ sessionId, displayTitle }` / `{ workspaceId, path, displayTitle }`.
 
-6. **Workspace header toggle (0.7.0)** — one icon button in the DSH sidebar's Workspaces header,
+6. **Workspace header toggle (0.6.9)** — one icon button in the DSH sidebar's Workspaces header,
    labelled and tooltipped `展开全部项目` / `收起全部项目` (`sidebar.expandAllProjects` /
    `sidebar.collapseAllProjects`). Only one state exists at a time: the button paints and labels
    itself `collapse-all` while any rendered workspace group row
@@ -1585,7 +1637,7 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   (localized status/code, Host reason for unknown codes). After a successful cancel focus moves to the
   banner toggle (or the page heading when the banner disappears) and the announcement lives in a
   persistent page-level live region.
-- Workspaces tab: one row per workspace — title, canonical path (mono, middle-ellipsis),
+- Workspaces tab: one row per workspace — title, canonical path (the main directory, mono, middle-ellipsis),
   a Session count computed from the loaded Session catalog including inherited subagent membership,
   a relative size bar (unknown size → per-row `测量`; missing directory → `—`), state badge
   (`缺失`/`不安全`), and a `删除…` button that opens the dialog. A non-zero count is a link that
@@ -1596,6 +1648,9 @@ A `settings.section` page titled "存储清理" with four tabs: **工作区**, *
   reaches the cap. Workspace search and sort live in the page store and survive tab switches within
   the open page; an active search shows a count line with a clear-search action, and sorting by size
   explains when there is nothing measured yet.
+  When the row has `extraPaths`, a muted second line shows `另含 n 个目录` / `n additional folders` and
+  the extra paths in its tooltip; such a row is normally `不安全` and `不可删除` with the localized
+  `WORKSPACE_HAS_EXTRA_DIRECTORIES` reason.
 - Sessions tab: one row per session — title (fall back to `cwd` + short id), created date, a
   relative size bar with the snapshot hint and a per-row `测量` control (shared-storage rows explain
   why it is unavailable), badges for `运行中` / `已打开` / `归档` / `置顶` / `子代理` / `不可删除`, a

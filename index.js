@@ -1020,6 +1020,12 @@ function createInventoryTool(engine) {
       }
       if (totalWorkspaces > parsed.limit) notes.push(`Only the first ${parsed.limit} of ${totalWorkspaces} workspaces are shown.`)
       if (totalSessions > parsed.limit) notes.push(`Only the first ${parsed.limit} of ${totalSessions} sessions are shown.`)
+      const extraDirectoryWorkspaces = workspaces.filter((row) => Array.isArray(row.extraPaths) && row.extraPaths.length > 0).length
+      if (extraDirectoryWorkspaces > 0) {
+        notes.push(
+          `${extraDirectoryWorkspaces} workspace(s) list additional folders beyond their main directory; this plugin's workspace target covers only the main directory, and those workspaces stay blocked from deletion until the extra folders are removed from the workspace.`,
+        )
+      }
 
       return {
         workspaces: workspaces.slice(0, parsed.limit).map(projectWorkspaceRow),
@@ -1053,6 +1059,7 @@ function projectWorkspaceRow(row) {
   return {
     id: String(row.id ?? ''),
     path: String(row.path ?? ''),
+    extraPaths: Array.isArray(row.extraPaths) ? row.extraPaths.map(String) : [],
     title: String(row.title ?? ''),
     state: String(row.state ?? 'ok'),
     sessionCount: typeof row.sessionCount === 'number' ? row.sessionCount : 0,
@@ -1135,6 +1142,7 @@ function inventoryOutputSchema() {
           properties: {
             id: { type: 'string' },
             path: { type: 'string' },
+            extraPaths: { type: 'array', items: { type: 'string' } },
             title: { type: 'string' },
             state: { type: 'string' },
             sessionCount: { type: 'integer' },
@@ -1144,7 +1152,7 @@ function inventoryOutputSchema() {
             hasGit: { type: 'boolean' },
             blockerCodes,
           },
-          required: ['id', 'path', 'title', 'state', 'sessionCount', 'sessionsInside', 'bytes', 'deletable', 'hasGit', 'blockerCodes'],
+          required: ['id', 'path', 'extraPaths', 'title', 'state', 'sessionCount', 'sessionsInside', 'bytes', 'deletable', 'hasGit', 'blockerCodes'],
           additionalProperties: false,
         },
       },

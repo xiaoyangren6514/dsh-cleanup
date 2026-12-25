@@ -1572,6 +1572,40 @@ describe('cleanup_inventory tool', () => {
     assert.ok(value.notes.some((note) => /truncated at 2000 entries/.test(note)))
     await dispose()
   })
+
+  test('projects DSH 0.4 extraPaths and notes why a multi-folder workspace is blocked', async () => {
+    const world = await makeWorld()
+    const extraDir = path.join(world.root, 'extra-dir')
+    await fsp.mkdir(extraDir, { recursive: true })
+    const envId = 'env-ws1'
+    const environment = {
+      id: envId,
+      resources: [
+        { kind: 'dir', path: world.workspaceDir },
+        { kind: 'dir', path: extraDir },
+      ],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }
+    world.entities.set('ws1', { id: 'ws1', defaultEnvironmentId: envId, title: 'proj', sessionIds: ['s1'] })
+    world.registry.environments = {
+      get: () => environment,
+      require: () => environment,
+      mainDirectory: () => world.workspaceDir,
+    }
+    const captured = []
+    const toolsService = makeToolsService(captured, [])
+    const { dispose } = startPlugin(world, { toolsService })
+    const [tool] = captured
+    const value = await tool.execute({})
+    validateSchema(tool.output.schema, value)
+    assert.deepEqual(value.workspaces[0].extraPaths, [extraDir])
+    assert.equal(value.workspaces[0].path, world.workspaceDir)
+    assert.equal(value.workspaces[0].deletable, false)
+    assert.ok(value.workspaces[0].blockerCodes.includes('WORKSPACE_HAS_EXTRA_DIRECTORIES'))
+    assert.ok(value.notes.some((note) => /additional folders beyond their main directory/.test(note)))
+    await dispose()
+  })
 })
 
 // #endregion

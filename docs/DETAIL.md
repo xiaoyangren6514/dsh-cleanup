@@ -15,16 +15,17 @@ kind: "package-bundle"
 
 DSH 本身对工作区只做「移除注册」——目录、文件与会话历史都留在磁盘上；对会话只有「归档」，没有删除。`dsh-cleanup` 补上这一段，同时把破坏面收窄：目标只能用 DSH 的身份指定、绝不用任意路径；每次删除都经过计划、复核与确认；默认结果是可恢复的回收站。
 
-- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.6.9。
+- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.7.0。
 - 仓库：<https://github.com/xiaoyangren6514/dsh-cleanup>
 - 许可证：MIT © 2026 fly
-- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4
+- 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4 / 0.4.0-alpha.1
 
 ## 能做什么
 
 | 能力 | 位置 |
 |---|---|
-| 删除一个已注册的工作区目录（递归） | 侧栏工作区右键 → **删除工作区目录…** |
+| 删除一个已注册工作区的主目录（递归）；DSH 0.4 工作区若还登记了其他目录则拒绝 | 侧栏工作区右键 → **删除工作区目录…** |
+| 显示 DSH 0.4 工作区的附加环境目录并说明为何拒绝删除 | 设置 → 存储清理 → 工作区（主路径下方） |
 | 删除一个会话（含子代理会话日志） | 侧栏会话右键 → **删除会话…** |
 | 清空一个工作区的全部会话记录（保留目录与注册） | 侧栏工作区右键 → **清空工作区会话…** |
 | 侧栏「工作区」标题旁一键**展开全部项目** / **收起全部项目**（一个按状态切换的图标按钮，悬停提示） | 左侧栏「工作区」标题栏 |
@@ -84,7 +85,7 @@ Host 平台有目录打开器时（macOS、Windows、Linux；`inventory.capabili
 
 在左侧栏「工作区」标题的搜索按钮之后、视图选项和添加工作区按钮之前，插件放入了一个图标按钮，按当前状态在 **展开全部项目** 与 **收起全部项目** 之间切换：只要侧栏里有一个已渲染的项目分组（包括「未分组」分组）处于展开状态就显示「收起全部项目」，否则显示「展开全部项目」，两者不会同时出现。悬停或键盘聚焦会显示同名提示；点击后把当前 DSH 工作区浏览器里所有工作区分组（包括「未分组」和「按工作区树」中的嵌套工作区）设为展开或收起，并立即写回 DSH 自己的视图状态，所以刷新后仍然保持。按钮只在宽屏且按工作区 / 工作区树分组时显示；单列表模式、折叠后的侧栏轨道以及拿不到工作区浏览器状态时不会出现，搜索展开时它会随标题操作区一起隐藏。按工作区树分组时，状态以实际渲染的分组行为准：被折叠父工作区下面的嵌套工作区没有渲染，它们内部保留的展开状态不会单独触发「收起全部项目」。它由插件的客户端生命周期管理，插件卸载或热重载时会连同提示和事件监听一起移除。
 
-DSH 0.3.0 的工作区标题没有提供动作插槽，所以这是 DOM 边缘的集成：按钮挂到标题的原生操作区，当前显示「展开」还是「收起」由已渲染分组行的 `aria-expanded` 决定（通过 MutationObserver 跟随变化），展开状态通过 `ctx.slots.entries('sidebar.workspaces')` 暴露的 `dsh-client-ui-workspace` 视图 store 的 `setGroupExpanded` 动作控制；不模拟点击，也不写入额外的本地状态。缺失标题或 store 时按钮会隐藏；DSH 若改变标题操作区、分组行的标记或这个 store 接口，需要随 DSH 版本更新适配。
+DSH 0.3.0 与 0.4.0 的工作区标题没有提供动作插槽，所以这是 DOM 边缘的集成：按钮挂到标题的原生操作区，当前显示「展开」还是「收起」由已渲染分组行的 `aria-expanded` 决定（通过 MutationObserver 跟随变化），展开状态通过 `ctx.slots.entries('sidebar.workspaces')` 暴露的 `dsh-client-ui-workspace` 视图 store 的 `setGroupExpanded` 动作控制；不模拟点击，也不写入额外的本地状态。缺失标题或 store 时按钮会隐藏；DSH 若改变标题操作区、分组行的标记或这个 store 接口，需要随 DSH 版本更新适配。
 
 ### 存储清理页体验
 
@@ -142,7 +143,7 @@ DSH 0.3.0 的工作区标题没有提供动作插槽，所以这是 DOM 边缘�
 
 ### 4. 只删已注册、路径未漂移的目标
 
-工作区目录只能通过 DSH 注册表里的工作区 id 删除。执行前会重新 `lstat` + `realpath`，路径必须仍等于注册表保存的规范路径；符号链接或被替换的目录一律拒绝。静态路径策略还会拒绝文件系统根目录、家目录、`~/.dsh`、Host 进程工作目录**及其祖先目录**、回收站自身、包含 `~/.dsh` 的路径，以及层级过浅、不可能是项目的路径。
+工作区目录只能通过 DSH 注册表里的工作区 id 删除。DSH 0.4 从默认环境解析主目录（`environments.mainDirectory`），0.3 及更早来自 `Workspace.path`；执行前会重新 `lstat` + `realpath`，路径必须仍等于解析出的规范路径，符号链接或被替换的目录一律拒绝。若 DSH 0.4 的环境还登记了其他目录，则拒绝删除并说明原因，而不是只删主目录、留下失去注册的目录。静态路径策略还会拒绝文件系统根目录、家目录、`~/.dsh`、Host 进程工作目录**及其祖先目录**、回收站自身、包含 `~/.dsh` 的路径，以及层级过浅、不可能是项目的路径。
 
 因此「能删的东西」的集合 = 「DSH 认识它」∩「文件系统此刻仍然同意」，并在执行时重新检查。
 
@@ -165,10 +166,10 @@ DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.6.9
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# 从 GitHub 安装已打标签的 0.6.9 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.9
+# 从 GitHub 安装已打标签的 0.7.0 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -184,7 +185,8 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 
 ## 环境与兼容性
 
-- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1 与 0.3.0-rc.4** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.4.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（`settings.section` 的 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、`contextMenu.icon` 的 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致。
+- **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1、0.3.0-rc.4 与 0.4.0-alpha.1** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.4.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（`settings.section` 的 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、`contextMenu.icon` 的 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致。
+- **DSH 0.4.0-alpha.1（0.7.0）**：工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，环境不可读以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止；盘点、计划、执行、测量、打开文件夹、回收站恢复与延迟队列共用同一解析。0.7.0 在运行 0.4.0-alpha.1 的 web profile 中、经插件管理器触发 profile 重组后实测：9 个已注册工作区全部返回真实主目录与 `extraPaths`，只读计划成功且无 blocker；浏览器半部由 DOM 测试覆盖。`engines.dsh` 仍为 `>=0.2.2-alpha.3 <0.4.0`：DSH 使用 `includePrerelease` 匹配，因此 0.4.0 的预发布版（包括 0.4.0-alpha.1）会被接受，0.4.0 正式版不在本版声明范围内，需要另行验证并调整上限。
 - Host 半部需要 **Node.js ≥ 20**。
 - **Web 界面**——浏览器半部通过 DSH 客户端模块加载器与 `shell.overlay`、`settings.section`、`contextMenu.*` 扩展点注册。
 - **macOS（`darwin`）、Linux 与 Windows（`win32`）**——`dsh.bundle.platforms: ["darwin", "linux", "win32"]`。Windows 上使用盘符根与反斜杠路径：盘符根（`C:\`）、系统目录（`C:\Windows`、`Program Files`、`ProgramData`）与家目录的上级都受保护，路径比较按不区分大小写处理，目录层级按「相对盘符根的段数」计算，因此 `C:\proj` 与 `/proj` 一样被视为顶层目录而拒绝。映射为符号链接的 junction 与符号链接同等拒绝。POSIX 专属的权限用例在 Windows 上跳过。这些 Windows 语义已实现并有单元测试覆盖，但本版本只在 macOS 上做过完整验证（见[已知限制](#已知限制)）。
@@ -208,6 +210,8 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 ## 已知限制
 
 下面这些是 DSH 或本版本插件的性质，不是待修的 bug：
+
+- **DSH 0.4 的多目录工作区由本版本拒绝，而不是部分删除。** 工作区默认环境可以登记多个目录；0.7.0 的工作区目标始终只覆盖默认环境的主目录。发现额外目录时以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止（即使主目录已缺失也一样），需要先在 DSH 的「编辑工作区」中移除这些目录（不会删除磁盘内容），再回来删除主目录；环境本身或目录列表读不到时以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止，绝不猜测要删哪个目录。
 
 - **延迟队列的部分执行有边界。** 只有能明确归因到排队根目标的 blocker 才能拆分；扫入的子代理日志、跨进程写租约命中的非根目标会让整条保持原样。队列写失败时删除已经发生，结果带 `persistenceError`，无法回滚。
 - **审计健康是进程内状态。** `writeFailures/lastError` 由当前 Host 的审计实例统计，重启后归零；「最近删除」只能证明本进程的健康，不能证明历史每一次删除都被记录。

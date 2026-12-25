@@ -195,9 +195,13 @@ async function makeWorld(spec = {}) {
   const workspaceDirs = new Map()
   /** @type {object[]} */
   const workspaceSpecs = []
+  const workspaceFormat = spec.workspaceFormat === 'env' ? 'env' : 'path'
 
   for (const workspace of spec.workspaces ?? []) {
     const dir = workspace.dir ?? path.join(root, 'workspaces', workspace.id)
+    const extraDirs = Array.isArray(workspace.extraDirs)
+      ? workspace.extraDirs.filter((entry) => typeof entry === 'string' && entry !== '')
+      : []
     if (workspace.create !== false) {
       await fsp.mkdir(dir, { recursive: true })
       for (const [relative, content] of Object.entries(workspace.files ?? {})) {
@@ -206,14 +210,32 @@ async function makeWorld(spec = {}) {
         await fsp.writeFile(filePath, content)
       }
       if (workspace.git === true) await fsp.mkdir(path.join(dir, '.git'), { recursive: true })
+      for (const extraDir of extraDirs) await fsp.mkdir(extraDir, { recursive: true })
     }
     workspaceSpecs.push({
       id: workspace.id,
       path: workspace.registryPath ?? dir,
+      extraPaths: extraDirs,
+      envId: workspaceFormat === 'env' ? `env-${workspace.id}` : null,
       title: workspace.title ?? workspace.id,
       sessionIds: workspace.sessionIds ?? [],
     })
     workspaceDirs.set(workspace.id, dir)
+  }
+
+  /** @type {Map<string, object>} */
+  const environments = new Map()
+  for (const workspace of workspaceSpecs) {
+    if (workspaceFormat !== 'env') continue
+    environments.set(workspace.envId, {
+      id: workspace.envId,
+      resources: [
+        { kind: 'dir', path: workspace.path },
+        ...workspace.extraPaths.map((extraPath) => ({ kind: 'dir', path: extraPath })),
+      ],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })
   }
 
   /** @type {Map<string, object>} */
@@ -251,26 +273,28 @@ async function makeWorld(spec = {}) {
 
   /**
    * The shipped Workspace entity surface a trash restore uses: ordered `sessionIds`, member
-   * attach, and DOM-like session reordering. The fake validates the session's stored header cwd and
-   * the log's presence the way the live entity does, so restoring a workspace before its session
-   * entries cannot pretend the members were attached.
-   * @param {{ id: string, path: string, title: string, sessionIds: string[] }} record - entity row.
+   * attach, and DOM-like session reordering. The DSH 0.3 fake validates the session's stored
+   * header cwd and the log's presence; the DSH 0.4 fake attaches any existing session and checks
+   * only the log's presence, matching the environment-era membership rule.
+   * @param {{ id: string, path: string, title: string, sessionIds: string[], envId?: string | null }} record - entity row.
    * @returns {object}
    */
   function makeWorkspaceEntity(record) {
     const entity = {
       id: record.id,
-      path: record.path,
+      ...(workspaceFormat === 'env' ? { defaultEnvironmentId: record.envId } : { path: record.path }),
       title: record.title,
       sessionIds: [...record.sessionIds],
       async attachSession(sessionId) {
         registryCalls.push(['attachSession', record.id, sessionId])
         const snapshot = snapshots.get(sessionId)
         if (snapshot === undefined) throw new Error(`unknown session '${sessionId}'`)
-        const cwd = snapshot.header?.cwd
-        if (typeof cwd !== 'string') throw new Error(`session '${sessionId}' carries no cwd`)
-        if (path.resolve(cwd) !== path.resolve(entity.path)) {
-          throw new Error(`session '${sessionId}' cwd resolves to '${cwd}'`)
+        if (workspaceFormat !== 'env') {
+          const cwd = snapshot.header?.cwd
+          if (typeof cwd !== 'string') throw new Error(`session '${sessionId}' carries no cwd`)
+          if (path.resolve(cwd) !== path.resolve(record.path)) {
+            throw new Error(`session '${sessionId}' cwd resolves to '${cwd}'`)
+          }
         }
         const locationPath = snapshot.location?.path
         if (typeof locationPath === 'string') {
@@ -310,6 +334,9 @@ async function makeWorld(spec = {}) {
 
   /** @type {unknown[][]} */
   const registryCalls = []
+  const workspaceMainPath = (entity) => workspaceFormat === 'env'
+    ? environments.get(entity?.defaultEnvironmentId)?.resources?.[0]?.path
+    : entity?.path
   /** Rebuild the registry order while keeping the same Map instance (tests hold a reference). */
   const rebuildEntityOrder = (order) => {
     const rows = order.map((id) => [id, entities.get(id)])
@@ -322,20 +349,34 @@ async function makeWorld(spec = {}) {
     get: (id) => entities.get(id),
     delete: async (id) => {
       registryCalls.push(['delete', id])
+      const entity = entities.get(id)
+      if (entity?.defaultEnvironmentId !== undefined) environments.delete(entity.defaultEnvironmentId)
       entities.delete(id)
     },
     create: async (workspacePath, title) => {
       registryCalls.push(['create', workspacePath, title ?? null])
       for (const entity of entities.values()) {
-        if (path.resolve(entity.path) === path.resolve(workspacePath)) return entity
+        const existingMain = workspaceMainPath(entity)
+        if (typeof existingMain === 'string' && path.resolve(existingMain) === path.resolve(workspacePath)) return entity
       }
       restoredWorkspaceSeq += 1
       const id = `restored-ws-${restoredWorkspaceSeq}`
+      let envId = null
+      if (workspaceFormat === 'env') {
+        envId = `env-${id}`
+        environments.set(envId, {
+          id: envId,
+          resources: [{ kind: 'dir', path: workspacePath }],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        })
+      }
       const entity = makeWorkspaceEntity({
         id,
         title: title ?? path.basename(workspacePath),
         path: workspacePath,
         sessionIds: [],
+        envId,
       })
       // The live registry prepends a newly created workspace to the durable order.
       const existingOrder = [...entities.keys()]
@@ -369,6 +410,32 @@ async function makeWorld(spec = {}) {
     archivedSessionIds: [...(spec.archived ?? [])],
     pinnedSessionIds: [...(spec.pinned ?? [])],
   }
+  if (workspaceFormat === 'env') {
+    const requireEnvironment = (id) => {
+      const environment = environments.get(id)
+      if (environment === undefined) throw new Error(`unknown environment '${id}'`)
+      return environment
+    }
+    registry.environments = {
+      get: (id) => environments.get(id),
+      require: requireEnvironment,
+      mainDirectory: (id) => {
+        const environment = requireEnvironment(id)
+        const main = Array.isArray(environment.resources) ? environment.resources[0] : undefined
+        if (main === undefined || main.kind !== 'dir' || typeof main.path !== 'string') {
+          throw new Error(`environment '${id}' has no main directory`)
+        }
+        return main.path
+      },
+      setResources: async (id, resources) => {
+        const environment = requireEnvironment(id)
+        environment.resources = resources.map((resource) => ({ ...resource }))
+        environment.updatedAt = '2026-01-01T00:00:00.000Z'
+        return environment
+      },
+      unavailable: async () => [],
+    }
+  }
   const persistence = {
     list: async () => [...snapshots.values()],
     stat: async (id) => snapshots.get(id),
@@ -383,6 +450,8 @@ async function makeWorld(spec = {}) {
     settingsFile: path.join(stateDir, 'settings.json'),
     auditFile: path.join(stateDir, 'audit.jsonl'),
     entities,
+    environments,
+    workspaceFormat,
     workspaceDirs,
     snapshots,
     sessionDirs,
@@ -394,6 +463,18 @@ async function makeWorld(spec = {}) {
     clock: makeClock(spec.startClock ?? 1_000_000),
     entity(id) {
       return entities.get(id)
+    },
+    setWorkspaceMainPath(id, newPath) {
+      const entity = entities.get(id)
+      if (workspaceFormat === 'env' && entity?.defaultEnvironmentId !== undefined) {
+        const environment = environments.get(entity.defaultEnvironmentId)
+        if (environment !== undefined) {
+          environment.resources[0] = { kind: 'dir', path: newPath }
+          environment.updatedAt = '2026-01-01T00:00:00.000Z'
+        }
+        return
+      }
+      if (entity !== undefined) entity.path = newPath
     },
     snapshot(id) {
       return snapshots.get(id)
@@ -534,6 +615,7 @@ describe('inventory', () => {
     assert.deepEqual(Object.keys(workspace).sort(), [
       'blockerCodes',
       'deletable',
+      'extraPaths',
       'hasGit',
       'id',
       'liveSessions',
@@ -546,6 +628,7 @@ describe('inventory', () => {
     ])
     assert.equal(workspace.id, 'ws1')
     assert.equal(workspace.path, world.dirOf('ws1'))
+    assert.deepEqual(workspace.extraPaths, [])
     assert.equal(workspace.title, 'proj')
     assert.equal(workspace.state, 'ok')
     assert.equal(workspace.stateCode, null)
@@ -8836,3 +8919,351 @@ describe('deferred claim liveness and startup snapshots (0.6.5 integration)', ()
     await assertGone(world.dirOfSession('s2'), 'the replacement applies on the next start')
   })
 })
+
+// #region DSH 0.4 workspace environments (0.7.0) -----------------------------------------------
+
+describe('DSH 0.4 workspace environments (0.7.0)', () => {
+  /**
+   * Add one directory to a workspace's default environment, optionally inside a chosen path.
+   * @param {object} world - test world.
+   * @param {string} workspaceId - workspace id.
+   * @param {{ directory?: string, files?: Record<string, string> }} [options]
+   * @returns {Promise<string>} the added directory.
+   */
+  const addExtraDirectory = async (world, workspaceId, options = {}) => {
+    const entity = world.entity(workspaceId)
+    const environment = world.environments.get(entity.defaultEnvironmentId)
+    const directory = typeof options.directory === 'string'
+      ? options.directory
+      : path.join(world.root, `extra-${workspaceId}-${environment.resources.length}`)
+    await fsp.mkdir(directory, { recursive: true })
+    for (const [name, content] of Object.entries(options.files ?? {})) {
+      await fsp.writeFile(path.join(directory, name), content)
+    }
+    environment.resources.push({ kind: 'dir', path: directory })
+    return directory
+  }
+
+  test('resolves an environment-backed workspace from its default environment main directory', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['s1'], files: { 'a.txt': 'x' } }],
+      sessions: [{ id: 's1' }],
+    })
+    world.snapshot('s1').header.cwd = world.dirOf('ws1')
+    const engine = world.engine()
+    const response = await engine.inventory()
+    assertPureJson(response)
+    const [workspace] = response.workspaces
+    assert.equal('path' in world.entity('ws1'), false, 'the 0.4 entity carries no directory of its own')
+    assert.equal(workspace.path, world.dirOf('ws1'))
+    assert.deepEqual(workspace.extraPaths, [])
+    assert.equal(workspace.state, 'ok')
+    assert.equal(workspace.stateCode, null)
+    assert.equal(workspace.deletable, true)
+    assert.equal(workspace.sessionCount, 1)
+    assert.equal(workspace.sessionsInside, 1)
+  })
+
+  test('blocks a workspace whose environment lists additional directories, before any mutation', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', files: { 'a.txt': 'x' } }],
+    })
+    const extraPath = await addExtraDirectory(world, 'ws1')
+    const engine = world.engine()
+    const [workspace] = (await engine.inventory()).workspaces
+    assert.equal(workspace.path, world.dirOf('ws1'))
+    assert.deepEqual(workspace.extraPaths, [extraPath])
+    assert.equal(workspace.state, 'unsafe')
+    assert.equal(workspace.stateCode, 'WORKSPACE_HAS_EXTRA_DIRECTORIES')
+    assert.equal(workspace.deletable, false)
+    assert.deepEqual(workspace.blockerCodes, ['WORKSPACE_HAS_EXTRA_DIRECTORIES'])
+
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['WORKSPACE_HAS_EXTRA_DIRECTORIES'])
+    assert.equal(plan.blockers[0].workspaceId, 'ws1')
+    assert.equal(plan.items[0].path, world.dirOf('ws1'))
+    assertFail(await engine.execute({ planId: plan.planId }), 'STATE_CHANGED')
+    await assertExists(path.join(world.dirOf('ws1'), 'a.txt'), 'the main directory survives')
+    await assertExists(extraPath, 'the extra directory survives')
+    assert.equal(world.entities.has('ws1'), true)
+    assert.deepEqual(await trashEntries(world), [])
+  })
+
+  test('keeps blocking a workspace with additional directories when its main directory is missing', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'gone', create: false }],
+    })
+    const extraPath = await addExtraDirectory(world, 'ws1')
+    const engine = world.engine()
+    const [workspace] = (await engine.inventory()).workspaces
+    assert.equal(workspace.state, 'missing')
+    assert.equal(workspace.stateCode, 'WORKSPACE_MISSING')
+    assert.deepEqual(workspace.extraPaths, [extraPath])
+    assert.equal(workspace.deletable, false)
+    assert.deepEqual(workspace.blockerCodes, ['WORKSPACE_HAS_EXTRA_DIRECTORIES'])
+
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['WORKSPACE_HAS_EXTRA_DIRECTORIES'])
+    assert.ok(plan.warnings.some((entry) => entry.code === 'WORKSPACE_MISSING'))
+    assertFail(await engine.execute({ planId: plan.planId }), 'STATE_CHANGED')
+    assert.equal(world.entities.has('ws1'), true)
+    await assertExists(extraPath)
+  })
+
+  test('fails closed when an environment-backed workspace environment cannot be read', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', files: { 'a.txt': 'x' } }],
+    })
+    world.registry.environments.require = () => {
+      throw new Error('environment store broken')
+    }
+    const engine = world.engine()
+    const [workspace] = (await engine.inventory()).workspaces
+    assert.equal(workspace.path, world.dirOf('ws1'), 'the main directory is still shown')
+    assert.equal(workspace.state, 'unsafe')
+    assert.equal(workspace.stateCode, 'WORKSPACE_ENVIRONMENT_UNREADABLE')
+    assert.equal(workspace.deletable, false)
+    assert.deepEqual(workspace.extraPaths, [])
+
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.deepEqual(plan.blockers.map((entry) => entry.code), ['WORKSPACE_ENVIRONMENT_UNREADABLE'])
+    assertFail(await engine.execute({ planId: plan.planId }), 'STATE_CHANGED')
+    await assertExists(path.join(world.dirOf('ws1'), 'a.txt'))
+    assert.equal(world.entities.has('ws1'), true)
+  })
+
+  test('fails closed when the environment store is missing or the main directory cannot be resolved', async () => {
+    const missingStore = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1' }],
+    })
+    delete missingStore.registry.environments
+    const missingStoreEngine = missingStore.engine()
+    const [missingStoreRow] = (await missingStoreEngine.inventory()).workspaces
+    assert.equal(missingStoreRow.stateCode, 'WORKSPACE_ENVIRONMENT_UNREADABLE')
+    assert.equal(missingStoreRow.deletable, false)
+    const blockedPlan = planOf(await missingStoreEngine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.deepEqual(blockedPlan.blockers.map((entry) => entry.code), ['WORKSPACE_ENVIRONMENT_UNREADABLE'])
+
+    const brokenMain = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1' }],
+    })
+    brokenMain.registry.environments.mainDirectory = () => {
+      throw new Error('main directory is gone')
+    }
+    const opener = makeOpener()
+    const brokenEngine = brokenMain.engine({ openDirectory: opener.openDirectory })
+    const [brokenRow] = (await brokenEngine.inventory()).workspaces
+    assert.equal(brokenRow.path, '')
+    assert.equal(brokenRow.stateCode, 'WORKSPACE_ENVIRONMENT_UNREADABLE')
+    const error = assertFail(await brokenEngine.open({ kind: 'workspace', id: 'ws1' }), 'WORKSPACE_ENVIRONMENT_UNREADABLE')
+    assert.match(error.message, /environment/i)
+    assert.deepEqual(opener.calls, [], 'nothing is opened when the directory cannot be proven')
+  })
+
+  test('nested workspace detection covers every directory of another workspace environment', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [
+        { id: 'outer', title: 'outer', files: { 'o.txt': 'x' } },
+        { id: 'inner', title: 'inner', files: { 'i.txt': 'y' } },
+      ],
+    })
+    const nestedExtra = await addExtraDirectory(world, 'inner', {
+      directory: path.join(world.dirOf('outer'), 'inner-extra'),
+    })
+    const engine = world.engine()
+    const trashPlan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'outer' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    const nested = trashPlan.warnings.filter((entry) => entry.code === 'WORKSPACE_CONTAINS_WORKSPACE')
+    assert.equal(nested.length, 1, 'the second workspace is found through its extra directory')
+    assert.match(nested[0].message, /inner/)
+    assert.ok(nested[0].message.includes(nestedExtra), 'the warning names the directory it found')
+
+    const permanentPlan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'outer' }],
+      mode: 'permanent',
+      includeSessions: false,
+    }))
+    assert.ok(permanentPlan.blockers.some((entry) => entry.code === 'WORKSPACE_CONTAINS_WORKSPACE'))
+  })
+
+  test('warns and blocks permanent deletion when two workspaces share one main directory', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'first', title: 'First' }, { id: 'second', title: 'Second' }],
+    })
+    const shared = world.dirOf('first')
+    world.environments.get(world.entity('second').defaultEnvironmentId).resources = [
+      { kind: 'dir', path: shared },
+    ]
+    const engine = world.engine()
+    const trashPlan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'first' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    const nested = trashPlan.warnings.filter((entry) => entry.code === 'WORKSPACE_CONTAINS_WORKSPACE')
+    assert.equal(nested.length, 1, 'equality counts as containment for the collision warning')
+    assert.match(nested[0].message, /Second/)
+
+    const permanentPlan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'first' }],
+      mode: 'permanent',
+      includeSessions: false,
+    }))
+    assert.ok(permanentPlan.blockers.some((entry) => entry.code === 'WORKSPACE_CONTAINS_WORKSPACE'))
+  })
+
+  test('trash-deletes and restores an environment-backed workspace through its main directory', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', files: { 'a.txt': 'important' } }],
+    })
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.equal(plan.items[0].path, world.dirOf('ws1'))
+    const executed = await engine.execute({ planId: plan.planId })
+    assert.equal(executed.ok, true)
+    assert.equal(executed.result.items[0].status, 'trashed')
+    await assertGone(world.dirOf('ws1'))
+    assert.equal(world.entities.has('ws1'), false)
+    const entries = await trashEntries(world)
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].meta.originalPath, world.dirOf('ws1'))
+
+    const restored = await engine.trashRestore({ entryId: entries[0].entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(restored.reRegistered, true)
+    assert.equal(restored.restoredTo, world.dirOf('ws1'))
+    await assertExists(path.join(world.dirOf('ws1'), 'a.txt'))
+    const restoredWorkspace = [...world.entities.values()].find((entity) => entity.id !== 'ws1')
+    assert.ok(restoredWorkspace, 'the workspace is registered again')
+    assert.equal(
+      world.registry.environments.mainDirectory(restoredWorkspace.defaultEnvironmentId),
+      world.dirOf('ws1'),
+      'the restored registration owns an environment with the restored main directory',
+    )
+  })
+
+  test('restores recorded members on DSH 0.4 regardless of their cwd', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', sessionIds: ['s1'], files: { 'a.txt': 'x' } }],
+      sessions: [{ id: 's1', content: 's1\n' }],
+    })
+    // DSH 0.4 accounts a Session by id, not by whether its directory matches the workspace.
+    world.snapshot('s1').header.cwd = path.join(world.root, 'somewhere-else')
+    const engine = world.engine()
+    const plan = planOf(await engine.plan({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'trash',
+      includeSessions: false,
+    }))
+    assert.equal((await engine.execute({ planId: plan.planId })).ok, true)
+    const entry = (await trashEntries(world)).find((candidate) => candidate.meta?.kind === 'workspace-dir')
+    assert.ok(entry)
+    assert.deepEqual(entry.meta.workspaceState.sessionIds, ['s1'])
+
+    const restored = await engine.trashRestore({ entryId: entry.entryId })
+    assert.equal(restored.ok, true)
+    assert.equal(restored.reRegistered, true)
+    assert.deepEqual(restored.membersRestored, { total: 1, attached: 1, missing: 0, failed: 0 })
+    const restoredWorkspace = [...world.entities.values()].find((entity) => entity.id !== 'ws1')
+    assert.deepEqual(restoredWorkspace.sessionIds, ['s1'])
+  })
+
+  test('measures the environment main directory, never unlisted extras', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', files: { 'a.txt': '12345' } }],
+    })
+    await addExtraDirectory(world, 'ws1', { files: { 'huge.txt': 'x'.repeat(1000) } })
+    const engine = world.engine()
+    const measured = await engine.measure({ workspaceIds: ['ws1'] })
+    assert.equal(measured.ok, true)
+    assert.equal(measured.workspaces.ws1.bytes, 5)
+    assert.equal(measured.workspaces.ws1.files, 1)
+  })
+
+  test('protects additional environment directories from a conflicting cleanup state root', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', files: { 'a.txt': 'x' } }],
+    })
+    const extraPath = await addExtraDirectory(world, 'ws1')
+    const engine = world.engine()
+    for (const trashRoot of [extraPath, path.join(extraPath, 'trash')]) {
+      const response = await engine.settingsSet({ patch: { trashRoot } })
+      assert.equal(response.ok, false, `refused: ${trashRoot}`)
+      assert.equal(response.error.code, 'BAD_REQUEST')
+      assert.equal(response.error.details.reason, 'STATE_ROOT_REJECTED')
+    }
+    const good = path.join(world.root, 'elsewhere-trash')
+    assert.equal((await engine.settingsSet({ patch: { trashRoot: good } })).ok, true)
+  })
+
+  test('opens an environment-backed workspace through its main directory', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1' }],
+    })
+    const opener = makeOpener()
+    const engine = world.engine({ openDirectory: opener.openDirectory })
+    const response = await engine.open({ kind: 'workspace', id: 'ws1' })
+    assert.deepEqual(response, { ok: true, path: world.dirOf('ws1') })
+    assert.equal(opener.calls[0].dirPath, world.dirOf('ws1'))
+  })
+
+  test('a deferred permanent workspace deletion resolves and applies the environment main directory', async () => {
+    const world = await makeWorld({
+      workspaceFormat: 'env',
+      workspaces: [{ id: 'ws1', title: 'proj', files: { 'a.txt': 'keep' } }],
+    })
+    const expected = path.basename(world.dirOf('ws1'))
+    const queued = await world.engine().defer({
+      targets: [{ kind: 'workspace', id: 'ws1' }],
+      mode: 'permanent',
+      includeSessions: false,
+      confirmationText: expected,
+    })
+    assert.equal(queued.ok, true)
+    const outcome = await world.engine().runDeferred()
+    assert.equal(outcome.ran, true)
+    assert.equal(outcome.results[0].status, 'deleted')
+    assert.equal(outcome.results[0].mode, 'permanent')
+    await assertGone(world.dirOf('ws1'))
+    assert.equal(world.entities.has('ws1'), false)
+    assert.deepEqual(await trashEntries(world), [])
+  })
+})
+
+// #endregion

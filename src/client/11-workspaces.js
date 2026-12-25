@@ -112,6 +112,12 @@
             ),
             h('div', { className: 'dsh-cleanup-path', title: typeof row.path === 'string' ? row.path : '' },
               middleEllipsis(typeof row.path === 'string' ? row.path : '', 64)),
+            Array.isArray(row.extraPaths) && row.extraPaths.length > 0
+              ? h('div', {
+                className: 'dsh-cleanup-path dsh-cleanup-muted',
+                title: row.extraPaths.join('\n'),
+              }, plural(t, 'workspace.extraDirectories', row.extraPaths.length))
+              : null,
             h('div', { className: 'dsh-cleanup-item-meta' },
               count > 0
                 ? h('button', {

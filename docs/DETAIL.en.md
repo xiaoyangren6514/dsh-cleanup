@@ -15,16 +15,17 @@ kind: "package-bundle"
 
 DSH itself only unregisters a workspace — the folder, its files, and its Session history stay on disk — and Sessions can only be archived, never deleted. `dsh-cleanup` fills that gap while keeping the destructive surface narrow: targets are addressed by DSH identity, never by arbitrary path; every deletion is planned, reviewed, and confirmed; and the default outcome is a recoverable trash.
 
-- Package: `dsh-cleanup`. The source and the public npm package are both at 0.6.9.
+- Package: `dsh-cleanup`. The source and the public npm package are both at 0.7.0.
 - Repository: <https://github.com/xiaoyangren6514/dsh-cleanup>
 - License: MIT © 2026 fly
-- Tested with: DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4
+- Tested with: DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4 / 0.4.0-alpha.1
 
 ## What you get
 
 | Capability | Where it lives |
 |---|---|
-| Delete a registered workspace folder (recursive) | Sidebar workspace right-click → **Delete workspace folder…** |
+| Delete a registered workspace's main folder (recursive); a DSH 0.4 workspace that lists other folders is refused | Sidebar workspace right-click → **Delete workspace folder…** |
+| Show a DSH 0.4 workspace's additional environment folders and why a multi-folder delete is refused | Settings → Storage cleanup → Workspaces (under the main path) |
 | Delete a Session (with its subagent Session logs) | Sidebar Session right-click → **Delete Session…** |
 | Clear every Session log of a workspace (the folder and its registration stay) | Sidebar workspace right-click → **Clear workspace sessions…** |
 | One-click **Expand all projects** / **Collapse all projects** beside the sidebar Workspaces title (one state-aware icon toggle with a hover tooltip) | Left sidebar **Workspaces** header |
@@ -84,7 +85,7 @@ The call carries only a `kind` — `workspace`, `session`, `trash`, or `cache` �
 
 One icon button sits after the search control and before the view-options and add-workspace controls in the left sidebar's Workspaces header, switching between **Expand all projects** and **Collapse all projects** by state: it shows Collapse all projects while any rendered project group (Ungrouped included) is expanded, otherwise Expand all projects; the two never appear together. Hovering or keyboard-focusing it shows the same label as a tooltip; clicking it marks every workspace group in DSH's workspace browser (including Ungrouped and nested workspaces in Workspace-tree mode) as expanded or collapsed and writes that immediately into DSH's own view state, so the choice survives a reload. The toggle appears only in the wide, grouped views; the flat list, the collapsed rail and a missing live workspace-browser store hide it, and it hides with the header action cluster while the inline search is expanded. In Workspace-tree mode the state follows rendered groups: nested workspaces hidden under a collapsed parent do not by themselves make the toggle offer Collapse all projects. It lives under the plugin's client lifecycle: unloading or hot-reloading the plugin removes the button, tooltip, observers and listeners.
 
-DSH 0.3.0 offers no action slot in this header, so this is a DOM-edge integration: the button joins the header's native action cluster, its current Expand/Collapse state is read from the rendered group rows' `aria-expanded` attribute (followed with a MutationObserver), and expansion goes through the `setGroupExpanded` action of the `dsh-client-ui-workspace` view store exposed by `ctx.slots.entries('sidebar.workspaces')`. It neither simulates clicks nor keeps extra local state. A missing header or store hides the button; a DSH release that changes the header action cluster, those row markers or the store interface needs an update to this integration.
+DSH 0.3.0 and 0.4.0 offer no action slot in this header, so this is a DOM-edge integration: the button joins the header's native action cluster, its current Expand/Collapse state is read from the rendered group rows' `aria-expanded` attribute (followed with a MutationObserver), and expansion goes through the `setGroupExpanded` action of the `dsh-client-ui-workspace` view store exposed by `ctx.slots.entries('sidebar.workspaces')`. It neither simulates clicks nor keeps extra local state. A missing header or store hides the button; a DSH release that changes the header action cluster, those row markers or the store interface needs an update to this integration.
 
 ### Storage cleanup page experience
 
@@ -142,7 +143,7 @@ The permanent-deletion switch and the trash location are safety/path settings: e
 
 ### 4. Only registered, canonical targets
 
-A workspace folder can only be deleted through a workspace id from DSH's registry. Before execution the path is re-resolved (`lstat` + `realpath`) and must still equal the recorded canonical path; a symlink or a replaced directory is refused. A static path policy also refuses the filesystem root, the home directory, `~/.dsh`, the Host process working directory **and its ancestors**, the trash itself, paths containing `~/.dsh`, and paths that are too shallow to be a project.
+A workspace folder can only be deleted through a workspace id from DSH's registry. DSH 0.4 resolves the main folder from the default environment (`environments.mainDirectory`); older releases expose `Workspace.path`. Before execution the path is re-resolved (`lstat` + `realpath`) and must still equal that canonical path; a symlink or a replaced directory is refused. A workspace whose environment lists other folders is refused with an explanation instead of deleting the main folder and leaving the rest unregistered. A static path policy also refuses the filesystem root, the home directory, `~/.dsh`, the Host process working directory **and its ancestors**, the trash itself, paths containing `~/.dsh`, and paths that are too shallow to be a project.
 
 The set of deletable things is therefore the intersection of "DSH knows it" and "the filesystem still agrees", re-checked at execution time.
 
@@ -165,10 +166,10 @@ For Sessions opened in the current Host, the review dialog offers **Schedule del
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.6.9
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# Tagged 0.6.9 release on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.6.9
+# Tagged 0.7.0 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -184,7 +185,8 @@ DSH 0.2.2 (rc.1 / rc.2 / rc.3) ships **no official plugin market or index**. The
 
 ## Requirements and compatibility
 
-- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1 and 0.3.0-rc.4** tested; `engines.dsh: >=0.2.2-alpha.3 <0.4.0` is enforced before install/enable, and incompatible runtimes are refused rather than half-supported. rc.2 also added an exact-version plugin guard that disables plugins pinning exact `@deepseek-ai/*` peer requirements; this plugin declares only a semver range, so it stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance: rc.3 adds only one client slot, and the Host services / client seams this plugin uses are unchanged from rc.2, so no code change was needed. 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile: the bundle is active with no compatibility error, all three client slots (`settings.section` / `shell.overlay` / `contextMenu.icon`) are registered, and the inventory route answers; every relevant rc.1 contract was re-checked first (`sessionQuery` `observeSession`/`readSession`, the `sessionPersistence` snapshot including the SQLite no-`location` classification, the `workspaceRegistry` ordering APIs, the `storageDomain` `session_projcache` table, `agents`/`sessions`/`workingDirectory`, `tools.register`, `connection.fetch.register`, the `webserver` waterfall events, and the React 19 client runtime) and is unchanged from rc.3, so no code change was needed beyond widening the range — the previous `<0.3.0` bound admitted the 0.3.0 release candidates but would have refused the 0.3.0 release itself. 0.6.9 was checked against 0.3.0-rc.4 in the running web profile: the connected page reports all three client slots active (`settings.section` id `cleanup`, `shell.overlay` id `dsh-cleanup-dialog`, `contextMenu.icon` key `cleanup.trash`), and the Host `agents`/`sessions` surfaces used by force deletion still match (`create`/`resume`/`createFromData` returning an `AgentHandle` with `dispose`; `sessions.get`/`list`).
+- **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.4 and 0.4.0-alpha.1** tested; `engines.dsh: >=0.2.2-alpha.3 <0.4.0` is enforced before install/enable, and incompatible runtimes are refused rather than half-supported. rc.2 also added an exact-version plugin guard that disables plugins pinning exact `@deepseek-ai/*` peer requirements; this plugin declares only a semver range, so it stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance: rc.3 adds only one client slot, and the Host services / client seams this plugin uses are unchanged from rc.2, so no code change was needed. 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile: the bundle is active with no compatibility error, all three client slots (`settings.section` / `shell.overlay` / `contextMenu.icon`) are registered, and the inventory route answers; every relevant rc.1 contract was re-checked first (`sessionQuery` `observeSession`/`readSession`, the `sessionPersistence` snapshot including the SQLite no-`location` classification, the `workspaceRegistry` ordering APIs, the `storageDomain` `session_projcache` table, `agents`/`sessions`/`workingDirectory`, `tools.register`, `connection.fetch.register`, the `webserver` waterfall events, and the React 19 client runtime) and is unchanged from rc.3, so no code change was needed beyond widening the range — the previous `<0.3.0` bound admitted the 0.3.0 release candidates but would have refused the 0.3.0 release itself. 0.6.9 was checked against 0.3.0-rc.4 in the running web profile: the connected page reports all three client slots active (`settings.section` id `cleanup`, `shell.overlay` id `dsh-cleanup-dialog`, `contextMenu.icon` key `cleanup.trash`), and the Host `agents`/`sessions` surfaces used by force deletion still match (`create`/`resume`/`createFromData` returning an `AgentHandle` with `dispose`; `sessions.get`/`list`).
+- **DSH 0.4.0-alpha.1 (0.7.0).** Workspace directories are resolved from the default environment (`environments.mainDirectory`); a multi-folder environment is blocked with `WORKSPACE_HAS_EXTRA_DIRECTORIES`, and an unreadable environment with `WORKSPACE_ENVIRONMENT_UNREADABLE`. Inventory, planning, execution, measurement, the folder opener, trash restore and the deferred queue use the same resolution. 0.7.0 was verified in a running 0.4.0-alpha.1 web profile after a plugin-manager profile recomposition: all nine registered workspaces returned their real main directories and `extraPaths`, and a read-only plan succeeded with no blockers; the client half is covered by the DOM tests. `engines.dsh` remains `>=0.2.2-alpha.3 <0.4.0`: DSH matches with `includePrerelease`, so 0.4.0 prereleases (including 0.4.0-alpha.1) are admitted, while 0.4.0 final is outside this release's claim and needs its own verification and upper-bound change.
 - **Node.js ≥ 20** (Host half).
 - **Web GUI** — the browser half registers through the DSH client module loader and the `shell.overlay`, `settings.section`, and `contextMenu.*` extension points.
 - **macOS (`darwin`), Linux, and Windows (`win32`)** — `dsh.bundle.platforms: ["darwin", "linux", "win32"]`. On Windows the plugin works with drive roots and backslash paths: drive roots (`C:\`), the system directories (`C:\Windows`, `Program Files`, `ProgramData`), and the home directory's parent are protected, path comparison is case-insensitive, and directory depth is counted in segments below the drive root, so `C:\proj` is refused as a top-level directory just like `/proj`. Junctions, which appear as symlinks, are refused like symlinks. POSIX-only permission cases are skipped on Windows. These Windows semantics are implemented and unit-tested, but this release was validated on macOS only — see [Known limits](#known-limits).
@@ -208,6 +210,8 @@ The plugin is fully local:
 ## Known limits
 
 These are properties of DSH or of this release, not bugs to report:
+
+- **A DSH 0.4 multi-folder workspace is refused, not partially deleted.** A workspace's default environment may list several directories; in 0.7.0 a workspace target always covers only the main directory. Extra directories block the workspace with `WORKSPACE_HAS_EXTRA_DIRECTORIES` (even when the main directory is missing): remove them in DSH's Edit workspace dialog (which does not delete the disk folders) before deleting the main directory. An unreadable environment or directory list blocks with `WORKSPACE_ENVIRONMENT_UNREADABLE` instead of guessing a directory.
 
 - **Deferred partial execution has boundaries.** Only blockers attributable to a queued root can be split off; a swept-in subagent log or a cross-process claim on a non-root item keeps the whole entry untouched. A queue write failure after a completed deletion is reported as `persistenceError` and cannot be rolled back.
 - **Audit health is process-local.** `writeFailures`/`lastError` count the current Host's log instance and reset on restart; Recent deletions can prove this process's health, not that every historical deletion was recorded.

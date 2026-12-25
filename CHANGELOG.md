@@ -5,6 +5,63 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-25
+
+Compatibility release for DSH 0.4.0-alpha.1 on the 0.6.9 line. A DSH 0.4 Workspace no longer carries
+a directory: its default environment owns the main directory and may list more folders. The plugin
+now resolves the main directory through `workspaceRegistry.environments`, reports additional
+environment folders instead of orphaning them, and keeps the `engines.dsh` upper bound `<0.4.0`.
+DSH 0.3.0-rc.4 behaviour is unchanged. No route was removed and the trash-metadata schema is
+unchanged.
+
+### Fixed
+
+- **Workspace rows and workspace deletion work on DSH 0.4.0-alpha.1 again.** The Host now reads the
+  main directory from `workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)`
+  and falls back to `Workspace.path` on DSH 0.3 and earlier. Inventory, planning, admission,
+  execution, measurement, the folder opener, trash restore, and the deferred permanent-deletion anchor
+  all use the same resolved main directory. On DSH 0.4.0-alpha.1 the inventory reports real workspace
+  paths instead of the empty `PATH_NOT_ABSOLUTE` rows seen with 0.6.9.
+- **No silent orphan folders.** A DSH 0.4 workspace whose default environment lists additional
+  directories is blocked with `WORKSPACE_HAS_EXTRA_DIRECTORIES` in every mode, including when the
+  main directory is missing; the review explains that those folders must be removed in DSH's Edit
+  workspace dialog first. A missing/unreadable environment store or resource list is blocked with
+  `WORKSPACE_ENVIRONMENT_UNREADABLE` instead of guessing a directory.
+- **Nested-workspace and state-root checks cover all environment folders.** `WORKSPACE_CONTAINS_WORKSPACE`
+  compares the target's main directory with every directory of every other workspace's default
+  environment, including extra folders and equal main directories. `trashRoot` setting validation also
+  protects additional environment directories from overlap.
+- **Trash restore and deferred deletion.** Restore finds a re-registered workspace by its main
+  directory or any environment directory, and registers it with the main directory. On DSH 0.4 an
+  existing Session attaches to a workspace regardless of its `cwd`, so restored member attachment no
+  longer depends on the directory comparison. The deferred permanent-deletion anchor uses the main
+  directory.
+
+### Added
+
+- **Inventory and tool rows expose `extraPaths`.** The 0.7.0 Host adds the array to every workspace
+  row (empty for one-directory and older-shape workspaces); the read-only `cleanup_inventory` tool
+  projects it and adds a note when extra folders make a workspace undeletable. The storage-cleanup page
+  shows `另含 n 个目录` / `n additional folders` under the main path, with all paths in the tooltip.
+- New localization for `WORKSPACE_HAS_EXTRA_DIRECTORIES` and `WORKSPACE_ENVIRONMENT_UNREADABLE`, plus
+  the extra-folder row label (zh/en; locale mirrors synced).
+- Engine coverage for environment-backed workspaces (resolution, extra folders, unreadable
+  environments, nested/shared directories, trash/restore, measurement, state root, open, deferred) and
+  a DOM case for the extra-folder row.
+
+### Changed
+
+- **DSH 0.4.0-alpha.1 verified in a running web profile.** After a plugin-manager profile
+  recomposition, inventory returned the real main directories and `extraPaths` for all nine
+  registered workspaces (the empty-path `PATH_NOT_ABSOLUTE` rows seen with 0.6.9 are gone; three were
+  correctly held by live Sessions), and a read-only plan for one workspace succeeded with no
+  blockers. DSH 0.3.0-rc.4's path-shaped workspace API remains covered by the existing engine
+  tests. `engines.dsh` stays `>=0.2.2-alpha.3 <0.4.0`: DSH matches with
+  `includePrerelease`, so 0.4.0 prereleases (including 0.4.0-alpha.1) are admitted while 0.4.0 final
+  is not claimed. A 0.4.0 final release would need its own verification and upper-bound change.
+- SPEC, README, long-form detail and FAQ documentation updated for the environment model and the
+  main-directory deletion target.
+
 ## [0.6.9] - 2026-12-21
 
 Feature release on the 0.6.8 line: idle Sessions open in the current app run can now be

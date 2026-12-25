@@ -251,6 +251,46 @@ test('dom: workspace search excludes hidden selections from review', { skip }, a
   }
 })
 
+test('dom: a workspace row discloses extra environment folders and its blocked state', { skip }, async () => {
+  const env = await boot({
+    inventory: {
+      ...INVENTORY,
+      workspaces: [{
+        id: 'workspace-extra',
+        title: 'Project Extra',
+        path: '/tmp/proj-extra',
+        extraPaths: ['/tmp/proj-extra/shared', '/tmp/proj-extra/docs'],
+        state: 'unsafe',
+        stateCode: 'WORKSPACE_HAS_EXTRA_DIRECTORIES',
+        sessionCount: 1,
+        sessionsInside: 0,
+        hasGit: false,
+        liveSessions: [],
+        deletable: false,
+        blockerCodes: ['WORKSPACE_HAS_EXTRA_DIRECTORIES'],
+      }],
+    },
+  })
+  try {
+    await env.render('settings.section')
+    const rows = [...env.container.querySelectorAll('.dsh-cleanup-item')]
+    assert.equal(rows.length, 1)
+    const pathLines = [...rows[0].querySelectorAll('.dsh-cleanup-path')]
+    assert.equal(pathLines.length, 2, 'the main path and the extra-folder summary')
+    const extraLine = pathLines.find((node) => /additional folders/.test(node.textContent))
+    assert.ok(extraLine, 'the extra-folder summary is rendered')
+    assert.equal(extraLine.textContent.trim(), '2 additional folders')
+    assert.equal(extraLine.getAttribute('title'), '/tmp/proj-extra/shared\n/tmp/proj-extra/docs')
+    assert.ok(
+      rows[0].querySelector('[title*="additional folders beyond its main directory"]'),
+      'the localized blocker reason is exposed in the row',
+    )
+    assert.ok(rows[0].querySelector('button[aria-label*="View reason"]'), 'a blocked row offers the reason action')
+  } finally {
+    await env.cleanup()
+  }
+})
+
 async function changeField(env, field, value) {
   const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set
   await env.act(async () => {
