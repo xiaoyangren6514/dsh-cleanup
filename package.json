@@ -1,8 +1,8 @@
 {
   "name": "dsh-cleanup",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "type": "module",
-  "description": "Workspace folder and Session log deletion with a recoverable trash, an explicit review step, token-usage insight, a selectable Session family tree, projection-cache cleanup, and a storage overview page",
+  "description": "Workspace folder and Session log deletion with an explicit review, a recoverable trash for workspace deletion/clears and a default-permanent Session review, token-usage insight, a selectable Session family tree, projection-cache cleanup, and a storage overview page",
   "license": "MIT",
   "publishConfig": {
     "access": "public",
@@ -81,7 +81,7 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-alpha.3 <0.4.0",
+    "dsh": ">=0.2.2-alpha.3 <0.5.0",
     "node": ">=20"
   },
   "devDependencies": {

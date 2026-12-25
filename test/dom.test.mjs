@@ -448,6 +448,42 @@ test('dom: review dialog opens from the menu, confirm disabled while blocked, Es
   }
 })
 
+test('dom: a session review opens with permanent deletion selected', { skip }, async () => {
+  const env = await boot()
+  try {
+    env.setPlanResponse((body) => ({
+      ok: true,
+      plan: {
+        planId: 'plan-permanent', createdAt: 1, expiresAt: 4102444800000, mode: body.mode, allowPermanentDeletion: true,
+        targets: [{ kind: 'session', id: 'session-a', title: 'A', path: null }],
+        items: [{
+          kind: 'session', id: 'session-a', workspaceId: null, title: null, path: '/tmp/x',
+          bytes: 10, files: 1, dirs: 0, parentSessionId: null, isDescendant: false,
+        }],
+        blockers: [], warnings: [],
+        totals: { workspaces: 0, sessions: 1, files: 1, dirs: 0, bytes: 10 },
+        confirmation: null,
+      },
+    }))
+    await env.render('shell.overlay')
+    const menu = env.menus.find((m) => m.id === 'delete-session')
+    const [action] = menu.resolve({ sessionId: 'session-a', displayTitle: 'A' })
+    await env.act(async () => { action.run() })
+    await env.flush(10)
+    const dialog = env.w.document.querySelector('[role="dialog"], [role="alertdialog"]')
+    assert.ok(dialog, 'review dialog is rendered')
+    const radios = [...dialog.querySelectorAll('input[type="radio"]')]
+    const permanent = radios.find((input) => input.value === 'permanent')
+    const trash = radios.find((input) => input.value === 'trash')
+    assert.ok(permanent && trash, 'both mode radios render')
+    assert.equal(permanent.checked, true, 'permanent deletion is preselected for a session review')
+    assert.equal(trash.checked, false)
+    assert.match(dialog.textContent, /Permanent deletion destroys the data immediately/)
+  } finally {
+    await env.cleanup()
+  }
+})
+
 test('dom: review groups the same blocker and names the affected sessions', { skip }, async () => {
   const env = await boot()
   try {

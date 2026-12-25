@@ -352,7 +352,8 @@
         ),
         h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
         // 0.6.0: permanent mode is destructive on a different level than the trash; state the
-        // irreversibility next to the selector, not only in the hint (trash stays the default).
+        // irreversibility next to the selector, not only in the hint. Session reviews default to
+        // permanent (0.7.1); workspace reviews and clears still default to trash.
         state.mode === 'permanent'
           ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
             h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
@@ -362,7 +363,9 @@
         state.modeNotice === true
           ? h('div', { className: 'dsh-cleanup-notice', key: 'mode-notice' },
             h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, 'i'),
-            h('span', null, t('dialog.mode.permAutoTrash')),
+            h('span', null, t(state.modeNoticeReason === 'permanent-disabled'
+              ? 'dialog.mode.permDisabledNotice'
+              : 'dialog.mode.permAutoTrash')),
           )
           : null,
         // The typed confirmation can disappear with the new plan (permanent -> trash); explain the

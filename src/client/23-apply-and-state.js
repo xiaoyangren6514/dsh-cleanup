@@ -153,10 +153,10 @@
       // and a review dialog snapshots it when it opens (a context-menu review may never mount
       // the page, in which case the surface stays hidden rather than guessing).
       const capabilities = { usage: false, projectionCache: false, openPath: false }
-      const notifyContextMenu = function (text) {
+      const notifyToast = function (text, success) {
         const menus = ctx.contextMenus
         if (!menus || typeof menus.notify !== 'function') return
-        try { menus.notify(text, false) } catch (error) { /* feedback is best effort */ }
+        try { menus.notify(text, success === true) } catch (error) { /* feedback is best effort */ }
       }
       const capabilityProbe = createCapabilityProbe(ctx, capabilities)
       ctx.effect(function () { return capabilityProbe.dispose }, 'dsh-cleanup: capability probe')
@@ -168,7 +168,7 @@
         mutations: mutations,
         notifyMutation: notifyMutation,
         capabilities: capabilities,
-        notifyContextMenu: notifyContextMenu,
+        notifyToast: notifyToast,
         scheduleRestoreRefresh: restoreRefresh.schedule,
       })
       const createPageStoreForMount = function () {
@@ -239,10 +239,10 @@
           // Every other outcome is presented inside the dialog (empty pre-flight, failed pre-flight,
           // superseded); only a malformed menu target has nowhere else to go.
           if (outcome && outcome.ok !== true && outcome.reason === 'badTarget') {
-            notifyContextMenu(t('menu.clearWorkspaceSessions.failed'))
+            notifyToast(t('menu.clearWorkspaceSessions.failed'), false)
           }
         }).catch(function () {
-          notifyContextMenu(t('menu.clearWorkspaceSessions.failed'))
+          notifyToast(t('menu.clearWorkspaceSessions.failed'), false)
         })
       }
 
@@ -295,11 +295,12 @@
         // A permanent review whose planned selection grew again falls back to trash; this notice
         // explains the mode change instead of sending a plan the Host would refuse (SPEC §9).
         modeNotice: false,
+        modeNoticeReason: null,
         // The descendant switch was forced off because an un-checked subagent row must stay on
         // disk; the review explains it next to the switch (SPEC §9).
         descendantsAutoOff: false,
-        // The settings sheet unmounted while a delete/queue request was in flight. Keep the finished
-        // summary on screen when the page is reopened instead of letting the dwell timer drop it.
+        // Legacy preserved-summary flag for the zero-item done fallback; clean results close with a
+        // toast and partial/failed results stay open regardless (0.7.1).
         keepSummary: false,
         deletingStartedAt: null,
         // 0.6.3 undo: a trashed result can be reverted from the done view. `undoBusy` disables the

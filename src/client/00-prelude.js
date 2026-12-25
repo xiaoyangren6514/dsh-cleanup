@@ -50,8 +50,8 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * How long a successful result stays on screen before the dialog closes itself. Long enough to
-     * read a multi-target summary and reach the undo control (its hover/focus pause is separate).
+     * Legacy dwell for the rare zero-item/no-residue result that remains in the done view. Normal
+     * successful deletes and clears close immediately with a toast (0.7.1).
      */
     const DONE_VISIBLE_MS = 8000
     /** Ignore a confirming second activation for this long so a double click cannot purge. */

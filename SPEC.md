@@ -22,9 +22,12 @@ Four product rules drive every design decision:
 - **Review before destruction.** Nothing is deleted on a single click. The user first sees a
   *plan*: exactly which directories and sessions, how many files, how many bytes, what will
   break, what is blocked.
-- **Recoverable by default.** The default mode moves the target into a trash directory inside
-  `$DSH_HOME`, with restore and permanent purge available from the same page. Permanent deletion
-  is an explicit second mode, and for a Workspace directory it additionally requires typing the
+- **Recoverable by default, except for Session reviews.** Workspace deletion reviews and workspace
+  clears default to moving the target into a trash directory inside `$DSH_HOME`, with restore and
+  permanent purge available from the same page. A review whose targets are all Sessions starts in
+  permanent-deletion mode (0.7.1) and shows the irreversible warning; the user may switch it to trash
+  in the review. If the Host or cleanup settings disable permanent deletion, the review falls back to
+  trash with a notice. Permanent deletion for a Workspace directory additionally requires typing the
   folder name.
 - **Ownership, not paths.** Only a **registered Workspace** may have its directory deleted, and
   only at the registry's stored canonical path, re-canonicalized at delete time. There is no
@@ -413,7 +416,8 @@ Every item carries `entryId`: the trash entry id for `status: "trashed"` items, 
 `deleted` items, and for a `failed` item it is the entry id **only** when the payload already moved
 into the trash and a later step failed (the same case that keeps `movedTo` non-null), otherwise
 `null`. The client uses it to offer a one-click undo (`trash.restore`) without re-reading the trash
-list.
+list. A fully successful result closes with a toast instead (0.7.1); the done view that offers this
+undo is reserved for partial or failed results.
 
 A Session item that removed its artifact directory — or found it already missing, including a
 Session that never materialized on disk — additionally reports
@@ -1393,7 +1397,7 @@ surface renders, so exactly one review is on screen. States:
 | `deleting` | progress line, buttons disabled |
 | `deferring` | the queued-deletion request is in flight; buttons and dismissal are disabled |
 | `deferred` | queued result: distinct title, the number of **items this plan deletes** (from the reviewed plan, not the Host's entry count), mode, the current queue size as a separate sentence, a replaced note, and where to review/cancel; a live region, never auto-closed |
-| `done` | Show counts, bytes and locations, with failure details and a fresh review for failed, unmoved items. Normal and workspace-clear results offer sequential undo for known trash entry IDs and report per-entry failures and any entries outside the one-click limit. Retry only the failed restores. The settings surface can open Trash directly. Clean results dwell for 8 seconds and pause on hover or focus. Results with failures stay open. |
+| `done` | Only partial, failed, skipped, excluded, stopped or empty results enter this state; a fully successful non-empty delete or clear closes with a toast (0.7.1). Show counts, bytes and locations, with failure details and a fresh review for failed, unmoved items. Partial results, including a workspace clear with residue, offer sequential undo for known trash entry IDs and report per-entry failures and any entries outside the one-click limit. Retry only the failed restores. The settings surface can open Trash directly. These results stay open until the user closes them. |
 | `failed` | code → localized message, `message` as a fallback line, "重试" and "关闭" |
 
 Selection is bounded in the UI: a 65th checked workspace/session is refused at the checkbox with an
@@ -1422,6 +1426,12 @@ is permanent switches the mode back to trash and shows the reason next to the se
 sending a permanent plan the Host would refuse; the manual restriction above is unchanged. A top-level
 `PERMANENT_MULTIPLE_DIRECTORIES` answer still renders as the localized `failed` state in case the two
 halves disagree.
+A review whose targets are all Sessions starts in permanent mode (0.7.1) with the irreversible
+warning visible; a workspace review or workspace-clear batch starts in trash. If the Host refuses a
+permanent plan with `PERMANENT_DISABLED`, the client sets the mode to trash, clears the typed
+confirmation, sets the mode notice reason to `permanent-disabled`, and re-plans once; the notice
+explains the fallback. The workspace-multiple fallback above uses the same notice with reason
+`workspace-multiple`.
 Escape and the backdrop dismiss it in `review`/`failed` but not while `deleting`. Focus starts on
 the cancel button; the dialog is `role="dialog"` `aria-modal="true"` with an accessible title.
 
@@ -1503,8 +1513,8 @@ one whose delete/queue request is still on the wire, and closing the sheet
 closes the review — unless a delete or queued-deletion request is still in flight in that copy, in
 which case only the copy unmounts: the request is not aborted and its state is kept, so reopening
 Settings → Storage cleanup shows the progress or the result. A summary produced after such an unmount
-is flagged to outlive the dwell timer, so even a clean result waits for the user. A context-menu
-review keeps the overlay path and closes nothing else.
+is kept for a partial, failed, skipped or stopped result; a clean result closes the dialog state with
+its toast instead. A context-menu review keeps the overlay path and closes nothing else.
 
 When the plan is blocked **only** by blockers that a restart clears — `SESSION_LIVE`,
 `SESSION_RUNNING`, or `WORKSPACE_HAS_LIVE_SESSIONS` for a folder held by a live session — the review
@@ -1528,15 +1538,20 @@ or restarts). The warnings are rendered in the force section with the affected s
 explanatory copy says the in-process session is closed before its log is removed so it leaves the
 session list immediately, and the destructive button reads `强制删除` / `Force delete`.
 Every change to the checked rows, checked tree nodes, the descendant switch, or the plan target
-limit clears the flag so a later selection can never be force-deleted implicitly. The `done` state
-notes that a Session held by another DSH process may remain there until that process restarts. The
-ordinary `安排删除` deferred
+limit clears the flag so a later selection can never be force-deleted implicitly. A successful
+forced deletion appends the caveat that force deletion closes only Sessions in this process to its
+toast; the `done` state for a partial or failed result notes that a Session held by another DSH
+process may remain there until that process restarts. The ordinary `安排删除` deferred
 route remains available when the plan is still blocked; it never carries `force`.
 
 The `done`/`deferred`/`failed` result renders inside a `role="status"` `aria-live="polite"` region
 associated with the dialog through `aria-describedby`, because the result of an irreversible action
-must be announced and readable. Only a fully successful deletion auto-closes (after the dwell); a
-result with failures, skipped rows, or a queued deletion waits for the user. Focus is moved only on phase entry, never when a re-plan replaces the
+must be announced and readable. A fully successful delete or clear — no failed items, at least one
+succeeded item, and for a clear no skipped/excluded rows and no stop code — does not enter `done`: the client calls the shared DSH
+toast (`ctx.contextMenus.notify(text, true)`) with the count and size (distinguishing trash,
+permanent and mixed results), appends the force caveat when the plan carried `force`, then closes the
+dialog and restores focus. A result with failures, skipped/excluded rows, an early stop or a queued
+deletion stays until the user closes it. Focus is moved only on phase entry, never when a re-plan replaces the
 plan in place, and closing returns focus to the trigger when it still exists (otherwise to a stable
 frame element) instead of dropping focus to `<body>`.
 
@@ -1600,9 +1615,10 @@ workspace in batches inside the same dialog:
   only repeats already-counted in-use Sessions is drained and settles normally. Retrying a failed
   walk resumes it: refetch when a page is pending, otherwise re-run the current batch — the folded
   totals are never dropped, and a walk with nothing left to try keeps the failure on screen.
-- **Result.** `done` renders the folded totals, the reason the walk stopped, the skipped count and
-  where the logs can be restored from. It auto-closes only when the walk is completely free of
-  residue — `stop === null && failed === 0 && skipped === 0 && excluded === 0` — and otherwise stays
+- **Result.** A walk completely free of residue — `stop === null && failed === 0 && skipped === 0 &&
+  excluded === 0` — with at least one cleared item closes the review with the shared success toast
+  (0.7.1). A walk with residue, or one that cleared nothing, keeps the `done` view with the folded
+  totals, the reason the walk stopped, the skipped count and where the logs can be restored from,
   until the user dismisses it. A failed request renders the ordinary `failed` state with the
   already-cleared total above the error.
 

@@ -11,7 +11,7 @@
       const t = deps.t
       const mutations = deps.mutations
       const notifyMutation = deps.notifyMutation
-      const notifyContextMenu = deps.notifyContextMenu
+      const notifyToast = deps.notifyToast
       const dialogStore = createStore(initialDialogState())
       let dialogAbort = null
       let dialogToken = 0
@@ -19,8 +19,8 @@
       let planDebounceTimer = null
       let doneTimer = null
       /**
-       * True when the settled result is eligible to dismiss itself (fully successful, nothing left
-       * behind). Kept as a flag so the hover/focus pause can re-arm the same decision later.
+       * Legacy self-dismiss flag for the rare zero-item/no-residue done result; a normal successful
+       * delete or clear closes with a toast before entering done (0.7.1).
        */
       let doneAutoClose = false
       /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
@@ -53,9 +53,8 @@
       }
 
       /**
-       * (Re)arm the done/results dwell timer. A clean result may dismiss itself after
-       * `DONE_VISIBLE_MS`; a result with failures, skipped/excluded rows or a queued deletion never
-       * does (SPEC §9), and a preserved summary (`keepSummary`) must outlive the dwell.
+       * (Re)arm the legacy dwell for the zero-item/no-residue fallback. A result with failures,
+       * skipped/excluded rows or a queued deletion never dismisses itself (SPEC §9).
        */
       function scheduleDoneTimer() {
         clearDoneTimer()
@@ -457,7 +456,7 @@
           // The Host refuses a permanent plan over several directories. The selection can grow after
           // the user narrowed it, so re-validate the real planned set here and fall back to trash
           // with an explanation instead of sending a plan that can only fail (SPEC §9).
-          dialogStore.setState({ mode: 'trash', typed: '', modeNotice: true })
+          dialogStore.setState({ mode: 'trash', typed: '', modeNotice: true, modeNoticeReason: 'workspace-multiple' })
           startPlan()
           return
         }
@@ -518,7 +517,20 @@
             return
           }
           if (envelope.ok !== true) {
-            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: toApiError(envelope) })
+            const apiError = toApiError(envelope)
+            if (apiError.code === 'PERMANENT_DISABLED' && state.mode === 'permanent') {
+              // Session reviews default to permanent mode; a Host/cleanup setting may still
+              // disallow it. Fall back to trash with an explicit notice and re-plan once.
+              dialogStore.setState({
+                mode: 'trash',
+                typed: '',
+                modeNotice: true,
+                modeNoticeReason: 'permanent-disabled',
+              })
+              startPlan()
+              return
+            }
+            dialogStore.setState({ phase: 'failed', refreshing: false, failureStage: 'plan', error: apiError })
             return
           }
           const plan = envelope.plan
@@ -597,6 +609,7 @@
         // Session failure cannot expand into its subagent family (0.6.5).
         const restored = {}
         if (options && (options.mode === 'trash' || options.mode === 'permanent')) restored.mode = options.mode
+        else if (targets.every(function (target) { return target.kind === 'session' })) restored.mode = 'permanent'
         if (options && typeof options.includeSessions === 'boolean') restored.includeSessions = options.includeSessions
         if (options && typeof options.includeDescendants === 'boolean') restored.includeDescendants = options.includeDescendants
         dialogStore.setState(Object.assign(initialDialogState(), {
@@ -634,7 +647,7 @@
           truncated: false,
           rounds: 0,
           batches: 0,
-          done: { count: 0, bytes: 0, failed: 0 },
+          done: { count: 0, trashed: 0, deleted: 0, bytes: 0, failed: 0 },
           // 0.6.5: one growing restore journal for the whole walk, so a multi-batch clear can still
           // undo every moved log from its final summary.
           restore: emptyRestoreJournal(),
@@ -978,13 +991,13 @@
           if (envelope && envelope.transport === undefined && envelope.ok === true) return
           const error = toApiError(envelope)
           const label = typeof title === 'string' && title !== '' ? title : ''
-          notifyContextMenu(label !== ''
+          notifyToast(label !== ''
             ? t('open.errorTitle') + ' · ' + apiErrorText(t, error)
             : apiErrorText(t, error))
         }).catch(function (error) {
           if (openAbort === controller) openAbort = null
           if (isAbortError(error)) return
-          notifyContextMenu(t('open.errorTitle') + ' · ' + apiErrorText(t, { transport: 'network' }))
+          notifyToast(t('open.errorTitle') + ' · ' + apiErrorText(t, { transport: 'network' }))
         })
       }
 
@@ -1053,7 +1066,7 @@
           }
           if (workspaceTargets > 1) return
         }
-        dialogStore.setState({ mode: mode, modeNotice: false })
+        dialogStore.setState({ mode: mode, modeNotice: false, modeNoticeReason: null })
         startPlan()
       }
 
@@ -1400,11 +1413,33 @@
 
       function resultCounts(result) {
         const totals = result && result.totals && typeof result.totals === 'object' ? result.totals : {}
+        const trashed = typeof totals.trashed === 'number' ? totals.trashed : 0
+        const deleted = typeof totals.deleted === 'number' ? totals.deleted : 0
         return {
-          count: (typeof totals.trashed === 'number' ? totals.trashed : 0) + (typeof totals.deleted === 'number' ? totals.deleted : 0),
+          count: trashed + deleted,
+          trashed: trashed,
+          deleted: deleted,
           bytes: typeof totals.bytes === 'number' ? totals.bytes : 0,
           failed: typeof totals.failed === 'number' ? totals.failed : 0,
         }
+      }
+
+      /**
+       * Success feedback for a fully successful delete or clear (SPEC §9). The review closes with
+       * this toast instead of a done summary; a partial or failed result keeps the done view.
+       * @param {{ count: number, trashed?: number, deleted?: number, bytes: number }} counts - counts.
+       * @returns {string}
+       */
+      function successToastText(counts) {
+        const count = typeof counts.count === 'number' ? counts.count : 0
+        const trashed = typeof counts.trashed === 'number' ? counts.trashed : 0
+        const deleted = typeof counts.deleted === 'number' ? counts.deleted : 0
+        const size = formatBytes(typeof counts.bytes === 'number' ? counts.bytes : 0)
+        if (trashed > 0 && deleted > 0) {
+          return plural(t, 'toast.deleteMixed', count, { size: size, trashed: formatNumber(trashed) })
+        }
+        if (trashed > 0) return plural(t, 'toast.deleteTrash', count, { size: size })
+        return plural(t, 'toast.deletePermanent', count, { size: size })
       }
 
       /**
@@ -1422,9 +1457,17 @@
         })
       }
 
-      /** Settle a one-shot deletion: show the result and let a clean one dismiss itself. */
+      /** Settle a one-shot deletion: success closes with a toast, a partial/failed result stays. */
       function finishDelete(result) {
         const counts = resultCounts(result)
+        notifyMutation()
+        if (counts.failed === 0 && counts.count > 0) {
+          const plan = dialogStore.getSnapshot().plan
+          const forceNote = plan && plan.force === true ? t('toast.forceNote') : ''
+          notifyToast(successToastText(counts) + forceNote, true)
+          closeDialog()
+          return
+        }
         dialogStore.setState({
           phase: 'done',
           refreshing: false,
@@ -1435,11 +1478,9 @@
           undoResult: null,
           undoEntries: [],
         })
-        notifyMutation()
-        // Only a fully successful result may dismiss itself; a result with failed items stays on
-        // screen (and in the live region) until the user explicitly closes it. A review preserved
-        // across a settings-sheet unmount stays until the user closes it too (SPEC §9). The timer
-        // itself is paused while the user hovers/focuses the summary (SPEC §9 "done").
+        // This fallthrough is a zero-item success or a result with failures. Failures (and the
+        // occasional zero-item fallback) stay in the live region; only the zero-item fallback may
+        // arm the legacy dwell, while normal clean results already closed with a toast above.
         doneAutoClose = counts.failed === 0 && dialogStore.getSnapshot().keepSummary !== true
         scheduleDoneTimer()
       }
@@ -1653,6 +1694,8 @@
           resyncs: 0,
           done: {
             count: clear.done.count + counts.count,
+            trashed: (typeof clear.done.trashed === 'number' ? clear.done.trashed : 0) + counts.trashed,
+            deleted: (typeof clear.done.deleted === 'number' ? clear.done.deleted : 0) + counts.deleted,
             bytes: clear.done.bytes + counts.bytes,
             failed: clear.done.failed + counts.failed,
           },
@@ -1699,6 +1742,20 @@
         const state = dialogStore.getSnapshot()
         const clear = state.clear
         if (clear === null) return
+        const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
+        const drained = stopCode === null && clear.done.failed === 0 && clear.skipped === 0 && excludedCount === 0
+        // A fully successful clear closes the review with a toast; skipped, excluded, failed or
+        // stopped walks keep their summary so the remaining work stays visible (SPEC §9).
+        if (drained && clear.done.count > 0) {
+          notifyToast(successToastText({
+            count: clear.done.count,
+            trashed: typeof clear.done.trashed === 'number' ? clear.done.trashed : 0,
+            deleted: typeof clear.done.deleted === 'number' ? clear.done.deleted : 0,
+            bytes: clear.done.bytes,
+          }), true)
+          closeDialog()
+          return
+        }
         // What is left when the walk stops early: an explicit count when the caller knows it,
         // otherwise the queue plus the batch that was not executed.
         const remaining = stopCode === null
@@ -1717,10 +1774,9 @@
           undoEntries: [],
           clear: Object.assign({}, clear, { stop: stopCode === null ? null : { code: stopCode, remaining: remaining } }),
         })
-        const excludedCount = clear.excluded && typeof clear.excluded === 'object' ? Object.keys(clear.excluded).length : 0
         // Only a fully drained clear may dismiss itself. "Skipped", "excluded" or a stopped walk all
         // mean the workspace is not empty, so the summary must stay until the user closes it (SPEC §9).
-        doneAutoClose = stopCode === null && clear.done.failed === 0 && clear.skipped === 0 && excludedCount === 0
+        doneAutoClose = drained
         scheduleDoneTimer()
       }
 

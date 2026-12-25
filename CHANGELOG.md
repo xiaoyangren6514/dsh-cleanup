@@ -5,6 +5,32 @@ All notable changes to this project are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-25
+
+Review-flow and compatibility update on the 0.7.0 line: Session reviews default to permanent
+deletion, fully successful deletions and clears close with a success toast instead of a summary
+dialog, and `engines.dsh` is widened to `<0.5.0`. No HTTP route or persisted schema changed.
+
+### Changed
+
+- **Session deletion reviews default to permanent mode.** A review whose targets are all Sessions
+  starts on permanent deletion, with the irreversible warning beside the selector; workspace reviews
+  keep trash as their default. If the Host or cleanup settings disable permanent deletion
+  (`PERMANENT_DISABLED`), the review falls back to trash, re-plans once, and explains the fallback
+  next to the mode selector.
+- **Fully successful deletions close with a toast.** A delete or workspace-clear result with no
+  failed items (and no skipped/excluded rows for a clear) reports the count and size through the
+  shared DSH Toast and closes the review immediately; the 8s dwell summary is no longer used for a
+  clean result. The done summary, Undo strip and Open-trash footer remain only for partial, failed,
+  skipped, stopped or empty results, where they still explain what was left behind. Toast text
+  distinguishes trash, permanent and mixed results.
+- **`engines.dsh` widened to `>=0.2.2-alpha.3 <0.5.0`.** DSH 0.4.x releases are now admitted (and,
+  through DSH's `includePrerelease` matching, 0.5.0 prereleases too); 0.7.0 was verified on
+  0.4.0-alpha.1. The declared range is still checked before install/enable.
+- Client tests cover the default mode, the permanent-disabled fallback, mixed success toast text,
+  and the toast/close paths for delete and workspace clear; existing partial-result tests retain the
+  done/undo coverage.
+
 ## [0.7.0] - 2026-12-25
 
 Compatibility release for DSH 0.4.0-alpha.1 on the 0.6.9 line. A DSH 0.4 Workspace no longer carries

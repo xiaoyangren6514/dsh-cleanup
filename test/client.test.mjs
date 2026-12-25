@@ -468,17 +468,32 @@ test('dialog: planning -> review, then a clean confirm deletes with the reviewed
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [{ kind: 'session', id: 'session-a', status: 'deleted', error: null, movedTo: null, bytes: 10 }],
+      totals: { trashed: 0, deleted: 1, failed: 0, bytes: 10 },
+    },
+  }))
   const api = slotApi(world, 'shell.overlay')
   assert.equal(api.dialogStore.getSnapshot().phase, 'idle')
 
   api.openDialog([{ kind: 'session', id: 'session-a', title: '重构登录流程' }])
   assert.equal(api.dialogStore.getSnapshot().phase, 'planning')
+  assert.equal(api.dialogStore.getSnapshot().mode, 'permanent', 'a session-only review defaults to permanent deletion')
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  assert.equal(api.dialogStore.getSnapshot().mode, 'permanent')
+  assert.equal(world.calls.find((call) => call.url.endsWith('cleanup.plan')).body.mode, 'permanent')
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase')
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
   const deleteCall = world.calls.find((call) => call.url.endsWith('cleanup.delete'))
-  assert.deepEqual(deleteCall.body, { planId: 'plan-trash' })
+  assert.deepEqual(deleteCall.body, { planId: 'plan-permanent' })
   assert.equal(world.calls.some((call) => call.url === 'session.refresh'), true, 'the session catalog is refreshed after a delete')
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1, 'success is reported with one toast')
+  assert.match(successes[0].text, /已永久删除 1 项/)
+  assert.equal(api.dialogStore.getSnapshot().result, null, 'no success description summary is kept')
   api.disposeDialog()
 })
 
@@ -1054,8 +1069,10 @@ test('workspace clear: the menu action pre-flights the workspace and reviews eve
   assert.equal(preflight.body.filters.requireDeletable, false, 'in-use sessions are counted, not filtered away silently')
 
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase')
-  assert.equal(api.dialogStore.getSnapshot().clear.done.count, 1, 'the folded batch totals feed the result')
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1, 'success is reported with one toast')
+  assert.match(successes[0].text, /已移入回收站 1 项/)
   assert.equal(api.dialogStore.getSnapshot().result, null, 'a clear result comes from the folded batches')
   api.disposeDialog()
 })
@@ -1121,14 +1138,13 @@ test('workspace clear: more sessions than one plan holds are cleared in plan-siz
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
   assert.equal(api.dialogStore.getSnapshot().targets.length, 64, 'the review covers the first plan-sized batch')
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
   const plans = world.calls.filter((call) => call.url.endsWith('cleanup.plan')).map((call) => call.body.targets.length)
   assert.deepEqual(plans, [64, 64, 2], 'the workspace is walked in plan-sized batches')
   assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.delete')).length, 3)
-  const settled = api.dialogStore.getSnapshot()
-  assert.equal(settled.clear.done.count, 3)
-  assert.equal(settled.clear.batches, 3)
-  assert.equal(settled.clear.stop, null, 'a drained workspace stops cleanly')
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 3 项/)
   api.disposeDialog()
 })
 
@@ -1442,12 +1458,12 @@ test('workspace clear: a log deleted as a descendant is not planned again by a l
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
   assert.equal(api.dialogStore.getSnapshot().targets.length, 64)
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-  const settled = api.dialogStore.getSnapshot().clear
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
   assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length, 1, 'the queued duplicate is pruned instead of planned again')
-  assert.equal(settled.done.count, 65, 'the descendant is folded into the finished totals once')
-  assert.equal(settled.batches, 1)
-  assert.equal(settled.stop, null)
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.delete')).length, 1)
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 65 项/)
   api.disposeDialog()
 })
 
@@ -1487,13 +1503,12 @@ test('workspace clear: an UNKNOWN_SESSION plan failure rebuilds the queue and co
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
   assert.equal(api.dialogStore.getSnapshot().targets.length, 64)
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-  const settled = api.dialogStore.getSnapshot().clear
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
   assert.equal(candidateCalls, 2, 'the queue is rebuilt from fresh candidates')
   assert.equal(planCalls, 3)
-  assert.equal(settled.resyncs, 0, 'a successful batch resets the recovery budget')
-  assert.equal(settled.done.count, 65, 'the vanished log is skipped instead of failing the walk')
-  assert.equal(settled.stop, null)
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已永久删除 65 项/)
   api.disposeDialog()
 })
 
@@ -2011,7 +2026,7 @@ test('the module source never requires a Harness client package', () => {
 // Review-round hardening: regressions for the 0.5.0 review findings and their edge cases.
 // =============================================================================================
 
-test('workspace clear: a residue-free clear still dismisses itself after the dwell', async () => {
+test('workspace clear: a residue-free clear closes immediately with a toast, not a dwell summary', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
@@ -2031,10 +2046,11 @@ test('workspace clear: a residue-free clear still dismisses itself after the dwe
     const api = slotApi(world, 'shell.overlay')
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
     api.confirmDelete()
-    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-    assert.equal(timer.armed().length, 1, 'a clean clear arms the auto-dismiss timer')
-    timer.fire()
-    assert.equal(api.dialogStore.getSnapshot().phase, 'idle')
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
+    const successes = world.notices.filter((notice) => notice.success === true)
+    assert.equal(successes.length, 1)
+    assert.match(successes[0].text, /已移入回收站 3 项/)
+    assert.equal(timer.armed().length, 0, 'a clean clear arms no dwell timer')
     api.disposeDialog()
   } finally {
     timer.restore()
@@ -2108,7 +2124,7 @@ test('workspace clear: an excluded row keeps the summary on screen', async () =>
   }
 })
 
-test('review dialog: a review preserved across a settings-sheet unmount keeps its clean summary', async () => {
+test('review dialog: a clean clear closes with a toast even when the settings sheet unmounted', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
@@ -2130,8 +2146,12 @@ test('review dialog: a review preserved across a settings-sheet unmount keeps it
     // This is what the settings copy's unmount effect does while a request is in flight.
     api.dialogStore.setState({ keepSummary: true })
     api.confirmDelete()
-    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-    assert.equal(timer.armed().length, 0, 'a preserved review must not be dropped by the dwell timer')
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
+    assert.equal(timer.armed().length, 0, 'no summary or dwell timer survives the clean result')
+    assert.equal(api.dialogStore.getSnapshot().keepSummary, false, 'closing resets the preserved-summary flag')
+    const successes = world.notices.filter((notice) => notice.success === true)
+    assert.equal(successes.length, 1)
+    assert.match(successes[0].text, /已移入回收站 1 项/)
     api.disposeDialog()
   } finally {
     timer.restore()
@@ -2209,12 +2229,12 @@ test('workspace clear: a rebuild that yields no targets settles normally', async
   const api = slotApi(world, 'shell.overlay')
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-  const settled = api.dialogStore.getSnapshot().clear
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
   assert.equal(candidateCalls, 2)
-  assert.equal(settled.resyncs, 1, 'one rebuild happened')
-  assert.equal(settled.stop, null, 'an empty rebuild is a clean finish, not a stop')
-  assert.equal(settled.done.count, 64)
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 64 项/)
+  assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.delete')).length, 1)
   api.disposeDialog()
 })
 
@@ -2361,7 +2381,10 @@ test('review dialog: a second review or clear cannot silently replace a clear in
   assert.deepEqual(after.targets.map((target) => target.id), before.targets.map((target) => target.id))
   assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length, plansBefore, 'the intruding actions sent no plan')
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 3 项/)
   api.disposeDialog()
 })
 
@@ -2397,9 +2420,12 @@ test('review dialog: a workspace plan may carry swept sessions that are not revi
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'review, not fail-closed')
   assert.equal(api.dialogStore.getSnapshot().failureStage, null, 'swept sessions are not an un-checked-row leak')
   api.confirmDelete()
-  await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase')
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
   assert.equal(api.dialogStore.getSnapshot().error, null)
   assert.equal(world.calls.filter((call) => call.url.endsWith('cleanup.delete')).length, 1)
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 3 项/)
   api.disposeDialog()
 })
 
@@ -2502,12 +2528,12 @@ test('workspace clear: a batch that still leaks an excluded target after droppin
   api.disposeDialog()
 })
 
-test('review dialog: a preserved clean delete result keeps its summary and resets for the next dialog', async () => {
+test('review dialog: a clean delete closes with a toast even when a summary was requested, and resets for the next dialog', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
   world.setPlanResponse((body) => ({ ok: true, plan: planEchoingTargets(body) }))
-  world.setDeleteResponse(() => ({ ok: true, result: { items: [], totals: { trashed: 1, deleted: 0, failed: 0, bytes: 1 } } }))
+  world.setDeleteResponse(() => ({ ok: true, result: { items: [], totals: { trashed: 0, deleted: 1, failed: 0, bytes: 1 } } }))
   const api = slotApi(world, 'shell.overlay')
   const timer = spyDoneTimer()
   try {
@@ -2516,17 +2542,18 @@ test('review dialog: a preserved clean delete result keeps its summary and reset
     // This is what the settings copy's unmount effect does while a request is in flight.
     api.dialogStore.setState({ keepSummary: true })
     api.confirmDelete()
-    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-    assert.equal(timer.armed().length, 0, 'a preserved clean result waits for the user')
-    api.closeDialog()
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success', 5000)
+    assert.equal(timer.armed().length, 0, 'no summary or dwell timer survives the clean result')
     assert.equal(api.dialogStore.getSnapshot().keepSummary, false, 'closing resets the preserved-summary flag')
+    assert.equal(world.notices.filter((notice) => notice.success === true).length, 1)
 
     world.setPlanResponse((body) => ({ ok: true, plan: planEchoingTargets(body) }))
     api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }])
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'review' && api.dialogStore.getSnapshot().refreshing !== true, 'second review')
     api.confirmDelete()
-    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'second done phase', 5000)
-    assert.equal(timer.armed().length, 1, 'an ordinary clean delete arms the dwell timer again')
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'second dialog closes after success', 5000)
+    assert.equal(timer.armed().length, 0, 'the second clean delete arms no timer either')
+    assert.equal(world.notices.filter((notice) => notice.success === true).length, 2)
     api.disposeDialog()
   } finally {
     timer.restore()
@@ -3113,7 +3140,7 @@ test('tree: a node un-checked in a workspace clear is recorded in clear.excluded
 // 0.6.0: permanent deletion prominence (SPEC §9)
 // =============================================================================================
 
-test('dialog: permanent mode states its irreversibility next to the selector; trash stays the default', async () => {
+test('dialog: session reviews default to permanent; workspace reviews still default to trash', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
@@ -3122,17 +3149,101 @@ test('dialog: permanent mode states its irreversibility next to the selector; tr
   const api = overlay.options.inject().api
   api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }])
   await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
-  assert.equal(api.dialogStore.getSnapshot().mode, 'trash', 'the recoverable mode stays the default')
+  assert.equal(api.dialogStore.getSnapshot().mode, 'permanent', 'session deletion defaults to permanent')
+  const sessionTree = renderDeep(overlay.component({ api, t: api.t }))
+  assert.equal(elementsByClass(sessionTree, 'dsh-cleanup-perm-warning').length, 1, 'the irreversible note is visible with the default')
+  assert.match(collectText(sessionTree), /彻底删除会立即销毁数据，无法撤销，也不会进入回收站。/)
+  api.closeDialog()
+
+  api.openDialog([{ kind: 'workspace', id: 'ws-a', title: 'A', path: '/tmp/a' }])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'workspace review phase')
+  assert.equal(api.dialogStore.getSnapshot().mode, 'trash', 'workspace reviews still start in the recoverable mode')
   assert.equal(elementsByClass(renderDeep(overlay.component({ api, t: api.t })), 'dsh-cleanup-perm-warning').length, 0)
 
+  const plansBefore = world.calls.filter((call) => call.url.endsWith('cleanup.plan')).length
   api.setDialogMode('permanent')
   await waitFor(() => {
     const calls = world.calls.filter((call) => call.url.endsWith('cleanup.plan'))
-    return calls.length >= 2 && api.dialogStore.getSnapshot().refreshing !== true && calls.at(-1).body.mode === 'permanent'
+    return calls.length > plansBefore && api.dialogStore.getSnapshot().refreshing !== true && calls.at(-1).body.mode === 'permanent'
   }, 'permanent re-plan')
   const tree = renderDeep(overlay.component({ api, t: api.t }))
   assert.equal(elementsByClass(tree, 'dsh-cleanup-perm-warning').length, 1, 'an explicit irreversible note is rendered')
   assert.match(collectText(tree), /彻底删除会立即销毁数据，无法撤销，也不会进入回收站。/)
+  api.disposeDialog()
+})
+
+test('dialog: a default permanent session review falls back to trash when permanent deletion is disabled', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => {
+    if (body.mode === 'permanent') {
+      return { ok: false, error: { code: 'PERMANENT_DISABLED', message: 'Permanent deletion is disabled.' } }
+    }
+    return { ok: true, plan: planEchoingTargets(body) }
+  })
+  const overlay = world.registrations.find((entry) => entry.options.name === 'shell.overlay')
+  const api = overlay.options.inject().api
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }])
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  const state = api.dialogStore.getSnapshot()
+  assert.equal(state.mode, 'trash', 'the review falls back to the recoverable mode')
+  assert.equal(state.modeNotice, true)
+  assert.equal(state.modeNoticeReason, 'permanent-disabled')
+  const plans = world.calls.filter((call) => call.url.endsWith('cleanup.plan'))
+  assert.deepEqual(plans.map((call) => call.body.mode), ['permanent', 'trash'])
+  assert.match(
+    collectText(renderDeep(overlay.component({ api, t: api.t }))),
+    /永久删除已被当前清理设置禁用，已自动改为移入回收站。/,
+  )
+  api.disposeDialog()
+})
+
+test('dialog: a mixed trash/permanent success toast reports both results', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: cleanPlan(body.mode) }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: {
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
+        { kind: 'session', id: 'session-b', status: 'deleted', error: null, movedTo: null, bytes: 0 },
+      ],
+      totals: { trashed: 1, deleted: 1, failed: 0, bytes: 10 },
+    },
+  }))
+  const api = slotApi(world, 'shell.overlay')
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已处理 2 项/)
+  assert.match(successes[0].text, /1 项移入回收站/)
+  api.disposeDialog()
+})
+
+test('dialog: a forced success toast keeps the in-process closure caveat', async () => {
+  const world = createContext()
+  const { mod } = await loadClient()
+  mod.apply(world.ctx)
+  world.setPlanResponse((body) => ({ ok: true, plan: { ...cleanPlan(body.mode), force: true } }))
+  world.setDeleteResponse(() => ({
+    ok: true,
+    result: { items: [], totals: { trashed: 1, deleted: 0, failed: 0, bytes: 10 } },
+  }))
+  const api = slotApi(world, 'shell.overlay')
+  api.openDialog([{ kind: 'session', id: 'session-a', title: 'A' }], { mode: 'trash' })
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
+  api.confirmDelete()
+  await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'dialog closes after success')
+  const successes = world.notices.filter((notice) => notice.success === true)
+  assert.equal(successes.length, 1)
+  assert.match(successes[0].text, /已移入回收站 1 项/)
+  assert.match(successes[0].text, /强制删除只关闭当前进程中的会话/)
   api.disposeDialog()
 })
 
@@ -3872,7 +3983,7 @@ test('0.6.3 trim: a TOO_MANY_TARGETS failure keeps the first 64 planned targets 
   api.disposeDialog()
 })
 
-test('0.6.3 done: a trashed result offers Undo (one restore per entry) and Open trash; the dwell is 8s', async () => {
+test('0.7.1 success: a trashed result closes the review with a toast, not a done summary', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
@@ -3880,13 +3991,12 @@ test('0.6.3 done: a trashed result offers Undo (one restore per entry) and Open 
     ok: true,
     result: {
       items: [
-        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', bytes: 10, entryId: 'entry-a' },
-        { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', bytes: 10, entryId: 'entry-b' },
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
+        { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: 'entry-b', bytes: 10 },
       ],
       totals: { trashed: 2, deleted: 0, failed: 0, bytes: 20 },
     },
   }))
-  world.setRestoreResponse(() => ({ ok: true, restoredTo: '/tmp/proj-a', reRegistered: false, stateRestored: null, warnings: [] }))
   const api = slotApi(world, 'settings.section')
   const store = api.createPageStore()
   await store.loadInventory()
@@ -3896,36 +4006,17 @@ test('0.6.3 done: a trashed result offers Undo (one restore per entry) and Open 
     api.openDialog([
       { kind: 'session', id: 'session-a', title: 'session-a' },
       { kind: 'session', id: 'session-b', title: 'session-b' },
-    ], { surface: 'settings' })
+    ], { surface: 'settings', mode: 'trash' })
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
     api.confirmDelete()
-    await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
-    assert.deepEqual(timer.delays(), [8000], 'a clean result now dwells 8s before closing itself')
-    api.pauseDoneDismiss()
-    assert.equal(timer.armed().length, 0, 'hovering/focusing the summary pauses the dwell')
-    api.resumeDoneDismiss()
-    assert.deepEqual(timer.delays(), [8000], 'leaving the summary re-arms the same window')
-
-    const doneTree = page.render()
-    const undoButton = findButtonByText(doneTree, '撤销删除')
-    assert.ok(undoButton, 'the result offers Undo delete')
-    assert.ok(findButtonByText(doneTree, '打开回收站'), 'the settings surface also offers Open trash')
-
-    await undoButton.props.onClick()
-    const restoreCalls = world.calls.filter((call) => call.url.endsWith('cleanup.trash.restore'))
-    assert.equal(restoreCalls.length, 2, 'every trashed entry is restored once')
-    assert.deepEqual(restoreCalls.map((call) => call.body), [{ entryId: 'entry-a' }, { entryId: 'entry-b' }])
-    assert.deepEqual(api.dialogStore.getSnapshot().undoResult, { ok: 2, failed: 0 })
-    assert.equal(timer.armed().length, 0, 'undoing cancels the auto-dismiss timer')
-    const undoneText = collectText(page.render())
-    assert.match(undoneText, /已撤销删除/)
-    assert.match(undoneText, /已恢复 2 项到原位置/)
-    assert.equal(world.calls.some((call) => call.url === 'session.refresh'), true, 'undo refreshes the session catalog')
-
-    const openTrash = findButtonByText(page.render(), '打开回收站')
-    openTrash.props.onClick()
-    assert.equal(store.getSnapshot().tab, 'trash', 'Open trash switches the settings page to the Trash tab')
-    assert.equal(api.dialogStore.getSnapshot().phase, 'idle', 'and closes the review')
+    await waitFor(() => api.dialogStore.getSnapshot().phase === 'idle', 'review closes after success', 5000)
+    const successes = world.notices.filter((notice) => notice.success === true)
+    assert.equal(successes.length, 1, 'success is reported with one toast')
+    assert.match(successes[0].text, /已移入回收站 2 项/)
+    assert.equal(timer.armed().length, 0, 'no success summary or dwell timer is left behind')
+    assert.equal(api.dialogStore.getSnapshot().result, null, 'the done summary is not retained')
+    assert.doesNotMatch(collectText(page.render()), /删除完成/, 'the settings surface shows no success description')
+    assert.equal(world.calls.some((call) => call.url === 'session.refresh'), true, 'the session catalog is refreshed after a delete')
   } finally {
     timer.restore()
   }
@@ -3969,6 +4060,7 @@ test('0.6.5 done: a partial result undoes only the items the result proves are i
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
     api.confirmDelete()
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 5000)
+    assert.equal(world.notices.some((notice) => notice.success === true), false, 'a partial result keeps the result view instead of a toast')
 
     const doneText = collectText(page.render())
     assert.match(doneText, /可从下方撤销/, 'a partial result explains that undo only covers the moved items')
@@ -3996,8 +4088,9 @@ test('0.6.5 undo: a failed restore reports its reason, and the retry re-sends on
         { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
         { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: 'entry-b', bytes: 10 },
         { kind: 'session', id: 'session-c', status: 'trashed', error: null, movedTo: '/tmp/trash/c', entryId: 'entry-c', bytes: 10 },
+        { kind: 'session', id: 'session-d', status: 'failed', error: { code: 'IO_ERROR', message: 'not moved' }, movedTo: null, entryId: null, bytes: 0 },
       ],
-      totals: { trashed: 3, deleted: 0, failed: 0, bytes: 30 },
+      totals: { trashed: 3, deleted: 0, failed: 1, bytes: 30 },
     },
   }))
   let restoreCalls = 0
@@ -4049,7 +4142,13 @@ test('0.6.5 clear: batch results merge their trash entries so one undo restores 
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)
-  world.setCandidatesResponse(() => ({ ok: true, candidates: candidateRows(65), total: 65, truncated: false, totals: { count: 65, bytes: 0 } }))
+  world.setCandidatesResponse(() => ({
+    ok: true,
+    candidates: candidateRows(65).concat([{ id: 'live-1', cwd: '/tmp/l1', deletable: false }]),
+    total: 66,
+    truncated: false,
+    totals: { count: 66, bytes: 0 },
+  }))
   let lastPlan = null
   world.setPlanResponse((body) => { lastPlan = planEchoingTargets(body); return { ok: true, plan: lastPlan } })
   world.setDeleteResponse(() => ({
@@ -4075,6 +4174,7 @@ test('0.6.5 clear: batch results merge their trash entries so one undo restores 
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'review', 'review phase')
     api.confirmDelete()
     await waitFor(() => api.dialogStore.getSnapshot().phase === 'done', 'done phase', 8000)
+    assert.equal(world.notices.some((notice) => notice.success === true), false, 'a clear with residue keeps the result view instead of a toast')
     const journal = api.dialogStore.getSnapshot().clear.restore
     assert.equal(journal.moved, 65, 'both batches are folded into the restore journal')
     assert.equal(journal.entries.length, 65, 'no entry id is lost or duplicated across batches')
@@ -4099,8 +4199,9 @@ test('0.6.5 truncation: moved items without an entry id are reported instead of 
       items: [
         { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
         { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: '', bytes: 10 },
+        { kind: 'session', id: 'session-c', status: 'failed', error: { code: 'IO_ERROR', message: 'not moved' }, movedTo: null, entryId: null, bytes: 0 },
       ],
-      totals: { trashed: 2, deleted: 0, failed: 0, bytes: 20 },
+      totals: { trashed: 2, deleted: 0, failed: 1, bytes: 20 },
     },
   }))
   world.setRestoreResponse(() => ({ ok: true, restoredTo: '/tmp/x', reRegistered: false, stateRestored: null, warnings: [] }))
@@ -4137,7 +4238,8 @@ test('0.6.5 truncation: a journal past the one-click cap reports the remainder i
   for (let index = 0; index < 513; index += 1) {
     items.push({ kind: 'session', id: 'session-' + index, status: 'trashed', error: null, movedTo: '/tmp/trash/' + index, entryId: 'entry-' + index, bytes: 1 })
   }
-  world.setDeleteResponse(() => ({ ok: true, result: { items, totals: { trashed: items.length, deleted: 0, failed: 0, bytes: items.length } } }))
+  items.push({ kind: 'session', id: 'session-failed', status: 'failed', error: { code: 'IO_ERROR', message: 'not moved' }, movedTo: null, entryId: null, bytes: 0 })
+  world.setDeleteResponse(() => ({ ok: true, result: { items, totals: { trashed: 513, deleted: 0, failed: 1, bytes: 513 } } }))
   const api = slotApi(world, 'shell.overlay')
   const timer = spyDoneTimer()
   try {
@@ -4258,8 +4360,9 @@ test('0.6.5 undo busy: the result cannot be closed mid-restore, and cancel keeps
       items: [
         { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
         { kind: 'session', id: 'session-b', status: 'trashed', error: null, movedTo: '/tmp/trash/b', entryId: 'entry-b', bytes: 10 },
+        { kind: 'session', id: 'session-c', status: 'failed', error: { code: 'IO_ERROR', message: 'not moved' }, movedTo: null, entryId: null, bytes: 0 },
       ],
-      totals: { trashed: 2, deleted: 0, failed: 0, bytes: 20 },
+      totals: { trashed: 2, deleted: 0, failed: 1, bytes: 20 },
     },
   }))
   const baseFetch = globalThis.fetch
@@ -4324,8 +4427,11 @@ test('0.6.5 done footer: the overlay copy has no internal Trash jump because DSH
   world.setDeleteResponse(() => ({
     ok: true,
     result: {
-      items: [{ kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 }],
-      totals: { trashed: 1, deleted: 0, failed: 0, bytes: 10 },
+      items: [
+        { kind: 'session', id: 'session-a', status: 'trashed', error: null, movedTo: '/tmp/trash/a', entryId: 'entry-a', bytes: 10 },
+        { kind: 'session', id: 'session-c', status: 'failed', error: { code: 'IO_ERROR', message: 'not moved' }, movedTo: null, entryId: null, bytes: 0 },
+      ],
+      totals: { trashed: 1, deleted: 0, failed: 1, bytes: 10 },
     },
   }))
   const api = slotApi(world, 'shell.overlay')
