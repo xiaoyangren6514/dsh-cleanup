@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
 
     /**
      * Legacy dwell for the rare zero-item/no-residue result that remains in the done view. Normal
-     * successful deletes and clears close immediately with a toast (0.7.1).
+     * successful deletes and clears close immediately with a toast (0.7.0).
      */
     const DONE_VISIBLE_MS = 8000
     /** Ignore a confirming second activation for this long so a double click cannot purge. */

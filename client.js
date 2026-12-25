@@ -51,7 +51,7 @@ window.__ModuleLoader__.load({
 
     /**
      * Legacy dwell for the rare zero-item/no-residue result that remains in the done view. Normal
-     * successful deletes and clears close immediately with a toast (0.7.1).
+     * successful deletes and clears close immediately with a toast (0.7.0).
      */
     const DONE_VISIBLE_MS = 8000
     /** Ignore a confirming second activation for this long so a double click cannot purge. */
@@ -4527,7 +4527,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-cleanup-muted' }, t(state.mode === 'permanent' ? 'dialog.mode.permHint' : 'dialog.mode.trashHint')),
         // 0.6.0: permanent mode is destructive on a different level than the trash; state the
         // irreversibility next to the selector, not only in the hint. Session reviews default to
-        // permanent (0.7.1); workspace reviews and clears still default to trash.
+        // permanent (0.7.0); workspace reviews and clears still default to trash.
         state.mode === 'permanent'
           ? h('div', { className: 'dsh-cleanup-perm-warning dsh-cleanup-notice dsh-cleanup-notice-error', key: 'perm-warning', role: 'alert' },
             h('span', { className: 'dsh-cleanup-notice-mark', 'aria-hidden': 'true' }, '!'),
@@ -5197,7 +5197,7 @@ window.__ModuleLoader__.load({
             if (snapshot.surface !== 'settings') return
             // A delete already on the wire is not cancelled by closing the sheet: its result would be
             // lost while the Host keeps executing. Keep the state so reopening the page shows a
-            // partial/failed result; a clean result closes itself with a toast (0.7.1).
+            // partial/failed result; a clean result closes itself with a toast (0.7.0).
             if (snapshot.phase === 'deleting' || snapshot.phase === 'deferring') {
               api.dialogStore.setState({ keepSummary: true })
               return
@@ -9122,7 +9122,7 @@ window.__ModuleLoader__.load({
       let doneTimer = null
       /**
        * Legacy self-dismiss flag for the rare zero-item/no-residue done result; a normal successful
-       * delete or clear closes with a toast before entering done (0.7.1).
+       * delete or clear closes with a toast before entering done (0.7.0).
        */
       let doneAutoClose = false
       /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
@@ -13468,7 +13468,7 @@ window.__ModuleLoader__.load({
         // disk; the review explains it next to the switch (SPEC §9).
         descendantsAutoOff: false,
         // Legacy preserved-summary flag for the zero-item done fallback; clean results close with a
-        // toast and partial/failed results stay open regardless (0.7.1).
+        // toast and partial/failed results stay open regardless (0.7.0).
         keepSummary: false,
         deletingStartedAt: null,
         // 0.6.3 undo: a trashed result can be reverted from the done view. `undoBusy` disables the

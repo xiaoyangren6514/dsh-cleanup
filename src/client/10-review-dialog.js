@@ -70,7 +70,7 @@
             if (snapshot.surface !== 'settings') return
             // A delete already on the wire is not cancelled by closing the sheet: its result would be
             // lost while the Host keeps executing. Keep the state so reopening the page shows a
-            // partial/failed result; a clean result closes itself with a toast (0.7.1).
+            // partial/failed result; a clean result closes itself with a toast (0.7.0).
             if (snapshot.phase === 'deleting' || snapshot.phase === 'deferring') {
               api.dialogStore.setState({ keepSummary: true })
               return

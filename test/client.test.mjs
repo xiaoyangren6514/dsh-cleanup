@@ -3983,7 +3983,7 @@ test('0.6.3 trim: a TOO_MANY_TARGETS failure keeps the first 64 planned targets 
   api.disposeDialog()
 })
 
-test('0.7.1 success: a trashed result closes the review with a toast, not a done summary', async () => {
+test('0.7.0 success: a trashed result closes the review with a toast, not a done summary', async () => {
   const world = createContext()
   const { mod } = await loadClient()
   mod.apply(world.ctx)

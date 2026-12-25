@@ -25,7 +25,7 @@ Four product rules drive every design decision:
 - **Recoverable by default, except for Session reviews.** Workspace deletion reviews and workspace
   clears default to moving the target into a trash directory inside `$DSH_HOME`, with restore and
   permanent purge available from the same page. A review whose targets are all Sessions starts in
-  permanent-deletion mode (0.7.1) and shows the irreversible warning; the user may switch it to trash
+  permanent-deletion mode (0.7.0) and shows the irreversible warning; the user may switch it to trash
   in the review. If the Host or cleanup settings disable permanent deletion, the review falls back to
   trash with a notice. Permanent deletion for a Workspace directory additionally requires typing the
   folder name.
@@ -416,7 +416,7 @@ Every item carries `entryId`: the trash entry id for `status: "trashed"` items, 
 `deleted` items, and for a `failed` item it is the entry id **only** when the payload already moved
 into the trash and a later step failed (the same case that keeps `movedTo` non-null), otherwise
 `null`. The client uses it to offer a one-click undo (`trash.restore`) without re-reading the trash
-list. A fully successful result closes with a toast instead (0.7.1); the done view that offers this
+list. A fully successful result closes with a toast instead (0.7.0); the done view that offers this
 undo is reserved for partial or failed results.
 
 A Session item that removed its artifact directory — or found it already missing, including a
@@ -1397,7 +1397,7 @@ surface renders, so exactly one review is on screen. States:
 | `deleting` | progress line, buttons disabled |
 | `deferring` | the queued-deletion request is in flight; buttons and dismissal are disabled |
 | `deferred` | queued result: distinct title, the number of **items this plan deletes** (from the reviewed plan, not the Host's entry count), mode, the current queue size as a separate sentence, a replaced note, and where to review/cancel; a live region, never auto-closed |
-| `done` | Only partial, failed, skipped, excluded, stopped or empty results enter this state; a fully successful non-empty delete or clear closes with a toast (0.7.1). Show counts, bytes and locations, with failure details and a fresh review for failed, unmoved items. Partial results, including a workspace clear with residue, offer sequential undo for known trash entry IDs and report per-entry failures and any entries outside the one-click limit. Retry only the failed restores. The settings surface can open Trash directly. These results stay open until the user closes them. |
+| `done` | Only partial, failed, skipped, excluded, stopped or empty results enter this state; a fully successful non-empty delete or clear closes with a toast (0.7.0). Show counts, bytes and locations, with failure details and a fresh review for failed, unmoved items. Partial results, including a workspace clear with residue, offer sequential undo for known trash entry IDs and report per-entry failures and any entries outside the one-click limit. Retry only the failed restores. The settings surface can open Trash directly. These results stay open until the user closes them. |
 | `failed` | code → localized message, `message` as a fallback line, "重试" and "关闭" |
 
 Selection is bounded in the UI: a 65th checked workspace/session is refused at the checkbox with an
@@ -1426,7 +1426,7 @@ is permanent switches the mode back to trash and shows the reason next to the se
 sending a permanent plan the Host would refuse; the manual restriction above is unchanged. A top-level
 `PERMANENT_MULTIPLE_DIRECTORIES` answer still renders as the localized `failed` state in case the two
 halves disagree.
-A review whose targets are all Sessions starts in permanent mode (0.7.1) with the irreversible
+A review whose targets are all Sessions starts in permanent mode (0.7.0) with the irreversible
 warning visible; a workspace review or workspace-clear batch starts in trash. If the Host refuses a
 permanent plan with `PERMANENT_DISABLED`, the client sets the mode to trash, clears the typed
 confirmation, sets the mode notice reason to `permanent-disabled`, and re-plans once; the notice
@@ -1617,7 +1617,7 @@ workspace in batches inside the same dialog:
   totals are never dropped, and a walk with nothing left to try keeps the failure on screen.
 - **Result.** A walk completely free of residue — `stop === null && failed === 0 && skipped === 0 &&
   excluded === 0` — with at least one cleared item closes the review with the shared success toast
-  (0.7.1). A walk with residue, or one that cleared nothing, keeps the `done` view with the folded
+  (0.7.0). A walk with residue, or one that cleared nothing, keeps the `done` view with the folded
   totals, the reason the walk stopped, the skipped count and where the logs can be restored from,
   until the user dismisses it. A failed request renders the ordinary `failed` state with the
   already-cleared total above the error.

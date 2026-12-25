@@ -300,7 +300,7 @@
         // disk; the review explains it next to the switch (SPEC §9).
         descendantsAutoOff: false,
         // Legacy preserved-summary flag for the zero-item done fallback; clean results close with a
-        // toast and partial/failed results stay open regardless (0.7.1).
+        // toast and partial/failed results stay open regardless (0.7.0).
         keepSummary: false,
         deletingStartedAt: null,
         // 0.6.3 undo: a trashed result can be reverted from the done view. `undoBusy` disables the

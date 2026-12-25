@@ -16,8 +16,8 @@ Since 0.6.0 it also shows what it deletes: an opt-in **usage** view (per-Session
 | | |
 |---|---|
 | Package | `dsh-cleanup` (imports no `@deepseek-ai/*` package, zero runtime dependencies) |
-| Source version | 0.7.1 |
-| Public npm version | 0.7.1 |
+| Source version | 0.7.0 |
+| Public npm version | 0.7.0 |
 | Repository | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | Author | fly |
 | License | [MIT](LICENSE) |
@@ -114,10 +114,10 @@ Install the bundle into a DSH profile, then refresh the Web page once. The Host 
 
 ```sh
 # Published npm version
-dsh plugin --profile web add dsh-cleanup@0.7.1
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# Tagged 0.7.1 release on GitHub
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
+# Tagged 0.7.0 release on GitHub
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # From the parent of the local checkout (same code as the tag)
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -141,7 +141,7 @@ Once `dsh-cleanup` is published and listed in one of those indexes, add that ind
 ## Requirements and compatibility
 
 - **DSH 0.2.2-rc.1, 0.2.2-rc.2, 0.2.2-rc.3, 0.3.0-rc.1, 0.3.0-rc.4 and 0.4.0-alpha.1** (tested). `package.json` declares `engines.dsh: >=0.2.2-alpha.3 <0.5.0`; the plugin manager checks it before install/enable and refuses incompatible runtimes instead of running on a half-broken API. rc.2 also added an exact-version plugin guard: it disables plugins that pin exact `@deepseek-ai/*` peer requirements, while this plugin declares only a semver range and therefore stays enabled. 0.6.3 was re-verified against rc.3 in an isolated instance with no code change (rc.3 only adds one client slot; the Host/Client seams this plugin uses are identical to rc.2). 0.6.8 was verified against 0.3.0-rc.1 in a live desktop profile — bundle active with no compatibility error, all three client slots registered, and the inventory route answering — again with no code change beyond widening the range: the previous `<0.3.0` bound admitted the 0.3.0 release candidates (a prerelease sorts below its release) but would have refused the 0.3.0 release itself. 0.6.9 was checked against 0.3.0-rc.4 in the running web profile: the connected page reports all three client slots active (`settings.section` id `cleanup`, `shell.overlay` id `dsh-cleanup-dialog`, `contextMenu.icon` key `cleanup.trash`), and the Host `agents`/`sessions` surfaces used by force deletion still match (`create`/`resume`/`createFromData` returning an `AgentHandle` with `dispose`; `sessions.get`/`list`).
-- **DSH 0.4.0-alpha.1 (0.7.0).** Workspace directories are resolved from the default environment (`environments.mainDirectory`); a multi-folder environment is blocked with `WORKSPACE_HAS_EXTRA_DIRECTORIES`, and an unreadable environment with `WORKSPACE_ENVIRONMENT_UNREADABLE`. Inventory, planning, execution, measurement, the folder opener, trash restore and the deferred queue use the same resolution. 0.7.0 was verified in a running 0.4.0-alpha.1 web profile after a plugin-manager profile recomposition: all nine registered workspaces returned their real main directories and an `extraPaths` array (the empty-path `PATH_NOT_ABSOLUTE` rows seen with 0.6.9 are gone), and a read-only plan for one workspace succeeded with no blockers. The client half is covered by the DOM tests; refresh the page to load its new module. 0.7.1 widens `engines.dsh` to `>=0.2.2-alpha.3 <0.5.0`: DSH matches with `includePrerelease`, so the whole 0.4.x line (including 0.4.0 final) and 0.5.0 prereleases are admitted; the tested build remains 0.4.0-alpha.1.
+- **DSH 0.4.0-alpha.1 (0.7.0).** Workspace directories are resolved from the default environment (`environments.mainDirectory`); a multi-folder environment is blocked with `WORKSPACE_HAS_EXTRA_DIRECTORIES`, and an unreadable environment with `WORKSPACE_ENVIRONMENT_UNREADABLE`. Inventory, planning, execution, measurement, the folder opener, trash restore and the deferred queue use the same resolution. 0.7.0 was verified in a running 0.4.0-alpha.1 web profile after a plugin-manager profile recomposition: all nine registered workspaces returned their real main directories and an `extraPaths` array (the empty-path `PATH_NOT_ABSOLUTE` rows seen with 0.6.9 are gone), and a read-only plan for one workspace succeeded with no blockers. The client half is covered by the DOM tests; refresh the page to load its new module. The same release widens `engines.dsh` to `>=0.2.2-alpha.3 <0.5.0`: DSH matches with `includePrerelease`, so the whole 0.4.x line (including 0.4.0 final) and 0.5.0 prereleases are admitted; the tested build remains 0.4.0-alpha.1.
 - **Node.js ≥ 20** for the Host half.
 - The 0.6.5 maintenance code was exercised with DSH 0.2.3-alpha.4's JSONL persistence, exact session observations, and workspace registry in an isolated process.
 - **Web GUI.** The browser half is a web client module, registered through `window.__ModuleLoader__` and the `shell.overlay` / `settings.section` / `contextMenu.*` slots.

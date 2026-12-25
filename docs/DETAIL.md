@@ -15,7 +15,7 @@ kind: "package-bundle"
 
 DSH 本身对工作区只做「移除注册」——目录、文件与会话历史都留在磁盘上；对会话只有「归档」，没有删除。`dsh-cleanup` 补上这一段，同时把破坏面收窄：目标只能用 DSH 的身份指定、绝不用任意路径；每次删除都经过计划、复核与确认；工作区删除与清空默认进入回收站，会话删除复核默认选中永久删除（可改选回收站）。
 
-- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.7.1。
+- 包名：`dsh-cleanup`。源码版本与公共 npm 版本均为 0.7.0。
 - 仓库：<https://github.com/xiaoyangren6514/dsh-cleanup>
 - 许可证：MIT © 2026 fly
 - 验证环境：DSH 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.3.0-rc.1 / 0.3.0-rc.4 / 0.4.0-alpha.1
@@ -111,7 +111,7 @@ DSH 0.3.0 与 0.4.0 的工作区标题没有提供动作插槽，所以这是 DO
 
 ### 撤销、搜索与更完整的恢复（0.6.3）
 
-- **结果页撤销与成功 Toast（0.7.1）。** 完全成功的删除或清空只显示一条 Toast 并关闭复核，不再出现结果页；移入回收站的项目可在回收站恢复。部分成功、失败、被跳过或提前停止的结果页仍可按回收站条目 ID 逐项撤销，包括清空工作区；恢复失败会显示原因，可以单独重试。设置页结果也可直接打开回收站。
+- **结果页撤销与成功 Toast（0.7.0）。** 完全成功的删除或清空只显示一条 Toast 并关闭复核，不再出现结果页；移入回收站的项目可在回收站恢复。部分成功、失败、被跳过或提前停止的结果页仍可按回收站条目 ID 逐项撤销，包括清空工作区；恢复失败会显示原因，可以单独重试。设置页结果也可直接打开回收站。
 - **选择上限前置。** 勾选第 65 个目标时当场拒绝并提示（Host 的计划本来就会拒绝）；如果复核仍以 `TOO_MANY_TARGETS` 失败，弹窗内提供「保留前 64 项并重新复核」，不需要关闭弹窗回去手取消。
 - **会话列表可搜索、可解释。** 搜索框按标题 / 会话 ID / 路径过滤，显示「已显示 / 共 N（匹配 M）」；排序新增「最久未活动」，行上的时间改为最近活动、创建时间放进 `title`——清理决策看的是「最久没用」，不是「最早创建」。
 - **恢复不再只是搬文件。** v2 回收站元数据记录工作区标题与会话的置顶/归档状态：恢复工作区会重新注册（`reRegistered`），恢复会话会把置顶/归档放回去（`stateRestored`）；两者都是尽力而为，失败只作为 `warnings` 报告，文件仍然恢复。原路径被占用时，工作区条目可以「恢复为副本」（`<原名> (restored)`），会话日志目录不能改名因此仍要求先移走占用项；0.6.2 及更早的 v1 条目照常可列出、恢复、清空。
@@ -168,10 +168,10 @@ DSH 会让 Agent 及其会话写句柄存活到进程结束，并且没有公开
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.7.1
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# 从 GitHub 安装已打标签的 0.7.1 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
+# 从 GitHub 安装已打标签的 0.7.0 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -188,7 +188,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 ## 环境与兼容性
 
 - **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1、0.3.0-rc.4 与 0.4.0-alpha.1** 已验证；`engines.dsh: >=0.2.2-alpha.3 <0.5.0` 会在安装/启用前检查，不兼容的运行时被拒绝，而不是半支持运行。rc.2 新增的精确版本插件兼容检查只影响把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件声明的是版本区间，不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收：rc.3 只新增了一个客户端 slot，本插件使用的 Host 服务（`connection`/`workspaceRegistry`/`sessionPersistence`/`sessionQuery`/`storageDomain`）与客户端 seam（slot/contextMenus/locale/sessions）签名与 rc.2 相同，因此无需修改。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 无兼容性错误且处于启用状态，`settings.section`/`shell.overlay`/`contextMenu.icon` 三个 slot 均已注册，盘点接口正常应答；此前逐项核对过 rc.1 的全部相关契约（`sessionQuery` 的 `observeSession`/`readSession`、`sessionPersistence` 快照（含 SQLite 无 `location` 的归类）、`workspaceRegistry` 的顺序 API、`storageDomain` 的 `session_projcache` 表、`agents`/`sessions`/`workingDirectory`、`tools.register`、`connection.fetch.register`、`webserver` waterfall 事件与 React 19 客户端运行时），均与 rc.3 时相同，因此除放宽版本区间外无需改代码；旧上限 `<0.3.0` 能放行 0.3.0 的 release candidate，却会拒绝 0.3.0 正式版本身。0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（`settings.section` 的 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、`contextMenu.icon` 的 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致。
-- **DSH 0.4.0-alpha.1（0.7.0）**：工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，环境不可读以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止；盘点、计划、执行、测量、打开文件夹、回收站恢复与延迟队列共用同一解析。0.7.0 在运行 0.4.0-alpha.1 的 web profile 中、经插件管理器触发 profile 重组后实测：9 个已注册工作区全部返回真实主目录与 `extraPaths`，只读计划成功且无 blocker；浏览器半部由 DOM 测试覆盖。0.7.1 将 `engines.dsh` 放宽为 `>=0.2.2-alpha.3 <0.5.0`（DSH 使用 `includePrerelease` 匹配），因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受；实际验证的构建仍为 0.4.0-alpha.1。
+- **DSH 0.4.0-alpha.1（0.7.0）**：工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，环境不可读以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止；盘点、计划、执行、测量、打开文件夹、回收站恢复与延迟队列共用同一解析。0.7.0 在运行 0.4.0-alpha.1 的 web profile 中、经插件管理器触发 profile 重组后实测：9 个已注册工作区全部返回真实主目录与 `extraPaths`，只读计划成功且无 blocker；浏览器半部由 DOM 测试覆盖。同一版本将 `engines.dsh` 放宽为 `>=0.2.2-alpha.3 <0.5.0`（DSH 使用 `includePrerelease` 匹配），因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受；实际验证的构建仍为 0.4.0-alpha.1。
 - Host 半部需要 **Node.js ≥ 20**。
 - **Web 界面**——浏览器半部通过 DSH 客户端模块加载器与 `shell.overlay`、`settings.section`、`contextMenu.*` 扩展点注册。
 - **macOS（`darwin`）、Linux 与 Windows（`win32`）**——`dsh.bundle.platforms: ["darwin", "linux", "win32"]`。Windows 上使用盘符根与反斜杠路径：盘符根（`C:\`）、系统目录（`C:\Windows`、`Program Files`、`ProgramData`）与家目录的上级都受保护，路径比较按不区分大小写处理，目录层级按「相对盘符根的段数」计算，因此 `C:\proj` 与 `/proj` 一样被视为顶层目录而拒绝。映射为符号链接的 junction 与符号链接同等拒绝。POSIX 专属的权限用例在 Windows 上跳过。这些 Windows 语义已实现并有单元测试覆盖，但本版本只在 macOS 上做过完整验证（见[已知限制](#已知限制)）。

@@ -16,8 +16,8 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 | | |
 |---|---|
 | 包名 | `dsh-cleanup`（不依赖任何 `@deepseek-ai/*` 包，运行时零依赖） |
-| 源码版本 | 0.7.1 |
-| 公共 npm 版本 | 0.7.1 |
+| 源码版本 | 0.7.0 |
+| 公共 npm 版本 | 0.7.0 |
 | 仓库 | <https://github.com/xiaoyangren6514/dsh-cleanup> |
 | 作者 | fly |
 | 许可证 | [MIT](LICENSE) |
@@ -114,10 +114,10 @@ DSH 本身对工作区只做「移除注册」（目录、文件与会话历史�
 
 ```sh
 # 从 npm 安装已发布版本
-dsh plugin --profile web add dsh-cleanup@0.7.1
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# 从 GitHub 安装已打标签的 0.7.1 正式版
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
+# 从 GitHub 安装已打标签的 0.7.0 正式版
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -141,7 +141,7 @@ DSH 0.2.2（rc.1 / rc.2 / rc.3）**没有官方插件市场或官方索引**。D
 ## 环境与兼容性
 
 - **DSH 0.2.2-rc.1、0.2.2-rc.2、0.2.2-rc.3、0.3.0-rc.1、0.3.0-rc.4 与 0.4.0-alpha.1**（已验证）。`package.json` 声明 `engines.dsh: >=0.2.2-alpha.3 <0.5.0`；插件管理器会在安装/启用前检查，版本不兼容时直接拒绝，而不是让插件在半坏的 API 上运行。rc.2 新增了"精确版本插件兼容检查"：它会禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件；本插件只声明版本区间，因此不受影响。0.6.3 在 rc.3 上重新跑过完整隔离验收，无需代码改动（rc.3 只新增了一个客户端 slot，插件使用的 Host/Client 接口与 rc.2 相同）。0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测：bundle 处于启用状态且无兼容性错误，三个客户端 slot 均已注册，盘点接口正常应答——同样无需代码改动，仅放宽了版本区间：旧的 `<0.3.0` 上限能放行 0.3.0 的 release candidate（预发布版本排在正式版之前），却会拒绝 0.3.0 正式版本身。0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（`settings.section` 的 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、`contextMenu.icon` 的 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致。
-- **DSH 0.4.0-alpha.1（0.7.0）**：工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，环境不可读以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止；盘点、计划、执行、测量、打开文件夹、回收站恢复与延迟队列共用同一解析。0.7.0 在运行 0.4.0-alpha.1 的 web profile 中、经插件管理器触发 profile 重组后实测：9 个已注册工作区全部返回真实主目录与 `extraPaths`（0.6.9 下的空路径 `PATH_NOT_ABSOLUTE` 行已消失），对一个工作区生成只读计划成功且无 blocker；浏览器半部由 DOM 测试覆盖，刷新页面即可加载新模块。0.7.1 将 `engines.dsh` 放宽为 `>=0.2.2-alpha.3 <0.5.0`（DSH 使用 `includePrerelease` 匹配），因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受；实际验证的构建仍为 0.4.0-alpha.1。
+- **DSH 0.4.0-alpha.1（0.7.0）**：工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，环境不可读以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止；盘点、计划、执行、测量、打开文件夹、回收站恢复与延迟队列共用同一解析。0.7.0 在运行 0.4.0-alpha.1 的 web profile 中、经插件管理器触发 profile 重组后实测：9 个已注册工作区全部返回真实主目录与 `extraPaths`（0.6.9 下的空路径 `PATH_NOT_ABSOLUTE` 行已消失），对一个工作区生成只读计划成功且无 blocker；浏览器半部由 DOM 测试覆盖，刷新页面即可加载新模块。同一版本将 `engines.dsh` 放宽为 `>=0.2.2-alpha.3 <0.5.0`（DSH 使用 `includePrerelease` 匹配），因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受；实际验证的构建仍为 0.4.0-alpha.1。
 - Host 半部需要 **Node.js ≥ 20**。
 - 0.6.5 维护代码已在独立进程中验证 DSH 0.2.3-alpha.4 的 JSONL 持久化、精确会话读取和工作区注册接口。
 - **Web 界面**。浏览器半部是 Web 客户端模块，通过 `window.__ModuleLoader__` 与 `shell.overlay` / `settings.section` / `contextMenu.*` 插槽注册。

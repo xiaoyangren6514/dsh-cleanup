@@ -1,6 +1,6 @@
 # 常见问题（FAQ）
 
-> 适用版本：dsh-cleanup 0.7.1（源码与公共 npm 版本一致）。
+> 适用版本：dsh-cleanup 0.7.0（源码与公共 npm 版本一致）。
 > 文中 `~/.dsh` 指当前 profile 的 DSH home；插件状态文件位于 `~/.dsh/cleanup/`，回收站位于 `~/.dsh/trash/dsh-cleanup/`（除非在清理设置里配置了专用的 `trashRoot`）。
 
 ## 安装、升级与卸载
@@ -10,10 +10,10 @@
 
 ```sh
 # npm 已发布版本
-dsh plugin --profile web add dsh-cleanup@0.7.1
+dsh plugin --profile web add dsh-cleanup@0.7.0
 
-# GitHub 的 0.7.1 正式版标签
-dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.1
+# GitHub 的 0.7.0 正式版标签
+dsh plugin --profile web add github:xiaoyangren6514/dsh-cleanup#v0.7.0
 
 # 从父目录安装本地 checkout（与标签内容一致）
 dsh plugin --profile web add "$PWD/dsh-cleanup"
@@ -49,7 +49,7 @@ Windows 上的行为：
 DSH 0.2.2（rc.1 / rc.2 / rc.3）没有官方插件市场或官方索引。Discover 页签由可选的实验性 plugin-market bundle 提供，默认不配置任何索引；社区索引（例如 awesome-dsh-plugin.com、dshopen.org）需要用户自己添加索引 URL。安装本身始终是上面那条 `dsh plugin ... add` 命令。
 
 ### dsh-cleanup 支持哪些 DSH 版本？
-支持 DSH 0.2.2-rc.1 到 0.3.0-rc.4，以及 0.4.x 线（实测构建为 0.4.0-alpha.1）。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过；0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测；0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（设置页 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、右键菜单图标 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致；0.7.0 针对 0.4.0-alpha.1 把工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，不可读环境以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止，并在运行 0.4.0-alpha.1 的 web profile 中经 profile 重组实测：9 个已注册工作区都返回真实主目录，只读计划成功且无 blocker。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.5.0` 是声明区间（0.7.1 将上限从 `<0.4.0` 放宽）；DSH 用 `includePrerelease` 匹配，因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受，实测构建仍为 0.4.0-alpha.1。rc.2 新增的"精确版本插件兼容检查"只禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。升级：`dsh plugin --profile web add dsh-cleanup@0.7.1`，然后刷新页面。
+支持 DSH 0.2.2-rc.1 到 0.3.0-rc.4，以及 0.4.x 线（实测构建为 0.4.0-alpha.1）。0.6.3 在 DSH 0.2.2-rc.1、rc.2 与 rc.3 上都验证过；0.6.8 在运行 0.3.0-rc.1 的桌面 profile 中实测；0.6.9 在运行 0.3.0-rc.4 的 web profile 中核对了当前连接页面的三个客户端 slot（设置页 `cleanup`、`shell.overlay` 的 `dsh-cleanup-dialog`、右键菜单图标 `cleanup.trash`）均处于注册状态，并确认强制删除依赖的 Host `agents`/`sessions` 接口（`create`/`resume`/`createFromData` 返回带 `dispose` 的 `AgentHandle`、`sessions.get`/`list`）仍然一致；0.7.0 针对 0.4.0-alpha.1 把工作区目录改为从默认环境解析（`environments.mainDirectory`），多目录环境以 `WORKSPACE_HAS_EXTRA_DIRECTORIES` 阻止，不可读环境以 `WORKSPACE_ENVIRONMENT_UNREADABLE` 阻止，并在运行 0.4.0-alpha.1 的 web profile 中经 profile 重组实测：9 个已注册工作区都返回真实主目录，只读计划成功且无 blocker。`package.json` 的 `engines.dsh: >=0.2.2-alpha.3 <0.5.0` 是声明区间（0.7.0 将上限从 `<0.4.0` 放宽）；DSH 用 `includePrerelease` 匹配，因此 0.4.x（包括 0.4.0 正式版）以及 0.5.0 预发布版会被接受，实测构建仍为 0.4.0-alpha.1。rc.2 新增的"精确版本插件兼容检查"只禁用把 `@deepseek-ai/*` 依赖写死到精确版本的插件，本插件只声明区间，因此不受影响。升级：`dsh plugin --profile web add dsh-cleanup@0.7.0`，然后刷新页面。
 
 ## 删除与恢复
 

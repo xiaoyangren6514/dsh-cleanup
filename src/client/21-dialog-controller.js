@@ -20,7 +20,7 @@
       let doneTimer = null
       /**
        * Legacy self-dismiss flag for the rare zero-item/no-residue done result; a normal successful
-       * delete or clear closes with a toast before entering done (0.7.1).
+       * delete or clear closes with a toast before entering done (0.7.0).
        */
       let doneAutoClose = false
       /** Undo walk (0.6.3): one restore request at a time, superseded by close/dispose. */
